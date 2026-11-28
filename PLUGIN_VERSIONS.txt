@@ -15,7 +15,7 @@
 # commit fails the build. Run `make lock-plugin-versions` to update, and
 # review the diff before committing.
 #
-# Generated 2026-11-20T15:59:42Z from origin default branches.
+# Generated 2026-11-28T01:53:07Z from origin default branches.
 
 lyeve-libs = 17554a8542e00a9cef6c8bac2a850ecd98b7afb0
 lyeve-plugin-ab-testing = 2dac4a4ad6ff4e865416dac3275c5b12b2475121
@@ -45,7 +45,7 @@ lyeve-plugin-idempotency = 8c209c882c7bfbff211844e3f9a0ecceff1be548
 lyeve-plugin-localization = f2de8edd389deee281ad7af8524f1c07da362712
 lyeve-plugin-logging = 40ca0c07b81a93dc7dacbe5a0477add2b12f0668
 lyeve-plugin-magic-link = 649c6964070c2f72f4cfeb863c5e187f654c7e8a
-lyeve-plugin-mcp = b1c9a049a5bea4c1f0515fd3c0e7525a7378251d
+lyeve-plugin-mcp = 40a05e8e9415d59970c4be2ad019ad2dba93d7fb
 lyeve-plugin-media = a0d3a688cb79accc0c7c1ba9f4471eb36c7a8750
 lyeve-plugin-messagebroker = a329669b333bfe35a42203c1369003f9036e63a9
 lyeve-plugin-mfa = 3dd70b2710e7e036383c1d7e3a9d891b342dbc66
@@ -69,5 +69,5 @@ lyeve-plugin-storage = d55d187e844bd5f3f8edc6b57f3e4fdb61bf3a54
 lyeve-plugin-synthetic-monitoring = 3b321138b85e2ef2faee3623a50703358996c515
 lyeve-plugin-telemetry = 2d4a0a11017f957ca684fecfff79d3846e3833a6
 lyeve-plugin-usage = 667ab0e01e200fdecda8ab56fac4332eca5788f1
-lyeve-plugin-waf = 217587eafe94cd3a0e50f65ef20298d9dae117da
+lyeve-plugin-waf = af025e1331103ddb2efa7af2d2b9beb23eaff1cc
 lyeve-plugin-webhook = a9b54f70e4c83bd042a61d98255e9ec8de3a6f98
