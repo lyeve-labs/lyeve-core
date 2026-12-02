@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Through the plugin releases this engine pins: a rich text value written as plain text, with no HTML tags, keeps its paragraph breaks. Each run of lines between blank lines is stored as its own paragraph, both when the value is written and when the engine first starts after an upgrade and cleans the values already stored. In 0.63.0 each blank line became a space, and this release does not restore the values 0.63.0 already joined.
+
 ## [0.63.0] - 2026-12-01
 
 ### Added
