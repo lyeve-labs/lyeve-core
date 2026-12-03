@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.2] - 2026-12-03
+
+### Fixed
+
+- Through the library release this engine pins: a rich text value that 0.55 to 0.62 stored as plain text, with no HTML tags, and that held a `<` was stored with `&lt;`, `&gt;` and `&amp;` in its text. On its first start, 0.63.1 escaped those once more, so the text showed a literal `&lt;` where `<` was written. This release decodes those references, both when a value is written and when the engine first starts after an upgrade and cleans the values already stored, so the text shows as written. Plain text with no `<`, such as a link with query parameters, is kept exactly as it was stored. This release does not change the values 0.63.1 already cleaned.
+
 ## [0.63.1] - 2026-12-02
 
 ### Fixed
