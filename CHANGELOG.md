@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Through the plugin releases this engine pins: a builder site created from the Blog or Shop preset, or from six other presets, can start with sample posts or products and a page for each entry, such as `/products/[slug]`. `GET /api/v1/builder/presets` lists the content types each preset makes, and a person who may not create content types gets the same presets as static sites. A sample post's and product's body is rich text, and each sample type has a unique `slug`.
+
 ## [0.63.2] - 2026-12-03
 
 ### Fixed
