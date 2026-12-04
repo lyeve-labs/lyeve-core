@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Through the plugin releases this engine pins: a builder site created from the Blog or Shop preset, or from six other presets, can start with sample posts or products and a page for each entry, such as `/products/[slug]`. `GET /api/v1/builder/presets` lists the content types each preset makes, and a person who may not create content types gets the same presets as static sites. A sample post's and product's body is rich text, and each sample type has a unique `slug`.
 
+### Fixed
+
+- Through the plugin releases this engine pins: a content type read with `GET /api/admin/schemas/{name}` can be sent back unchanged with `PUT`. The update ignores the read-only `version` and `deprecations` fields that the read answers with, where it refused the whole body as `invalid JSON`. A body that carries any other unknown field answers `400` with `request body carries a field that is not recognized`.
+- Through the plugin releases this engine pins: the `RateLimit-Policy` header names each rule's real window, the seconds the rule takes to refill its whole burst. The sign-in routes answer `5;w=900`, where every rule answered `w=1`. A rule that never refills sends no policy header.
+
 ## [0.63.2] - 2026-12-03
 
 ### Fixed
