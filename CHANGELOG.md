@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Through the plugin releases this engine pins: a content type read with `GET /api/admin/schemas/{name}` can be sent back unchanged with `PUT`. The update ignores the read-only `version` and `deprecations` fields that the read answers with, where it refused the whole body as `invalid JSON`. A body that carries any other unknown field answers `400` with `request body carries a field that is not recognized`.
 - Through the plugin releases this engine pins: the `RateLimit-Policy` header names each rule's real window, the seconds the rule takes to refill its whole burst. The sign-in routes answer `5;w=900`, where every rule answered `w=1`. A rule that never refills sends no policy header.
+- Through the plugin releases this engine pins: on its first start after an upgrade, the engine restores rich text values that 0.55 to 0.62 rewrote about 30 seconds after their content type was created. Those releases read the text the way a browser reads HTML, so a link such as `?a=1&region=eu` was stored as `?a=1®ion=eu`. A value is put back as it was written only where the stored value is exactly what that rewrite, and the upgrade cleanups after it, would have made of it. A value edited since then, or one that differs for any other reason, is left as it is.
 
 ## [0.63.2] - 2026-12-03
 
