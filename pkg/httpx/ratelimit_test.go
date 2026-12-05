@@ -56,3 +56,50 @@ func TestSetRateLimitHeaders_RoundsTheWindowUp(t *testing.T) {
 		assert.Equal(t, tc.want, h.Get("RateLimit-Policy"), tc.window)
 	}
 }
+
+// Two limits with the same count left: the one whose allowance is back later
+// takes the set, so Reset names when every limit that counted the request is
+// full again. A Reset 1 ns into a second rounds up the way the header does,
+// so it is later than the whole second before it.
+func TestOfferRateLimitHeaders_TieTakesTheSetThatResetsLater(t *testing.T) {
+	for _, later := range []time.Time{time.Unix(1060, 0), time.Unix(1003, 1)} {
+		h := http.Header{}
+		SetRateLimitHeaders(h, RateLimit{Limit: 3, Remaining: 2, ResetAt: time.Unix(1003, 0), Window: 3 * time.Second})
+		OfferRateLimitHeaders(h, RateLimit{Limit: 3, Remaining: 2, ResetAt: later, Window: time.Minute})
+
+		assert.Equal(t, "2", h.Get("RateLimit-Remaining"), later)
+		assert.Equal(t, "3;w=60", h.Get("RateLimit-Policy"), later)
+		assert.Equal(t, h.Get("RateLimit-Reset"), h.Get("X-RateLimit-Reset"), later)
+		assert.NotEqual(t, "1003", h.Get("RateLimit-Reset"), later)
+	}
+}
+
+// On a tie, a Reset that is sooner, or the same once rounded up, leaves the
+// earlier set whole.
+func TestOfferRateLimitHeaders_TieKeepsTheSetWhenTheNewResetIsNotLater(t *testing.T) {
+	for _, reset := range []time.Time{time.Unix(1002, 0), time.Unix(1003, 0), time.Unix(1002, 1)} {
+		h := http.Header{}
+		SetRateLimitHeaders(h, RateLimit{Limit: 9, Remaining: 2, ResetAt: time.Unix(1003, 0), Window: 30 * time.Second})
+		OfferRateLimitHeaders(h, RateLimit{Limit: 3, Remaining: 2, ResetAt: reset, Window: 3 * time.Second})
+
+		assert.Equal(t, "9", h.Get("RateLimit-Limit"), reset)
+		assert.Equal(t, "1003", h.Get("RateLimit-Reset"), reset)
+		assert.Equal(t, "9;w=30", h.Get("RateLimit-Policy"), reset)
+	}
+}
+
+// Fewer requests left decides before Reset does: a limit nearer to refusing
+// takes the set even when it is back sooner, and one further from refusing
+// never takes it, however late it is back.
+func TestOfferRateLimitHeaders_FewerRemainingWinsWhateverTheReset(t *testing.T) {
+	h := http.Header{}
+	SetRateLimitHeaders(h, RateLimit{Limit: 60, Remaining: 5, ResetAt: time.Unix(1060, 0), Window: time.Minute})
+	OfferRateLimitHeaders(h, RateLimit{Limit: 3, Remaining: 1, ResetAt: time.Unix(1002, 0), Window: 3 * time.Second})
+	assert.Equal(t, "1", h.Get("RateLimit-Remaining"))
+	assert.Equal(t, "1002", h.Get("RateLimit-Reset"))
+
+	OfferRateLimitHeaders(h, RateLimit{Limit: 10, Remaining: 4, ResetAt: time.Unix(9000, 0), Window: time.Hour})
+	assert.Equal(t, "1", h.Get("RateLimit-Remaining"))
+	assert.Equal(t, "1002", h.Get("RateLimit-Reset"))
+	assert.Equal(t, "3;w=3", h.Get("RateLimit-Policy"))
+}

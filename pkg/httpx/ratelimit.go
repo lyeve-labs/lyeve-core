@@ -26,12 +26,21 @@ type RateLimit struct {
 // OfferRateLimitHeaders writes rl as the response's rate-limit headers when
 // rl is the limit nearest to refusing. Several limiters can count one
 // request, and a client backs off by one set of headers, so the set already
-// on the response stays unless rl has fewer requests left. On a tie the
-// earlier writer keeps it. A limiter that refuses the request writes its own
-// set with SetRateLimitHeaders instead.
+// on the response stays unless rl has fewer requests left. On a tie the set
+// whose Reset is later wins, compared in the whole seconds the header names,
+// so Reset says when every limit that counted the request is full again. On
+// a full tie the earlier writer keeps it. A limiter that refuses the request
+// writes its own set with SetRateLimitHeaders instead.
 func OfferRateLimitHeaders(h http.Header, rl RateLimit) {
-	if cur, err := strconv.Atoi(h.Get("RateLimit-Remaining")); err == nil && cur <= rl.Remaining {
-		return
+	if cur, err := strconv.Atoi(h.Get("RateLimit-Remaining")); err == nil {
+		if cur < rl.Remaining {
+			return
+		}
+		if cur == rl.Remaining {
+			if reset, err := strconv.ParseInt(h.Get("RateLimit-Reset"), 10, 64); err == nil && reset >= resetSeconds(rl.ResetAt) {
+				return
+			}
+		}
 	}
 	SetRateLimitHeaders(h, rl)
 }
@@ -43,11 +52,7 @@ func OfferRateLimitHeaders(h http.Header, rl RateLimit) {
 func SetRateLimitHeaders(h http.Header, rl RateLimit) {
 	limit := strconv.Itoa(rl.Limit)
 	remaining := strconv.Itoa(rl.Remaining)
-	reset := rl.ResetAt.Unix()
-	if rl.ResetAt.Nanosecond() != 0 {
-		reset++
-	}
-	resetStr := strconv.FormatInt(reset, 10)
+	resetStr := strconv.FormatInt(resetSeconds(rl.ResetAt), 10)
 
 	h.Set("RateLimit-Limit", limit)
 	h.Set("RateLimit-Remaining", remaining)
@@ -64,4 +69,12 @@ func SetRateLimitHeaders(h http.Header, rl RateLimit) {
 	} else {
 		h.Del("RateLimit-Policy")
 	}
+}
+
+// resetSeconds is the Unix second RateLimit-Reset names for t, rounded up.
+func resetSeconds(t time.Time) int64 {
+	if t.Nanosecond() != 0 {
+		return t.Unix() + 1
+	}
+	return t.Unix()
 }
