@@ -12,7 +12,7 @@ import (
 // policy an earlier limiter wrote rather than leaving it beside other values.
 func TestOfferRateLimitHeaders_DropsTheEarlierPolicyWhenTheNewSetHasNone(t *testing.T) {
 	h := http.Header{}
-	SetRateLimitHeaders(h, RateLimit{Limit: 100, Remaining: 60, ResetAt: time.Unix(2000, 0), Window: 2})
+	SetRateLimitHeaders(h, RateLimit{Limit: 100, Remaining: 60, ResetAt: time.Unix(2000, 0), Window: 2 * time.Second})
 	OfferRateLimitHeaders(h, RateLimit{Limit: 3, Remaining: 2, ResetAt: time.Unix(1000, 0)})
 
 	assert.Equal(t, "2", h.Get("RateLimit-Remaining"))
@@ -24,9 +24,27 @@ func TestOfferRateLimitHeaders_DropsTheEarlierPolicyWhenTheNewSetHasNone(t *test
 // next one.
 func TestSetRateLimitHeaders_RoundsResetUp(t *testing.T) {
 	h := http.Header{}
-	SetRateLimitHeaders(h, RateLimit{Limit: 5, Remaining: 4, ResetAt: time.Unix(1000, 1), Window: 900})
+	SetRateLimitHeaders(h, RateLimit{Limit: 5, Remaining: 4, ResetAt: time.Unix(1000, 1), Window: 900 * time.Second})
 
 	assert.Equal(t, "1001", h.Get("RateLimit-Reset"))
 	assert.Equal(t, "1001", h.Get("X-RateLimit-Reset"))
 	assert.Equal(t, "5;w=900", h.Get("RateLimit-Policy"))
+}
+
+// The window names whole seconds rounded up, so a burst that refills in 1.5 s
+// spans 2, and one that never refills names no policy.
+func TestSetRateLimitHeaders_RoundsTheWindowUp(t *testing.T) {
+	for _, tc := range []struct {
+		window time.Duration
+		want   string
+	}{
+		{1500 * time.Millisecond, "10;w=2"},
+		{900 * time.Second, "10;w=900"},
+		{0, ""},
+		{-time.Second, ""},
+	} {
+		h := http.Header{}
+		SetRateLimitHeaders(h, RateLimit{Limit: 10, Remaining: 9, ResetAt: time.Unix(1000, 0), Window: tc.window})
+		assert.Equal(t, tc.want, h.Get("RateLimit-Policy"), tc.window)
+	}
 }

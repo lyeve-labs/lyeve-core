@@ -15,9 +15,10 @@ type RateLimit struct {
 	Remaining int
 	// ResetAt is when the whole allowance is back.
 	ResetAt time.Time
-	// Window is the seconds the limiter takes to refill Limit. Zero means it
+	// Window is how long the limiter takes to refill Limit, named in
+	// RateLimit-Policy in whole seconds rounded up. Zero or less means it
 	// never refills, and the response then carries no RateLimit-Policy.
-	Window int
+	Window time.Duration
 }
 
 // OfferRateLimitHeaders writes rl as the response's rate-limit headers when
@@ -53,7 +54,8 @@ func SetRateLimitHeaders(h http.Header, rl RateLimit) {
 	h.Set("X-RateLimit-Remaining", remaining)
 	h.Set("X-RateLimit-Reset", resetStr)
 	if rl.Limit > 0 && rl.Window > 0 {
-		h.Set("RateLimit-Policy", limit+";w="+strconv.Itoa(rl.Window))
+		w := int64((rl.Window + time.Second - 1) / time.Second)
+		h.Set("RateLimit-Policy", limit+";w="+strconv.FormatInt(w, 10))
 	} else {
 		h.Del("RateLimit-Policy")
 	}

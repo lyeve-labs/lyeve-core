@@ -43,30 +43,34 @@ func (b *tokenBucket) allow(rate float64, burst int) bucketVerdict {
 	if v.allowed {
 		b.tokens--
 	} else {
-		v.retryAt = now.Add(time.Duration((1 - b.tokens) / rate * float64(time.Second)))
+		v.retryAt = now.Add(refillDelay((1 - b.tokens) / rate))
 	}
 	v.limit = httpx.RateLimit{
 		Limit:     burst,
 		Remaining: max(int(math.Floor(b.tokens)), 0),
-		ResetAt:   now.Add(time.Duration((float64(burst) - b.tokens) / rate * float64(time.Second))),
-		Window:    policyWindow(rate, burst),
+		ResetAt:   now.Add(refillDelay((float64(burst) - b.tokens) / rate)),
+		Window:    refillDelay(float64(burst) / rate),
 	}
 	return v
 }
 
-// policyWindow is the whole seconds a bucket takes to refill its burst,
-// rounded up. The quotient carries float error (5 / (5.0/900) is a hair over
-// 900), so a part in a million of a second does not round up to the next
-// second. A bucket that never refills has no window.
-func policyWindow(rate float64, burst int) int {
-	if rate <= 0 || burst <= 0 {
+// maxRefillDelay bounds how far ahead a bucket names its refill. A rate the
+// config accepts, such as 1e-11 a second, puts the refill past what a
+// Duration holds, and the conversion wraps negative: Reset then lands in the
+// past and Retry-After reads 1, so a client retries at once instead of
+// backing off.
+const maxRefillDelay = 365 * 24 * time.Hour
+
+// refillDelay converts seconds until a refill into a Duration that is never
+// negative and never wraps.
+func refillDelay(seconds float64) time.Duration {
+	if math.IsNaN(seconds) || seconds <= 0 {
 		return 0
 	}
-	w := math.Ceil(float64(burst)/rate - 1e-6)
-	if w < 1 || w > math.MaxInt32 {
-		return 0
+	if seconds >= maxRefillDelay.Seconds() {
+		return maxRefillDelay
 	}
-	return int(w)
+	return time.Duration(seconds * float64(time.Second))
 }
 
 // writeRateLimit puts a bucket's verdict on the response and reports whether

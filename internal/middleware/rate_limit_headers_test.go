@@ -196,3 +196,26 @@ func TestPublicEndpointRateLimiter_RouteLimitOutranksALooserGlobalCap(t *testing
 	assert.Equal(t, "9", rec.Header().Get("RateLimit-Remaining"))
 	assert.Equal(t, "10;w=2", rec.Header().Get("RateLimit-Policy"))
 }
+
+// A rate so small that its refill outgrows a Duration still names a refill
+// ahead and a long wait. Unbounded, the conversion wrapped negative: Reset
+// landed in the past and Retry-After read 1, so a client retried at once.
+func TestEngineRateLimiters_BoundATinyRatesRefill(t *testing.T) {
+	for _, wr := range engineWriters {
+		t.Run(wr.name, func(t *testing.T) {
+			h := wr.wrap(1e-11, 1, http.HandlerFunc(okHandler))
+			before := time.Now()
+			first := signIn(h)
+			require.Equal(t, http.StatusOK, first.Code)
+			assert.True(t, resetHeader(t, first).After(before.Add(300*24*time.Hour)), "Reset lies about a year ahead")
+			assert.Equal(t, "1;w=31536000", first.Header().Get("RateLimit-Policy"))
+
+			refused := signIn(h)
+			require.Equal(t, http.StatusTooManyRequests, refused.Code)
+			assert.True(t, resetHeader(t, refused).After(before.Add(300*24*time.Hour)), "Reset lies about a year ahead")
+			retry, err := strconv.Atoi(refused.Header().Get("Retry-After"))
+			require.NoError(t, err)
+			assert.Greater(t, retry, 300*24*3600, "Retry-After asks for a long wait")
+		})
+	}
+}
