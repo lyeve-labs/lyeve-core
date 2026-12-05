@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -16,8 +17,9 @@ type RateLimit struct {
 	// ResetAt is when the whole allowance is back.
 	ResetAt time.Time
 	// Window is how long the limiter takes to refill Limit, named in
-	// RateLimit-Policy in whole seconds rounded up. Zero or less means it
-	// never refills, and the response then carries no RateLimit-Policy.
+	// RateLimit-Policy in whole seconds rounded up. Zero or less, or more
+	// than math.MaxInt32 seconds, means no window, and the response then
+	// carries no RateLimit-Policy.
 	Window time.Duration
 }
 
@@ -53,8 +55,11 @@ func SetRateLimitHeaders(h http.Header, rl RateLimit) {
 	h.Set("X-RateLimit-Limit", limit)
 	h.Set("X-RateLimit-Remaining", remaining)
 	h.Set("X-RateLimit-Reset", resetStr)
-	if rl.Limit > 0 && rl.Window > 0 {
-		w := int64((rl.Window + time.Second - 1) / time.Second)
+	// The window is rounded to the microsecond before the ceiling, so float
+	// error in a computed window (143 at 11 per 604800 s comes out a hair over
+	// 7862400 s) does not name the next second.
+	if rl.Limit > 0 && rl.Window > 0 && rl.Window <= math.MaxInt32*time.Second {
+		w := int64((rl.Window.Round(time.Microsecond) + time.Second - 1) / time.Second)
 		h.Set("RateLimit-Policy", limit+";w="+strconv.FormatInt(w, 10))
 	} else {
 		h.Del("RateLimit-Policy")

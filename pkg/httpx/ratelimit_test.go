@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"math"
 	"net/http"
 	"testing"
 	"time"
@@ -32,7 +33,9 @@ func TestSetRateLimitHeaders_RoundsResetUp(t *testing.T) {
 }
 
 // The window names whole seconds rounded up, so a burst that refills in 1.5 s
-// spans 2, and one that never refills names no policy.
+// spans 2. Float error under half a microsecond does not round up, and a
+// window that never refills, or one past math.MaxInt32 seconds, names no
+// policy rather than one that wrapped negative.
 func TestSetRateLimitHeaders_RoundsTheWindowUp(t *testing.T) {
 	for _, tc := range []struct {
 		window time.Duration
@@ -40,6 +43,11 @@ func TestSetRateLimitHeaders_RoundsTheWindowUp(t *testing.T) {
 	}{
 		{1500 * time.Millisecond, "10;w=2"},
 		{900 * time.Second, "10;w=900"},
+		{7862400*time.Second + 1, "10;w=7862400"},
+		{7862400*time.Second + time.Microsecond, "10;w=7862401"},
+		{math.MaxInt32 * time.Second, "10;w=2147483647"},
+		{math.MaxInt32*time.Second + 1, ""},
+		{math.MaxInt64, ""},
 		{0, ""},
 		{-time.Second, ""},
 	} {

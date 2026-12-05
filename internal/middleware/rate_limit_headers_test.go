@@ -176,6 +176,9 @@ func TestEngineRateLimiters_NameTheWindowTheBurstSpans(t *testing.T) {
 				{5.0 / 900, 5, "5;w=900"},
 				{50, 100, "100;w=2"},
 				{10, 5, "5;w=1"},
+				{11.0 / 604800, 143, "143;w=7862400"},
+				{1.0 / 63072000, 1, "1;w=63072000"},
+				{0, 3, ""},
 			} {
 				rec := signIn(wr.wrap(tc.rate, tc.burst, http.HandlerFunc(okHandler)))
 				assert.Equal(t, tc.want, rec.Header().Get("RateLimit-Policy"))
@@ -208,7 +211,7 @@ func TestEngineRateLimiters_BoundATinyRatesRefill(t *testing.T) {
 			first := signIn(h)
 			require.Equal(t, http.StatusOK, first.Code)
 			assert.True(t, resetHeader(t, first).After(before.Add(300*24*time.Hour)), "Reset lies about a year ahead")
-			assert.Equal(t, "1;w=31536000", first.Header().Get("RateLimit-Policy"))
+			assert.Empty(t, first.Header().Values("RateLimit-Policy"), "a window past any header names none")
 
 			refused := signIn(h)
 			require.Equal(t, http.StatusTooManyRequests, refused.Code)

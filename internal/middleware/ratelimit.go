@@ -49,7 +49,7 @@ func (b *tokenBucket) allow(rate float64, burst int) bucketVerdict {
 		Limit:     burst,
 		Remaining: max(int(math.Floor(b.tokens)), 0),
 		ResetAt:   now.Add(refillDelay((float64(burst) - b.tokens) / rate)),
-		Window:    refillDelay(float64(burst) / rate),
+		Window:    secondsToDuration(float64(burst) / rate),
 	}
 	return v
 }
@@ -62,13 +62,22 @@ func (b *tokenBucket) allow(rate float64, burst int) bucketVerdict {
 const maxRefillDelay = 365 * 24 * time.Hour
 
 // refillDelay converts seconds until a refill into a Duration that is never
-// negative and never wraps.
+// negative, never wraps and never lies beyond maxRefillDelay.
 func refillDelay(seconds float64) time.Duration {
+	return min(secondsToDuration(seconds), maxRefillDelay)
+}
+
+// secondsToDuration converts seconds into a Duration that is never negative
+// and never wraps. Past math.MaxInt32 seconds, which no rate-limit header
+// names, it saturates at the largest Duration. The Policy window is the raw
+// quotient through here, so a bucket slower than a year still names its own
+// window, and one too slow for any header names none.
+func secondsToDuration(seconds float64) time.Duration {
 	if math.IsNaN(seconds) || seconds <= 0 {
 		return 0
 	}
-	if seconds >= maxRefillDelay.Seconds() {
-		return maxRefillDelay
+	if seconds > math.MaxInt32 {
+		return math.MaxInt64
 	}
 	return time.Duration(seconds * float64(time.Second))
 }
