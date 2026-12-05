@@ -28,8 +28,8 @@ type RateLimit struct {
 // request, and a client backs off by one set of headers, so the set already
 // on the response stays unless rl has fewer requests left. On a tie the set
 // whose Reset is later wins, compared in the whole seconds the header names,
-// so Reset says when every limit that counted the request is full again. On
-// a full tie the earlier writer keeps it. A limiter that refuses the request
+// so Reset names the later of the limits tied nearest to refusing. On a full
+// tie the earlier writer keeps it. A limiter that refuses the request
 // writes its own set with SetRateLimitHeaders instead.
 func OfferRateLimitHeaders(h http.Header, rl RateLimit) {
 	if cur, err := strconv.Atoi(h.Get("RateLimit-Remaining")); err == nil {
