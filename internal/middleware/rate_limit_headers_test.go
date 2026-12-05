@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,15 +106,38 @@ func TestRateLimitHeaders_StricterLaterWriterTakesTheWholeSet(t *testing.T) {
 	}
 }
 
-// Two limits with the same count left: the earlier writer keeps the headers,
-// so they do not flip between limiters from one request to the next.
-func TestRateLimitHeaders_TieKeepsTheEarlierSet(t *testing.T) {
+// Two limits with the same count left: an earlier set whose allowance is back
+// later than the engine's keeps the headers whole.
+func TestRateLimitHeaders_TieKeepsAnEarlierSetThatResetsLater(t *testing.T) {
 	for _, wr := range engineWriters {
 		t.Run(wr.name, func(t *testing.T) {
 			earlier := limitSet(9, 4, 4102444800, "9;w=30")
 			rec := signIn(earlierLimiter(earlier, wr.wrap(1, 5, http.HandlerFunc(okHandler))))
 			require.Equal(t, http.StatusOK, rec.Code)
 			assertHeaderSet(t, rec, earlier)
+		})
+	}
+}
+
+// The engine's limit and a later limit with a longer window both have two
+// requests left. The engine's allowance is back in 3 s and the later one's in
+// 60 s, so the later set takes the headers, and Reset names when both limits
+// are full again.
+func TestRateLimitHeaders_TieWithALongerWindowTakesTheSet(t *testing.T) {
+	for _, wr := range engineWriters {
+		t.Run(wr.name, func(t *testing.T) {
+			before := time.Now()
+			stricterWindow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpx.OfferRateLimitHeaders(w.Header(), httpx.RateLimit{
+					Limit: 3, Remaining: 2, ResetAt: before.Add(time.Minute), Window: time.Minute,
+				})
+				okHandler(w, r)
+			})
+			rec := signIn(wr.wrap(1, 3, stricterWindow))
+			require.Equal(t, http.StatusOK, rec.Code)
+			reset := resetHeader(t, rec)
+			assert.False(t, reset.Before(before.Add(time.Minute)), "Reset is the longer window's")
+			assertHeaderSet(t, rec, limitSet(3, 2, reset.Unix(), "3;w=60"))
 		})
 	}
 }
