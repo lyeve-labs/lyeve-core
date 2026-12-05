@@ -143,7 +143,7 @@ func TestPublicRateLimits_RaisedCapAdmitsABurstTheDefaultRefuses(t *testing.T) {
 		defer l.Stop()
 		admitted := 0
 		for i := 0; i < requests; i++ {
-			if allowed, _, _ := l.check(route+":198.51.100.7", configs[route].Rate, configs[route].Burst); allowed {
+			if l.check(route+":198.51.100.7", configs[route].Rate, configs[route].Burst).allowed {
 				admitted++
 			}
 		}

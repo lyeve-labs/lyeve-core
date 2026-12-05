@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
 type tokenBucket struct {
@@ -17,8 +19,18 @@ type tokenBucket struct {
 	lastSeen time.Time // updated on every allow() call for LRU eviction
 }
 
-// allow checks whether a request is permitted.
-func (b *tokenBucket) allow(rate float64, burst int) (allowed bool, remaining int, resetAt time.Time) {
+// bucketVerdict is a bucket's answer to one request.
+type bucketVerdict struct {
+	allowed bool
+	// limit is the bucket after the request: what is left, and when the
+	// whole burst is back.
+	limit httpx.RateLimit
+	// retryAt is when one request is allowed again, set on a refusal.
+	retryAt time.Time
+}
+
+// allow spends one token when the bucket holds one.
+func (b *tokenBucket) allow(rate float64, burst int) bucketVerdict {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
@@ -27,20 +39,59 @@ func (b *tokenBucket) allow(rate float64, burst int) (allowed bool, remaining in
 	b.tokens = math.Min(float64(burst), b.tokens+elapsed*rate)
 	b.lastFill = now
 
-	rem := int(math.Floor(b.tokens))
-	if rem > burst {
-		rem = burst
+	v := bucketVerdict{allowed: b.tokens >= 1}
+	if v.allowed {
+		b.tokens--
+	} else {
+		v.retryAt = now.Add(time.Duration((1 - b.tokens) / rate * float64(time.Second)))
 	}
-
-	if b.tokens < 1 {
-		tokensNeeded := 1.0 - b.tokens
-		resetIn := tokensNeeded / rate
-		return false, 0, now.Add(time.Duration(resetIn * float64(time.Second)))
+	v.limit = httpx.RateLimit{
+		Limit:     burst,
+		Remaining: max(int(math.Floor(b.tokens)), 0),
+		ResetAt:   now.Add(time.Duration((float64(burst) - b.tokens) / rate * float64(time.Second))),
+		Window:    policyWindow(rate, burst),
 	}
-	b.tokens--
+	return v
+}
 
-	tokensToFull := float64(burst) - b.tokens
-	return true, rem, now.Add(time.Duration(tokensToFull / rate * float64(time.Second)))
+// policyWindow is the whole seconds a bucket takes to refill its burst,
+// rounded up. The quotient carries float error (5 / (5.0/900) is a hair over
+// 900), so a part in a million of a second does not round up to the next
+// second. A bucket that never refills has no window.
+func policyWindow(rate float64, burst int) int {
+	if rate <= 0 || burst <= 0 {
+		return 0
+	}
+	w := math.Ceil(float64(burst)/rate - 1e-6)
+	if w < 1 || w > math.MaxInt32 {
+		return 0
+	}
+	return int(w)
+}
+
+// writeRateLimit puts a bucket's verdict on the response and reports whether
+// the request may go on. An allowed request offers its headers, which stay
+// only when this bucket is the limit nearest to refusing. A refusal writes
+// its own set, a Retry-After rounded up and the 429 body.
+func writeRateLimit(w http.ResponseWriter, v bucketVerdict) bool {
+	h := w.Header()
+	if v.allowed {
+		httpx.OfferRateLimitHeaders(h, v.limit)
+		return true
+	}
+	httpx.SetRateLimitHeaders(h, v.limit)
+	h.Set("Retry-After", strconv.Itoa(retryAfterSeconds(time.Until(v.retryAt))))
+	h.Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	fmt.Fprintf(w, `{"error":"rate limit exceeded","remaining":0,"limit":%d}`, v.limit.Limit)
+	return false
+}
+
+// retryAfterSeconds renders a wait as whole seconds, rounded up and never
+// below 1. Truncated, it told a client to come back just before its token
+// did, and it was refused again.
+func retryAfterSeconds(wait time.Duration) int {
+	return max(int((wait+time.Second-1)/time.Second), 1)
 }
 
 // RateLimiter returns a per-IP token-bucket rate limiter. rate is sustained
@@ -94,10 +145,8 @@ func perKeyRateLimiter(rate float64, burst int, maxKeys int, keyFn func(*http.Re
 		maxKeys = DefaultMaxKeys
 	}
 	var (
-		mu        sync.Mutex
-		buckets   = newBucketLRU(maxKeys)
-		limitStr  = strconv.Itoa(burst)
-		policyStr = strconv.Itoa(burst) + ";w=1"
+		mu      sync.Mutex
+		buckets = newBucketLRU(maxKeys)
 	)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,32 +159,9 @@ func perKeyRateLimiter(rate float64, burst int, maxKeys int, keyFn func(*http.Re
 			}
 			mu.Unlock()
 
-			allowed, remaining, resetAt := b.allow(rate, burst)
-
-			// strconv.Itoa avoids per-request allocations vs fmt.Sprintf.
-			h := w.Header()
-			remStr := strconv.Itoa(remaining)
-			resetStr := strconv.FormatInt(resetAt.Unix(), 10)
-			h.Set("RateLimit-Limit", limitStr)
-			h.Set("RateLimit-Remaining", remStr)
-			h.Set("RateLimit-Reset", resetStr)
-			h.Set("X-RateLimit-Limit", limitStr)
-			h.Set("X-RateLimit-Remaining", remStr)
-			h.Set("X-RateLimit-Reset", resetStr)
-			h.Set("RateLimit-Policy", policyStr)
-
-			if !allowed {
-				retryAfter := int(time.Until(resetAt).Seconds())
-				if retryAfter < 1 {
-					retryAfter = 1
-				}
-				h.Set("Retry-After", strconv.Itoa(retryAfter))
-				h.Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				fmt.Fprintf(w, `{"error":"rate limit exceeded","remaining":0,"limit":%d}`, burst)
-				return
+			if writeRateLimit(w, b.allow(rate, burst)) {
+				next.ServeHTTP(w, r)
 			}
-			next.ServeHTTP(w, r)
 		})
 	}
 }
