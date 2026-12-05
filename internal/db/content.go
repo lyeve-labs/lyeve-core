@@ -339,11 +339,12 @@ func (s *ContentStore) InsertWithID(ctx context.Context, schemaName string, id u
 	if data, err = s.shape(ctx, sc, data); err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
 	}
-	return s.insertShapedWithID(ctx, schemaName, id, data)
+	return s.insertShapedWithID(ctx, schemaName, id, data, time.Time{})
 }
 
 // insertShapedWithID is InsertWithID for data the shaper already answered.
-func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any) (*domain.Content, error) {
+// A non-zero createdAt is the new row's creation time.
+func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, createdAt time.Time) (*domain.Content, error) {
 	sc, table, err := s.table(ctx, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("content insert: resolve table: %w", err)
@@ -355,7 +356,7 @@ func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string
 	var result *domain.Content
 	err = s.writeChecked(ctx, insertRelationValues(sc, data), func(ctx context.Context) error {
 		var werr error
-		result, werr = s.insertRowWithID(ctx, sc, schemaName, table, id, data)
+		result, werr = s.insertRowWithID(ctx, sc, schemaName, table, id, data, createdAt)
 		return werr
 	})
 	if err != nil {
@@ -365,13 +366,18 @@ func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string
 	return result, nil
 }
 
-// insertRowWithID writes one new row under id and reads it back.
-func (s *ContentStore) insertRowWithID(ctx context.Context, sc *domain.Schema, schemaName, table string, id uuid.UUID, data map[string]any) (*domain.Content, error) {
+// insertRowWithID writes one new row under id and reads it back. The row
+// takes createdAt as its creation time, or the column default when it is zero.
+func (s *ContentStore) insertRowWithID(ctx context.Context, sc *domain.Schema, schemaName, table string, id uuid.UUID, data map[string]any, createdAt time.Time) (*domain.Content, error) {
 	d := dialect.Must(s.pool.Engine())
 	tenantID := tenant.ID(ctx)
 	cols, args, err := buildInsert(sc, data, d)
 	if err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
+	}
+	if !createdAt.IsZero() {
+		cols = append(cols, d.QuoteIdentifier("created_at"))
+		args = append(args, createdAt.UTC())
 	}
 	cols = append([]string{"id", d.QuoteIdentifier(TenantColumnName)}, cols...)
 	args = append([]any{id, tenantID}, args...)
@@ -428,6 +434,20 @@ func (s *ContentStore) UpsertContent(ctx context.Context, schemaName string, id 
 // either comes back as it is, and nothing is written. Nil for both is
 // UpsertContent.
 func (s *ContentStore) UpsertContentChecked(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, beforeUpdate func(context.Context, map[string]any) error, beforeInsert func(context.Context) error) error {
+	return s.upsert(ctx, schemaName, id, data, time.Time{}, beforeUpdate, beforeInsert)
+}
+
+// ProjectContent is UpsertContent for a caller that keeps each row's
+// creation time in its own record. A row it inserts takes createdAt as its
+// created_at, so rows inserted in one transaction keep the order their
+// records were created in rather than sharing the transaction's start. An
+// update of an existing row never moves created_at. A zero createdAt leaves
+// the column default, as UpsertContent does.
+func (s *ContentStore) ProjectContent(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, createdAt time.Time) error {
+	return s.upsert(ctx, schemaName, id, data, createdAt, nil, nil)
+}
+
+func (s *ContentStore) upsert(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, createdAt time.Time, beforeUpdate func(context.Context, map[string]any) error, beforeInsert func(context.Context) error) error {
 	sc, err := s.schema(ctx, schemaName)
 	if err != nil {
 		return fmt.Errorf("content upsert: resolve table: %w", err)
@@ -463,7 +483,7 @@ func (s *ContentStore) UpsertContentChecked(ctx context.Context, schemaName stri
 			return err
 		}
 	}
-	_, err = s.insertShapedWithID(ctx, schemaName, id, data)
+	_, err = s.insertShapedWithID(ctx, schemaName, id, data, createdAt)
 	return err
 }
 
