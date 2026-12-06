@@ -353,12 +353,13 @@ func TestTenantRateLimit_ProbesAreNeverLimited(t *testing.T) {
 		}
 
 		// A path that only begins with a probe's name is limited. So is an
-		// escaped probe name, which the router reads as another path, and a
-		// method no probe answers.
+		// escaped probe name, which the router reads as another path, and
+		// any method but GET, which is the only one a probe answers.
 		for _, c := range []rlCall{
 			untenanted("/healthz-x"),
 			untenanted("/health%7a"),
 			{"POST /readyz", http.MethodPost, "/readyz", nil},
+			{"HEAD /healthz", http.MethodHead, "/healthz", nil},
 		} {
 			admin, content := rig.routers(t, newFakeTenantLimits(nil))
 			takes(t, admin, c, tenantLimitTestBurst, tenantLimitTestBurst)

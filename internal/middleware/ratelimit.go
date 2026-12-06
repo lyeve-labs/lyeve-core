@@ -118,10 +118,10 @@ var probePaths = map[string]bool{"/healthz": true, "/readyz": true, "/startup": 
 
 // isProbe reports whether r asks a health probe. The router matches the
 // escaped path, so a request whose path carries an escape, such as
-// /health%7a, routes elsewhere and is limited. A probe answers GET and HEAD,
-// so any other method is limited too.
+// /health%7a, routes elsewhere and is limited. A probe answers GET alone, so
+// any other method, HEAD included, is limited too.
 func isProbe(r *http.Request) bool {
-	return r.URL.RawPath == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && probePaths[r.URL.Path]
+	return r.URL.RawPath == "" && r.Method == http.MethodGet && probePaths[r.URL.Path]
 }
 
 // clientIP is the address the request is counted against, without its port.

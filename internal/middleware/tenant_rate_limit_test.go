@@ -45,10 +45,6 @@ func TestRateLimiter_ExemptsProbesByExactPath(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code, probe)
 		}
 	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/healthz", nil))
-	require.Equal(t, http.StatusOK, rec.Code, "HEAD asks a probe too")
-
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/healthz-x"},
 		{http.MethodGet, "/health%7a"},
