@@ -14,17 +14,18 @@ type HostRole string
 // The roles a plugin supplies through ScopedHost. Each registrar needs the
 // capability named beside it.
 const (
-	HostRolePermissionChecker       HostRole = "permission checker"        // CapPermissionChecker
-	HostRoleSchemaEngine            HostRole = "schema engine"             // CapSchema
-	HostRoleEmailSender             HostRole = "email sender"              // CapEmailSender
-	HostRoleFlowDefinitionValidator HostRole = "flow definition validator" // CapFlowRegistry
-	HostRoleFlowInvoker             HostRole = "flow invoker"              // CapFlowRegistry
-	HostRoleContentLocalizer        HostRole = "content localizer"         // CapContentLocalizer
-	HostRoleContentEntryWriter      HostRole = "content entry writer"      // CapContentEntryWriter
-	HostRoleRecordRevisionStore     HostRole = "record revision store"     // CapRecordRevisionStore
-	HostRoleStorage                 HostRole = "storage"                   // CapStorage
-	HostRoleUserProvisioner         HostRole = "user provisioner"          // CapUserProvisioner
-	HostRoleMediaLibrary            HostRole = "media library"             // CapMediaLibrary
+	HostRolePermissionChecker       HostRole = "permission checker"         // CapPermissionChecker
+	HostRoleSchemaEngine            HostRole = "schema engine"              // CapSchema
+	HostRoleEmailSender             HostRole = "email sender"               // CapEmailSender
+	HostRoleFlowDefinitionValidator HostRole = "flow definition validator"  // CapFlowRegistry
+	HostRoleFlowInvoker             HostRole = "flow invoker"               // CapFlowRegistry
+	HostRoleContentLocalizer        HostRole = "content localizer"          // CapContentLocalizer
+	HostRoleContentEntryWriter      HostRole = "content entry writer"       // CapContentEntryWriter
+	HostRoleRecordRevisionStore     HostRole = "record revision store"      // CapRecordRevisionStore
+	HostRoleStorage                 HostRole = "storage"                    // CapStorage
+	HostRoleUserProvisioner         HostRole = "user provisioner"           // CapUserProvisioner
+	HostRoleMediaLibrary            HostRole = "media library"              // CapMediaLibrary
+	HostRoleTenantRateLimitResolver HostRole = "tenant rate limit resolver" // CapTenantRateLimit
 )
 
 // ErrHostRoleHeld is returned when a plugin registers or clears a host role

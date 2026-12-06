@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `core.RegisterTenantRateLimitResolver` lets a plugin holding the new `CapTenantRateLimit` capability supply each tenant's own rate limit, with a function the engine calls for each request that limit refuses. The engine asks the resolver for every request whose tenant is proven by a signed session, an admin token, an API key, a super admin's checked `X-Tenant-ID` or a host the install has rostered.
+
 ## [0.64.0] - 2026-12-08
 
 ### Added
