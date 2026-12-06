@@ -52,6 +52,7 @@ type routerOptions struct {
 	archivedChecker      core.TenantArchivedFunc                // nil -> no archived-tenant guard
 	tenantValidator      core.TenantValidatorFunc               // nil -> no X-Tenant-ID validation
 	tenantRoster         core.TenantRosterFunc                  // nil -> no public-route tenant guard
+	tenantLimits         apimw.TenantLimitSource                // nil -> every request spends the global per-address limit
 	defaultTenant        core.DefaultTenantFunc                 // nil -> first-run setup registers no tenant
 	memberships          core.MembershipReader                  // nil -> every session acts in its home tenant only
 	adminTokens          core.AdminTokenStore                   // nil -> every admin token is refused and no token route is served
@@ -411,6 +412,19 @@ func WithAdminTokenStore(s core.AdminTokenStore) RouterOption {
 	}
 }
 
+// WithTenantRateLimits gives the routers the source of each tenant's own rate
+// limit, the engine host. A request whose tenant has one spends it in place of
+// the global per-address limit. Unset, every request spends the global limit.
+func WithTenantRateLimits(src apimw.TenantLimitSource) RouterOption {
+	return func(o *routerOptions) { o.tenantLimits = src }
+}
+
+// tenantRateLimit is the middleware mounted directly after TenantHeader on
+// every router, which moves a request's charge to its tenant's own limit.
+func tenantRateLimit(cfg *config.Config, o *routerOptions) func(http.Handler) http.Handler {
+	return apimw.TenantRateLimit(o.tenantLimits, cfg.RateLimitRPS, cfg.RateLimitBurst)
+}
+
 // WithTenantRoster injects the tenant roster size function. Passed from the
 // runtime when a plugin keeps a tenant roster. When set, a public plugin route
 // that has not declared itself self-scoping answers 404 to a request that
@@ -629,10 +643,12 @@ func applyBuiltinMiddleware(r *chi.Mux, cfg *config.Config, bodyOverrides map[st
 	// from every request before any handler or capture reads the headers.
 	r.Use(apimw.LoopbackCaller())
 
-	// Per-IP rate limiter (only when enabled via RATE_LIMIT_RPS > 0).
-	// Core ships an in-process token-bucket limiter only: it holds no Redis
-	// client. Distributed (shared-counter) rate limiting comes from a plugin,
-	// keeping Redis a plugin concern.
+	// Per-IP rate limiter (only when enabled via RATE_LIMIT_RPS > 0). It
+	// charges every request but the health probes to its address, and the
+	// middleware after TenantHeader moves the charge to the tenant's own
+	// limit when the tenant has one. Core ships an in-process token-bucket
+	// limiter only: it holds no Redis client. Distributed (shared-counter)
+	// rate limiting comes from a plugin, keeping Redis a plugin concern.
 	if cfg.RateLimitRPS > 0 {
 		if cfg.RateLimitBackend == "redis" {
 			slog.Warn("rate_limiter: RATE_LIMIT_BACKEND=redis needs a plugin that supplies distributed rate limiting. " +

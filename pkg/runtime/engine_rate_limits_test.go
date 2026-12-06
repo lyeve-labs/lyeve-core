@@ -9,8 +9,10 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/api"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
 
@@ -157,4 +159,14 @@ func TestGeneralRouteLimits_NothingIsOnAGeneralLimitThatDoesNotExist(t *testing.
 		{Method: "GET", Pattern: "/api/v1/probe/search", Group: plugin.GroupPublic},
 	}}}
 	assert.Empty(t, generalRouteLimits(routes, []core.EngineRateLimit{{Scope: "global", Endpoint: "*", Rate: 1, Burst: 1}}))
+}
+
+// The routers take each tenant's own limit from the engine host. A host that
+// lost the methods would leave every tenant on the global limit in silence.
+func TestTenantLimitSource_TheEngineHostIsOne(t *testing.T) {
+	host := enginehost.NewHost(db.NoDatabase(), nil, &config.Config{}, nil, "test")
+	src := tenantLimitSource(host)
+	require.NotNil(t, src)
+	_, ok := src.TenantRateLimit("acme", "192.0.2.1")
+	assert.False(t, ok, "no tenant has a limit while no resolver is registered")
 }

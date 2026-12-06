@@ -157,6 +157,7 @@ func runStateless(ctx context.Context, cfg *config.Config, opts Options, blog *b
 		api.WithAPIKeyAuth(apimw.APIKeyAuth(declaredKeyLookup(keys, time.Now))),
 		api.WithTrustedProxies(trustedCIDRs),
 		api.WithPublicRateLimitOverrides(publicLimitOverrides, publicGlobalOverride),
+		api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 	}, extra...)
 	statelessRouter := api.NewStatelessRouter(cfg, api.NewStatelessMode(keys), routerOpts...)
 	if reg, ok := hostBase.(core.APIRoutesRegistrar); ok {

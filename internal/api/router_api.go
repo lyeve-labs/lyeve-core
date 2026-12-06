@@ -158,6 +158,9 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		} else {
 			r.Use(apimw.TenantHeader(cfg.MultiTenant))
 		}
+		// The tenant is proven here, so a tenant with a limit of its own is
+		// charged to it from this point.
+		r.Use(tenantRateLimit(cfg, o))
 		if cfg.MultiTenant {
 			r.Use(apimw.TenancyConn(pool, newTenancyForEngine(pool, apimw.TenantIDFromContext)))
 		}

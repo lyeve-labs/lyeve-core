@@ -51,8 +51,8 @@ func TestPublicEndpointRateLimiter_PerEndpointVsGlobal(t *testing.T) {
 	})
 }
 
-func TestPerTenantRateLimiter_TenantIsolation(t *testing.T) {
-	rl := PerTenantRateLimiter(100, 1)
+func TestTenantRateLimit_TenantIsolation(t *testing.T) {
+	rl := TenantRateLimit(fixedTenantLimit{Rate: 100, Burst: 1}, 0, 0)
 	h := rl(http.HandlerFunc(okHandler))
 	ip := "10.0.0.3:1234"
 	ctxA := context.WithValue(context.Background(), tenantKey{}, "t-a")
@@ -76,7 +76,7 @@ func TestPerTenantRateLimiter_TenantIsolation(t *testing.T) {
 	assertOK(ctxA)
 	assert429(ctxA, "t-a exhausted")
 	assertOK(ctxB, "t-b unaffected by t-a")
-	// No-tenant fallback uses IP-only key: independent from tenant-keyed buckets.
+	// A request with no tenant is not this limiter's to charge.
 	mustStatus(t, h, ip, http.StatusOK, "no-tenant ok despite t-a exhausted")
 }
 

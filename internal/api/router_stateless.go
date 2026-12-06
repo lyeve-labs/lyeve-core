@@ -132,6 +132,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 		// X-Tenant-ID is refused rather than handed a tenant nothing else
 		// knows about.
 		r.Use(apimw.TenantHeader(false, onlyDefaultTenant))
+		r.Use(tenantRateLimit(cfg, o))
 		for _, mw := range o.admission {
 			r.Use(mw)
 		}

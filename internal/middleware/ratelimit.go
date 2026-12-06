@@ -1,14 +1,17 @@
 package middleware
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net"
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
@@ -107,74 +110,165 @@ func retryAfterSeconds(wait time.Duration) int {
 	return max(int((wait+time.Second-1)/time.Second), 1)
 }
 
-// RateLimiter returns a per-IP token-bucket rate limiter. rate is sustained
-// requests/second. Burst is the initial token count. Exceeding clients
-// receive HTTP 429 with Retry-After and standard rate-limit headers. A call
-// the engine made to itself counts in the bucket LoopbackCaller named for it.
-func RateLimiter(rate float64, burst int) func(http.Handler) http.Handler {
-	return perKeyRateLimiter(rate, burst, 0, func(r *http.Request) string {
-		if k := loopbackBucketFromCtx(r); k != "" {
-			return k
-		}
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		return bucketAddress(ip)
-	})
+// probePaths are the health probes, which the per-address limiter never
+// refuses: a load balancer or an orchestrator asks from one address far more
+// often than any limit an operator sets for clients. Matched exactly, so a
+// path that only starts with a probe's name is limited.
+var probePaths = map[string]bool{"/healthz": true, "/readyz": true, "/startup": true}
+
+// clientIP is the address the request is counted against, without its port.
+// ClientAddress has already put the client's address there when the request
+// came through a trusted proxy.
+func clientIP(r *http.Request) string {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return ip
 }
 
-// PerTenantRateLimiter returns a per-tenant+IP token-bucket rate limiter.
-// Bucket key is "tenant:ip" when the context carries a tenant ID (set by
-// TenantHeader). Falls back to IP alone otherwise. A call the engine made to
-// itself counts in the bucket LoopbackCaller named for it.
-func PerTenantRateLimiter(rate float64, burst int) func(http.Handler) http.Handler {
-	return perKeyRateLimiter(rate, burst, 0, func(r *http.Request) string {
-		if k := loopbackBucketFromCtx(r); k != "" {
-			return k
-		}
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		ip = bucketAddress(ip)
-		tid := TenantIDFromCtx(r)
-		if tid == "" {
-			return ip
-		}
-		return tid + ":" + ip
-	})
+// RateLimiter returns the per-address token-bucket limiter every request
+// passes first, the health probes excepted. rate is sustained requests a
+// second and burst the bucket size. A refused request is answered 429 with
+// Retry-After and the rate-limit headers. An allowed one carries the token it
+// took on its context, which TenantRateLimit gives back when the request's
+// tenant has a limit of its own. A call the engine made to itself counts in
+// the bucket LoopbackCaller named for it, and keeps that charge.
+func RateLimiter(rate float64, burst int) func(http.Handler) http.Handler {
+	buckets := newBucketStore(0)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if probePaths[r.URL.Path] {
+				next.ServeHTTP(w, r)
+				return
+			}
+			loopback := loopbackBucketFromCtx(r)
+			key := loopback
+			if key == "" {
+				key = bucketAddress(clientIP(r))
+			}
+			b := buckets.get(key, burst)
+			if !writeRateLimit(w, b.allow(rate, burst)) {
+				return
+			}
+			if loopback == "" {
+				r = r.WithContext(context.WithValue(r.Context(), reservationKey{}, &reservation{bucket: b, burst: burst}))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+type reservationKey struct{}
+
+// reservation is the token a request took from its address's bucket in
+// RateLimiter, held until the request's tenant is known.
+type reservation struct {
+	bucket   *tokenBucket
+	burst    int
+	returned atomic.Bool
+}
+
+// giveBack returns the token to its bucket, once however often it is called.
+func (rv *reservation) giveBack() {
+	if rv.returned.CompareAndSwap(false, true) {
+		rv.bucket.giveBack(rv.burst)
+	}
+}
+
+// giveBack returns one token, never filling the bucket past burst.
+func (b *tokenBucket) giveBack(burst int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tokens = math.Min(float64(burst), b.tokens+1)
+}
+
+// TenantLimitSource answers a tenant's own rate limit and hears each
+// refusal it causes. The engine host implements it from the resolver a
+// plugin registered.
+type TenantLimitSource interface {
+	TenantRateLimit(tenantID, address string) (core.RouteRateLimit, bool)
+	TenantRateLimitRefused(core.TenantRateLimitRefusal)
+}
+
+// TenantRateLimit charges a request whose tenant is known to that tenant's
+// own limit, kept per tenant and address, and gives back the token
+// RateLimiter took from the address's bucket. A request whose tenant has no
+// limit keeps the charge RateLimiter made, so each request is charged once.
+// It is mounted directly after TenantHeader, the first point a request's
+// tenant is proven.
+//
+// A tenant's limit is never above the global one: a rate or burst larger
+// than globalRate or globalBurst is lowered to it. With no global limit
+// (globalRate 0) a tenant's limit applies as stored. A call the engine made
+// to itself keeps the bucket LoopbackCaller named for it.
+func TenantRateLimit(src TenantLimitSource, globalRate float64, globalBurst int) func(http.Handler) http.Handler {
+	if src == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	buckets := newBucketStore(0)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tenant := TenantIDFromCtx(r)
+			if tenant == "" || loopbackBucketFromCtx(r) != "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := clientIP(r)
+			l, ok := src.TenantRateLimit(tenant, ip)
+			if !ok || !(l.Rate > 0) || l.Burst <= 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if globalRate > 0 {
+				l.Rate = math.Min(l.Rate, globalRate)
+				l.Burst = min(l.Burst, globalBurst)
+			}
+			v := buckets.get(tenant+":"+bucketAddress(ip), l.Burst).allow(l.Rate, l.Burst)
+			if rv, ok := r.Context().Value(reservationKey{}).(*reservation); ok {
+				rv.giveBack()
+			}
+			if v.allowed {
+				httpx.SetRateLimitHeaders(w.Header(), v.limit)
+				next.ServeHTTP(w, r)
+				return
+			}
+			src.TenantRateLimitRefused(core.TenantRateLimitRefusal{
+				TenantID: tenant, Address: ip, Method: r.Method, Path: r.URL.Path, Limit: l, At: time.Now(),
+			})
+			writeRateLimit(w, v)
+		})
+	}
 }
 
 // DefaultMaxKeys is the default maximum number of rate-limit buckets in the
-// perKeyRateLimiter map. Once reached, the least-recently-used bucket is
+// bucket store. Once reached, the least-recently-used bucket is
 // evicted on each new-key insert, preventing unbounded memory growth.
 const DefaultMaxKeys = 10_000
 
-// perKeyRateLimiter is the shared rate-limit implementation. maxKeys caps
-// concurrent buckets. At the cap the least recently used bucket is evicted.
-func perKeyRateLimiter(rate float64, burst int, maxKeys int, keyFn func(*http.Request) string) func(http.Handler) http.Handler {
+// bucketStore holds one token bucket per key, at most maxKeys of them. At
+// the cap the least recently used bucket is evicted.
+type bucketStore struct {
+	mu  sync.Mutex
+	lru *bucketLRU
+}
+
+func newBucketStore(maxKeys int) *bucketStore {
 	if maxKeys <= 0 {
 		maxKeys = DefaultMaxKeys
 	}
-	var (
-		mu      sync.Mutex
-		buckets = newBucketLRU(maxKeys)
-	)
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			key := keyFn(r)
-			mu.Lock()
-			b, ok := buckets.get(key)
-			if !ok {
-				b = &tokenBucket{tokens: float64(burst), lastFill: time.Now(), lastSeen: time.Now()}
-				buckets.add(key, b)
-			}
-			mu.Unlock()
+	return &bucketStore{lru: newBucketLRU(maxKeys)}
+}
 
-			if writeRateLimit(w, b.allow(rate, burst)) {
-				next.ServeHTTP(w, r)
-			}
-		})
+// get returns key's bucket, created full when it is new.
+func (s *bucketStore) get(key string, burst int) *tokenBucket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.lru.get(key)
+	if !ok {
+		now := time.Now()
+		b = &tokenBucket{tokens: float64(burst), lastFill: now, lastSeen: now}
+		s.lru.add(key, b)
 	}
+	return b
 }

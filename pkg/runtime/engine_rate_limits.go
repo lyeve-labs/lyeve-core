@@ -83,6 +83,13 @@ func engineRateLimits(rps float64, burst int, perTenant bool, publicRoutes []str
 	return out
 }
 
+// tenantLimitSource is the engine host as the routers' source of each
+// tenant's own rate limit, or nil for a host that keeps none.
+func tenantLimitSource(host core.Host) apimw.TenantLimitSource {
+	src, _ := host.(apimw.TenantLimitSource)
+	return src
+}
+
 // publishEngineRateLimits hands the host the limits the engine enforces for
 // the routes one build of the routers mounts, for a plugin reading
 // core.EngineRateLimitsProvider. The runtime calls it for every build, so the

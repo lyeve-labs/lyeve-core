@@ -258,3 +258,17 @@ func reqWithRemoteAddr(addr string) *http.Request {
 	req.RemoteAddr = addr
 	return req
 }
+
+// perKeyRateLimiter limits each key keyFn names to its own bucket. maxKeys
+// caps concurrent buckets, and at the cap the least recently used bucket is
+// evicted.
+func perKeyRateLimiter(rate float64, burst int, maxKeys int, keyFn func(*http.Request) string) func(http.Handler) http.Handler {
+	buckets := newBucketStore(maxKeys)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if writeRateLimit(w, buckets.get(keyFn(r), burst).allow(rate, burst)) {
+				next.ServeHTTP(w, r)
+			}
+		})
+	}
+}
