@@ -116,6 +116,14 @@ func retryAfterSeconds(wait time.Duration) int {
 // path that only starts with a probe's name is limited.
 var probePaths = map[string]bool{"/healthz": true, "/readyz": true, "/startup": true}
 
+// isProbe reports whether r asks a health probe. The router matches the
+// escaped path, so a request whose path carries an escape, such as
+// /health%7a, routes elsewhere and is limited. A probe answers GET and HEAD,
+// so any other method is limited too.
+func isProbe(r *http.Request) bool {
+	return r.URL.RawPath == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && probePaths[r.URL.Path]
+}
+
 // clientIP is the address the request is counted against, without its port.
 // ClientAddress has already put the client's address there when the request
 // came through a trusted proxy.
@@ -139,7 +147,7 @@ func RateLimiter(rate float64, burst int) func(http.Handler) http.Handler {
 	buckets := newBucketStore(0)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if probePaths[r.URL.Path] {
+			if isProbe(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -350,7 +350,19 @@ func TestTenantRateLimit_ProbesAreNeverLimited(t *testing.T) {
 					require.NotEqual(t, http.StatusTooManyRequests, rec.Code, "%s %s: probe %d was refused", name, probe, i)
 				}
 			}
-			takes(t, h, untenanted("/healthz-x"), tenantLimitTestBurst, tenantLimitTestBurst)
+		}
+
+		// A path that only begins with a probe's name is limited. So is an
+		// escaped probe name, which the router reads as another path, and a
+		// method no probe answers.
+		for _, c := range []rlCall{
+			untenanted("/healthz-x"),
+			untenanted("/health%7a"),
+			{"POST /readyz", http.MethodPost, "/readyz", nil},
+		} {
+			admin, content := rig.routers(t, newFakeTenantLimits(nil))
+			takes(t, admin, c, tenantLimitTestBurst, tenantLimitTestBurst)
+			takes(t, content, c, tenantLimitTestBurst, tenantLimitTestBurst)
 		}
 	})
 }

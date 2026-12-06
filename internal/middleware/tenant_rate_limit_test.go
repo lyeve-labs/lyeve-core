@@ -45,10 +45,21 @@ func TestRateLimiter_ExemptsProbesByExactPath(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code, probe)
 		}
 	}
-	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz-x", nil))
-		assert.Equal(t, want, rec.Code, "request %d", i+1)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/healthz", nil))
+	require.Equal(t, http.StatusOK, rec.Code, "HEAD asks a probe too")
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/healthz-x"},
+		{http.MethodGet, "/health%7a"},
+		{http.MethodPost, "/readyz"},
+	} {
+		h := RateLimiter(0.001, 1)(http.HandlerFunc(okHandler))
+		for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			assert.Equal(t, want, rec.Code, "%s %s request %d", tc.method, tc.path, i+1)
+		}
 	}
 }
 
