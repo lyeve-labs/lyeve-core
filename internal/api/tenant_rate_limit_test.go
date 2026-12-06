@@ -236,8 +236,37 @@ func TestTenantRateLimit_TenantTrafficLeavesTheAddressAllowance(t *testing.T) {
 		takes(t, admin, adminCall, tenantLimitTestBurst, tenantLimitTestBurst)
 		takes(t, content, contentCall, tenantLimitTestBurst, tenantLimitTestBurst)
 
-		takes(t, admin, untenanted("/nope"), tenantLimitTestBurst, tenantLimitTestBurst)
-		takes(t, content, untenanted("/.well-known/jwks.json"), tenantLimitTestBurst, tenantLimitTestBurst)
+		// The admitted requests gave their address tokens back. The one the
+		// tenant's limit refused kept its token.
+		takes(t, admin, untenanted("/nope"), tenantLimitTestBurst-1, tenantLimitTestBurst)
+		takes(t, content, untenanted("/.well-known/jwks.json"), tenantLimitTestBurst-1, tenantLimitTestBurst)
+	})
+}
+
+func TestTenantRateLimit_ATenantRefusalStaysChargedToItsAddress(t *testing.T) {
+	forEachTenantLimitDialect(t, func(t *testing.T, rig *tenantLimitRig) {
+		limits := newFakeTenantLimits(map[string]core.RouteRateLimit{limitedTenant: {Rate: tenantLimitTestRate, Burst: 1}})
+		admin, content := rig.routers(t, limits)
+		adminCall, contentCall := rig.limitedCalls()
+
+		for _, tc := range []struct {
+			h http.Handler
+			c rlCall
+		}{{admin, adminCall}, {content, contentCall}} {
+			require.Equal(t, http.StatusOK, tc.c.on(tc.h).Code, tc.c.name)
+			// Each refusal by the tenant's limit spends an address token, so
+			// one credential cannot keep authenticating once those are gone.
+			for i := 1; i <= tenantLimitTestBurst; i++ {
+				rec := tc.c.on(tc.h)
+				require.Equal(t, http.StatusTooManyRequests, rec.Code, "%s: refusal %d", tc.c.name, i)
+				require.Equal(t, "1", rec.Header().Get("RateLimit-Limit"), "%s: refusal %d is the tenant's", tc.c.name, i)
+			}
+			rec := tc.c.on(tc.h)
+			require.Equal(t, http.StatusTooManyRequests, rec.Code, tc.c.name)
+			assert.Equal(t, fmt.Sprint(tenantLimitTestBurst), rec.Header().Get("RateLimit-Limit"),
+				"%s: the address limit refuses once the tenant's refusals spent it", tc.c.name)
+		}
+		assert.Len(t, limits.refused(), 2*tenantLimitTestBurst, "the root limiter's refusals reach no tenant's history")
 	})
 }
 
@@ -301,10 +330,11 @@ func TestTenantRateLimit_UntenantedRequestsSpendTheGlobalLimit(t *testing.T) {
 				h := map[string]http.Handler{"admin": admin, "content": content}[row.router]
 				limited := map[string]rlCall{"admin": adminCall, "content": contentCall}[row.router]
 
-				// The limited tenant spends its own allowance first, which
-				// leaves the address allowance whole.
+				// The limited tenant spends its own allowance first. Its
+				// admitted requests leave the address allowance whole, and
+				// the one its limit refuses takes one address token.
 				takes(t, h, limited, tenantLimitTestBurst, tenantLimitTestBurst)
-				takes(t, h, row.c, tenantLimitTestBurst, tenantLimitTestBurst)
+				takes(t, h, row.c, tenantLimitTestBurst-1, tenantLimitTestBurst)
 			})
 		}
 	})
@@ -380,7 +410,7 @@ func TestTenantRateLimit_AStoredLimitAboveTheGlobalIsClamped(t *testing.T) {
 
 		takes(t, admin, adminCall, tenantLimitTestBurst, tenantLimitTestBurst)
 		takes(t, content, contentCall, tenantLimitTestBurst, tenantLimitTestBurst)
-		takes(t, content, untenanted("/.well-known/jwks.json"), tenantLimitTestBurst, tenantLimitTestBurst)
+		takes(t, content, untenanted("/.well-known/jwks.json"), tenantLimitTestBurst-1, tenantLimitTestBurst)
 	})
 }
 
@@ -414,8 +444,9 @@ func TestTenantRateLimit_ConcurrentTenantRequestsGiveBackOnlyWhatTheyTook(t *tes
 		_, content := rig.routers(t, limits)
 		_, contentCall := rig.limitedCalls()
 
-		// Two of the three address tokens are spent, so a give-back of more
-		// than was taken shows as a fourth untenanted request served.
+		// Two of the three address tokens are spent. Each refusal by the
+		// tenant's limit keeps one more, and a give-back of more than was
+		// taken shows as an untenanted request served past what is left.
 		jwks := untenanted("/.well-known/jwks.json")
 		for i := 0; i < 2; i++ {
 			require.NotEqual(t, http.StatusTooManyRequests, jwks.on(content).Code)
@@ -439,6 +470,8 @@ func TestTenantRateLimit_ConcurrentTenantRequestsGiveBackOnlyWhatTheyTook(t *tes
 		assert.LessOrEqual(t, served, tenantLimitTestBurst, "the tenant's own limit holds under concurrency")
 		assert.Positive(t, served)
 
-		takes(t, content, jwks, 1, tenantLimitTestBurst)
+		left := 1 - len(limits.refused())
+		require.GreaterOrEqual(t, left, 0, "only the one address token left can pay for a tenant refusal")
+		takes(t, content, jwks, left, tenantLimitTestBurst)
 	})
 }

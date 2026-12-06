@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,4 +50,29 @@ func TestRateLimiter_ExemptsProbesByExactPath(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz-x", nil))
 		assert.Equal(t, want, rec.Code, "request %d", i+1)
 	}
+}
+
+// A request its tenant's limit refuses keeps the address token it took, so
+// refusals from one credential end in the address limit's own refusal.
+func TestTenantRateLimit_ARefusedRequestKeepsItsAddressToken(t *testing.T) {
+	withTenant := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tenantKey{}, "acme")))
+		})
+	}
+	h := RateLimiter(0.001, 3)(withTenant(TenantRateLimit(fixedTenantLimit{Rate: 0.001, Burst: 1}, 0.001, 3)(http.HandlerFunc(okHandler))))
+	serve := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/me", nil))
+		return rec
+	}
+	require.Equal(t, http.StatusOK, serve().Code)
+	for i := 1; i <= 3; i++ {
+		rec := serve()
+		require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		require.Equal(t, "1", rec.Header().Get("RateLimit-Limit"), "refusal %d is the tenant's", i)
+	}
+	rec := serve()
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Equal(t, "3", rec.Header().Get("RateLimit-Limit"), "the address limit refuses once the tenant's refusals spent it")
 }

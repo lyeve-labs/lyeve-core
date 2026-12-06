@@ -132,8 +132,9 @@ func clientIP(r *http.Request) string {
 // second and burst the bucket size. A refused request is answered 429 with
 // Retry-After and the rate-limit headers. An allowed one carries the token it
 // took on its context, which TenantRateLimit gives back when the request's
-// tenant has a limit of its own. A call the engine made to itself counts in
-// the bucket LoopbackCaller named for it, and keeps that charge.
+// tenant has a limit of its own and that limit admits it. A call the engine
+// made to itself counts in the bucket LoopbackCaller named for it, and keeps
+// that charge.
 func RateLimiter(rate float64, burst int) func(http.Handler) http.Handler {
 	buckets := newBucketStore(0)
 	return func(next http.Handler) http.Handler {
@@ -192,9 +193,12 @@ type TenantLimitSource interface {
 }
 
 // TenantRateLimit charges a request whose tenant is known to that tenant's
-// own limit, kept per tenant and address, and gives back the token
-// RateLimiter took from the address's bucket. A request whose tenant has no
-// limit keeps the charge RateLimiter made, so each request is charged once.
+// own limit, kept per tenant and address. When that limit admits the
+// request, the token RateLimiter took from the address's bucket goes back.
+// A request the tenant's limit refuses keeps that token, so one credential
+// cannot keep a caller authenticating once its address's allowance is
+// spent. A request whose tenant has no limit keeps the charge RateLimiter
+// made.
 // It is mounted directly after TenantHeader, the first point a request's
 // tenant is proven.
 //
@@ -225,10 +229,10 @@ func TenantRateLimit(src TenantLimitSource, globalRate float64, globalBurst int)
 				l.Burst = min(l.Burst, globalBurst)
 			}
 			v := buckets.get(tenant+":"+bucketAddress(ip), l.Burst).allow(l.Rate, l.Burst)
-			if rv, ok := r.Context().Value(reservationKey{}).(*reservation); ok {
-				rv.giveBack()
-			}
 			if v.allowed {
+				if rv, ok := r.Context().Value(reservationKey{}).(*reservation); ok {
+					rv.giveBack()
+				}
 				httpx.SetRateLimitHeaders(w.Header(), v.limit)
 				next.ServeHTTP(w, r)
 				return

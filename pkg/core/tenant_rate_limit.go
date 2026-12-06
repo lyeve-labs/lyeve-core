@@ -14,8 +14,9 @@ import (
 // A request proves its tenant by a signed session, a stored token or key, a
 // super admin's checked tenant header, or a host the install has rostered.
 // Every request first spends a token from its address's global bucket, which
-// it gets back once its tenant's own limit is charged, so a caller cannot
-// name a tenant to gain an allowance.
+// it gets back once its tenant's own limit admits the request, so a caller
+// cannot name a tenant to gain an allowance. A request the tenant's limit
+// refuses keeps that token.
 
 // TenantRateLimitResolver answers the limit a tenant set for its own
 // requests. address is the client address the engine counts the request
