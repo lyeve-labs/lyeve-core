@@ -193,9 +193,7 @@ type Config struct {
 
 	// Rate limiter backend selection.
 	//   RATE_LIMIT_BACKEND: "memory" (default) | "redis"
-	//   RATE_LIMIT_PER_TENANT: key rate limits by tenant_id+IP (default false)
-	RateLimitBackend   string // RATE_LIMIT_BACKEND (default "memory")
-	RateLimitPerTenant bool   // RATE_LIMIT_PER_TENANT (default false)
+	RateLimitBackend string // RATE_LIMIT_BACKEND (default "memory")
 
 	// PublicRateLimits moves individual public-endpoint caps, as
 	// METHOD:/pattern=rate:burst entries using the route pattern exactly as

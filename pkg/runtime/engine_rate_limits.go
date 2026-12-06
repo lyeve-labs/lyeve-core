@@ -24,17 +24,16 @@ import (
 //
 // A malformed override yields the defaults here. Boot refuses that setting
 // before any request is served, so the list is never shown for it.
-func engineRateLimits(rps float64, burst int, perTenant bool, publicRoutes []string, publicGlobal string, declared map[string]apimw.PublicRateLimitConfig) []core.EngineRateLimit {
+func engineRateLimits(rps float64, burst int, publicRoutes []string, publicGlobal string, declared map[string]apimw.PublicRateLimitConfig) []core.EngineRateLimit {
 	var out []core.EngineRateLimit
 	if rps > 0 {
 		out = append(out, core.EngineRateLimit{
-			Scope:     "global",
-			Endpoint:  "*",
-			Rate:      rps,
-			Burst:     burst,
-			PerTenant: perTenant,
-			Source:    "environment",
-			Setting:   "RATE_LIMIT_RPS",
+			Scope:    "global",
+			Endpoint: "*",
+			Rate:     rps,
+			Burst:    burst,
+			Source:   "environment",
+			Setting:  "RATE_LIMIT_RPS",
 		})
 	}
 
@@ -101,8 +100,7 @@ func publishEngineRateLimits(host core.Host, cfg *config.Config, routes []plugin
 	if !ok {
 		return
 	}
-	limits := engineRateLimits(cfg.RateLimitRPS, cfg.RateLimitBurst,
-		cfg.RateLimitPerTenant, cfg.PublicRateLimits, cfg.PublicRateLimitGlobal, api.DeclaredPublicRateLimits(routes))
+	limits := engineRateLimits(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.PublicRateLimits, cfg.PublicRateLimitGlobal, api.DeclaredPublicRateLimits(routes))
 	setter.WithEngineRateLimits(append(limits, generalRouteLimits(routes, limits)...))
 }
 

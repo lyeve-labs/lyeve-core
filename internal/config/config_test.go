@@ -702,13 +702,32 @@ func TestLoad_RateLimitBackend(t *testing.T) {
 	defer os.Unsetenv("ENCRYPTION_KEY")
 	os.Setenv("RATE_LIMIT_BACKEND", "redis")
 	defer os.Unsetenv("RATE_LIMIT_BACKEND")
-	os.Setenv("RATE_LIMIT_PER_TENANT", "true")
-	defer os.Unsetenv("RATE_LIMIT_PER_TENANT")
 
 	cfg, err := config.Load()
 	require.NoError(t, err)
 	assert.Equal(t, "redis", cfg.RateLimitBackend)
-	assert.True(t, cfg.RateLimitPerTenant)
+}
+
+// RATE_LIMIT_PER_TENANT is retired. A boot that still sets it is told the
+// engine no longer reads it, and boots.
+func TestLoad_RetiredPerTenantRateLimitWarns(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/cms")
+	t.Setenv("JWT_SECRET", "a-strong-secret-for-the-config-tests")
+	t.Setenv("ENCRYPTION_KEY", "another-strong-key-for-the-config-tests")
+	t.Setenv("RATE_LIMIT_PER_TENANT", "true")
+
+	var logs bytes.Buffer
+	prev, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(logOut)
+		log.SetFlags(logFlags)
+	})
+
+	_, err := config.Load()
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "RATE_LIMIT_PER_TENANT is no longer read by the engine")
 }
 
 // TestLoad_CacheTTL_Invalid verifies that a non-empty, unparseable
