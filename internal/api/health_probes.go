@@ -100,8 +100,9 @@ type ProbeRegistry struct {
 	// report is evaluated once for every caller that asks while it runs, and
 	// the liveness and readiness reports then answer for probeReportMaxAge.
 	// A flood of probes costs one database ping and one round of dependency
-	// checks a second. The startup report is shared but never reused, so
-	// the readiness gate opens on the first pass.
+	// checks a second. A failed startup report answers for
+	// startupReportMaxAge, so a flood before the first pass costs one
+	// evaluation per poll of AwaitStartup.
 	live, ready probeCache
 	startup     probeCache
 }
@@ -134,7 +135,7 @@ func (c *probeCache) get(ctx context.Context, maxAge time.Duration, eval func(co
 	if o, ok := c.fresh(maxAge); ok {
 		return o.report, o.ok
 	}
-	v, _, _ := c.flight.Do("report", func() (any, error) {
+	ch := c.flight.DoChan("report", func() (any, error) {
 		// A caller that waited for the evaluation before this one finds
 		// its report here.
 		if o, ok := c.fresh(maxAge); ok {
@@ -151,8 +152,20 @@ func (c *probeCache) get(ctx context.Context, maxAge time.Duration, eval func(co
 		c.mu.Unlock()
 		return probeOutcome{report, ok}, nil
 	})
-	o := v.(probeOutcome)
-	return o.report, o.ok
+	// A check may ignore its context: statfs on a hung mount takes none. Each
+	// caller leaves at its own deadline, and the evaluation runs on for the
+	// callers still waiting and stores its report when it ends.
+	select {
+	case res := <-ch:
+		o := res.Val.(probeOutcome)
+		return o.report, o.ok
+	case <-ctx.Done():
+		return ProbeReport{
+			Status:  "degraded",
+			Checked: time.Now().UTC().Format(time.RFC3339),
+			Results: []ProbeResult{{Name: "probes", Passed: false, Error: "the checks did not finish before the deadline", Took: "timeout"}},
+		}, false
+	}
 }
 
 // detachProbeContext keeps ctx's values and deadline and drops its
@@ -284,7 +297,7 @@ func (r *ProbeRegistry) Startup(ctx context.Context) (ProbeReport, bool) {
 	}
 	r.mu.RUnlock()
 
-	report, allOK := r.startup.get(ctx, 0, r.readiness)
+	report, allOK := r.startup.get(ctx, startupReportMaxAge, r.readiness)
 	if allOK {
 		r.mu.Lock()
 		r.startupPassedAt = time.Now()
@@ -527,6 +540,11 @@ const healthProbeTimeout = 5 * time.Second
 // probeReportMaxAge is how long a liveness or readiness report answers every
 // probe before its checks run again.
 const probeReportMaxAge = time.Second
+
+// startupReportMaxAge is how long a failed startup report answers every
+// probe before the checks run again: the interval AwaitStartup polls at. A
+// pass is never reused, because the first one opens the gate for good.
+const startupReportMaxAge = 25 * time.Millisecond
 
 // healthzHandler returns the liveness probe handler.
 // GET /healthz

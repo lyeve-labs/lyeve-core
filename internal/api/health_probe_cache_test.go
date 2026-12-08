@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -12,6 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// waitOutStartupReport lets a failed startup report expire, so the next
+// Startup runs the checks again.
+func waitOutStartupReport() { time.Sleep(startupReportMaxAge + 5*time.Millisecond) }
 
 // probeFlood is how many requests one test sends to each probe at once.
 const probeFlood = 1000
@@ -126,7 +131,89 @@ func TestHealthProbes_ACanceledCallerDoesNotFailTheSharedReport(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, ok := reg.Readiness(ctx)
-	assert.True(t, ok, "the canceled caller still gets the evaluation's result")
+	assert.False(t, ok, "the canceled caller leaves without waiting")
 	_, ok = reg.Readiness(context.Background())
-	assert.True(t, ok, "the next caller reads a passing report")
+	assert.True(t, ok, "the evaluation it started ran on, and the next caller reads its passing report")
+}
+
+// Before the first startup pass every /startup and /readyz runs the startup
+// report, so a flood must still wait between evaluations instead of running
+// them back to back.
+func TestHealthProbes_AFloodBeforeStartupWaitsBetweenEvaluations(t *testing.T) {
+	reg := NewProbeRegistry()
+	var runs atomic.Int64
+	reg.Add(ProbeCheck{Name: "database", Required: true, Liveness: true, Check: func(context.Context) error {
+		runs.Add(1)
+		time.Sleep(time.Millisecond)
+		return errors.New("not yet")
+	}})
+	router, err := NewAPIRouter(&fakeDB{engine: "postgres"}, testConfig(), nil, WithLifetime(testLifetime(t)), WithHealthProbes(reg))
+	require.NoError(t, err)
+
+	const floodFor = 300 * time.Millisecond
+	began := time.Now()
+	var wg sync.WaitGroup
+	for i := range 64 {
+		path := []string{"/startup", "/readyz"}[i%2]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for time.Since(began) < floodFor {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)
+			}
+		}()
+	}
+	wg.Wait()
+	took := time.Since(began)
+
+	windows := int64(took/startupReportMaxAge) + 2
+	t.Logf("a flood of /startup and /readyz ran the startup checks %d times in %s", runs.Load(), took)
+	assert.LessOrEqual(t, runs.Load(), windows, "at most one startup evaluation per %s", startupReportMaxAge)
+}
+
+// A check that ignores its context, as a disk check on a hung mount does,
+// must not hold a probe past its own deadline. The waiter leaves, and the
+// evaluation finishes for whoever is still waiting.
+func TestHealthProbes_AWaiterLeavesAtItsDeadline(t *testing.T) {
+	reg := NewProbeRegistry()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	reg.Add(ProbeCheck{Name: "disk", Required: true, Check: func(context.Context) error {
+		once.Do(func() { close(entered) })
+		<-release
+		return nil
+	}})
+
+	first := make(chan bool, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, ok := reg.Readiness(ctx)
+		first <- ok
+	}()
+	<-entered
+	defer close(release)
+
+	waited := make(chan time.Duration, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		began := time.Now()
+		report, ok := reg.Readiness(ctx)
+		assert.False(t, ok, "a waiter that left reports not ready")
+		assert.Equal(t, "degraded", report.Status)
+		waited <- time.Since(began)
+	}()
+	select {
+	case d := <-waited:
+		t.Logf("the waiter left after %s", d)
+		assert.Less(t, d, time.Second)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter was still parked on the blocked check 2s after its 50ms deadline")
+	}
+
+	release <- struct{}{}
+	assert.True(t, <-first, "the evaluation finishes for the caller that is still waiting")
 }

@@ -47,6 +47,7 @@ func TestReadyz_IsNotReadyWhileStartupFails(t *testing.T) {
 	// so readyz has to run it rather than wait for a flag someone else sets.
 	t.Run("once the dependency comes up, without anyone polling /startup", func(t *testing.T) {
 		failing = false
+		waitOutStartupReport()
 		rr := httptest.NewRecorder()
 		h(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 		if rr.Code != http.StatusOK {
