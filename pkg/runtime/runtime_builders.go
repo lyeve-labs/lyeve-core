@@ -151,13 +151,6 @@ func buildAdminExtraMW(ctx context.Context, cfg *config.Config, activator *plugi
 		slog.Info("quota enforcement middleware wired on admin router")
 	}
 	mw = chain.mountRest(mw)
-	if cfg.RateLimitRPS > 0 {
-		globalRL := apimw.RateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
-		if cfg.RateLimitPerTenant {
-			globalRL = apimw.PerTenantRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
-		}
-		mw = append(mw, api.WithMiddleware(globalRL))
-	}
 	mw = append(mw, api.WithMiddleware(latencyTracker.Middleware()))
 	return mw
 }
@@ -206,13 +199,6 @@ func buildAPIExtraMW(ctx context.Context, cfg *config.Config, activator *plugin.
 	// The rest of the chain, from the quota phase on: the tenant quota gate,
 	// then any write guard at the residency phase.
 	mw = chain.mountRest(mw)
-	if cfg.RateLimitRPS > 0 {
-		globalRL := apimw.RateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
-		if cfg.RateLimitPerTenant {
-			globalRL = apimw.PerTenantRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
-		}
-		mw = append(mw, api.WithMiddleware(globalRL))
-	}
 	mw = append(mw, api.WithMiddleware(latencyTracker.Middleware()))
 	return mw
 }

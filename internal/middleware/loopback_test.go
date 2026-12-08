@@ -53,8 +53,16 @@ func TestLoopbackCaller_MarkFromAnotherAddressKeepsAddressBucket(t *testing.T) {
 	assert.Empty(t, bucketSeen(noLocal), "a request with no known listener address must not name a bucket")
 }
 
-func TestPerTenantRateLimiter_LoopbackCallsCountByTenant(t *testing.T) {
-	h := LoopbackCaller()(PerTenantRateLimiter(0.001, 2)(http.HandlerFunc(okHandler)))
+// A tenant's own limit does not take a call the engine made to itself out of
+// the bucket LoopbackCaller named for it.
+func TestTenantRateLimit_LoopbackCallsKeepTheirBucket(t *testing.T) {
+	withTenant := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tenantKey{}, r.Header.Get("X-Tenant-ID"))))
+		})
+	}
+	tenantLimit := TenantRateLimit(fixedTenantLimit{Rate: 0.001, Burst: 1}, 0.001, 2)
+	h := LoopbackCaller()(RateLimiter(0.001, 2)(withTenant(tenantLimit(http.HandlerFunc(okHandler)))))
 	local := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 3002}
 	call := func(tenant string) int {
 		req := markedRequest(local, "127.0.0.1:50000")

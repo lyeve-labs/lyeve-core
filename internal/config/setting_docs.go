@@ -45,7 +45,7 @@ var settingDocs = map[string]SettingDoc{
 	"PASSWORD_HASH_ALGO":         {Description: "Password hashing algorithm: bcrypt or argon2id. An unrecognized value is a boot error.", Default: "bcrypt"},
 	"PUBLIC_RATE_LIMITS":         {Description: "Per-route caps for public endpoints, comma-separated METHOD:/pattern=rate:burst entries using the route pattern exactly as registered. Entries merge over the engine's shipped table, so a route you do not name keeps its own limit. A malformed entry stops the engine at boot, naming the entry, rather than leaving a cap you believe you moved where it was. On sign-in, the rate-limit plugin's own protection is stricter than this table and is changed on its page, not here.", Default: "shipped table"},
 	"PUBLIC_RATE_LIMIT_GLOBAL":   {Description: "Aggregate per-IP cap across every public route, as rate:burst. Raise it where many callers share one source address: a CDN egress range, a reverse proxy on loopback, a load generator.", Default: "50:100"},
-	"RATE_LIMIT_RPS":             {Description: "Per-IP request ceiling for the global limiter. Unset means the limiter is off, which production rejects.", Default: "unset"},
+	"RATE_LIMIT_RPS":             {Description: "Per-IP request ceiling for the global limiter, which every request but the health probes passes. A tenant's own rate limit, where one is set, replaces it for that tenant's requests and is never higher than it. Unset means the limiter is off, which production rejects.", Default: "unset"},
 	"SECURE_COOKIE":              {Description: "Whether cookies are marked Secure (requires HTTPS).", Default: "false"},
 }
 

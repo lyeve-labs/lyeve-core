@@ -122,6 +122,12 @@ type engineHost struct {
 	// returns nil until then.
 	apiRoutes atomic.Pointer[apiRoutesBox]
 
+	// Wired by RegisterTenantRateLimitResolver when the plugin that stores
+	// tenant limits activates, and cleared in its Stop. Atomic because the
+	// routers read it on every request. Nil means no tenant has a limit of
+	// its own.
+	tenantRateLimits atomic.Pointer[tenantRateLimitBox]
+
 	// Wired by WithRuntimeTuning. Nil-safe: RuntimeTuning() returns nil
 	// until then.
 	runtimeTuning atomic.Pointer[runtimeTuningBox]
@@ -253,6 +259,7 @@ var (
 	_ core.ContentEntryWriterRegistrar      = (*engineHost)(nil)
 	_ core.MediaLibraryProvider             = (*engineHost)(nil)
 	_ core.MediaLibraryRegistrar            = (*engineHost)(nil)
+	_ core.TenantRateLimitResolverRegistrar = (*engineHost)(nil)
 	_ core.RecordRevisionStoreProvider      = (*engineHost)(nil)
 	_ core.RecordRevisionStoreRegistrar     = (*engineHost)(nil)
 	_ core.SchemaEngineRegistrar            = (*engineHost)(nil)

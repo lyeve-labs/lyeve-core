@@ -4,6 +4,22 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `core.RegisterTenantRateLimitResolver` lets a plugin holding the new `CapTenantRateLimit` capability supply each tenant's own rate limit, with a function the engine calls for each request that limit refuses. The engine asks the resolver for every request whose tenant is proven by a signed session, an admin token, an API key, a super admin's checked `X-Tenant-ID` or a host the install has rostered.
+
+### Changed
+
+- A tenant's own rate limit replaces the global `RATE_LIMIT_RPS` limit for that tenant's requests, counted per tenant and address, instead of applying beside it. It is never higher than the global limit: a larger rate or burst is lowered to `RATE_LIMIT_RPS` and `RATE_LIMIT_BURST`. Requests whose tenant is not proven, and tenants with no limit of their own, run on the global limit as before. With no plugin supplying tenant limits, every request runs on the global limit.
+- `RATE_LIMIT_PER_TENANT` is no longer read by the engine, and a start that sets it logs a warning. It never loosened a limit, because every request was also charged to its address alone. The engine's global limit in `core.EngineRateLimitsProvider` loses its `per_tenant` field.
+
+### Fixed
+
+- With `RATE_LIMIT_RPS` set, each request is charged to one rate limit bucket. It was charged twice, once to its address and once more after the plugin middleware, so `RATE_LIMIT_PER_TENANT` could not give one tenant room another had used.
+- `/healthz`, `/readyz` and `/startup` are never rate limited. A low `RATE_LIMIT_RPS` could refuse a load balancer's or an orchestrator's probes from one address. A path that only begins with a probe's name is limited like any other. `/healthz` and `/readyz` answer from a report at most a second old, which every probe in that second shares, so a flood of them costs one database ping and one round of dependency checks a second.
+
 ## [0.64.0] - 2026-12-08
 
 ### Added

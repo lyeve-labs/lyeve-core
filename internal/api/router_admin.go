@@ -139,6 +139,9 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	} else {
 		r.Use(apimw.TenantHeader(cfg.MultiTenant))
 	}
+	// The tenant is proven here, so a tenant with a limit of its own is
+	// charged to it from this point.
+	r.Use(tenantRateLimit(cfg, o))
 	// An admin token reaches only the routes that declare a grant it holds.
 	// Ahead of the plugin middleware, so a refused token spends no quota.
 	r.Use(enforceGrants(grantRegistry))

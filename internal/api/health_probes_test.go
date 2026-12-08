@@ -171,7 +171,8 @@ func TestProbeRegistry_Startup_DoesNotCacheOnFailure(t *testing.T) {
 	assert.Equal(t, 1, callCount)
 	assert.True(t, reg.StartTime().IsZero())
 
-	// Second call: should re-run (not cached).
+	// Second call after the failure's reuse window: should re-run.
+	waitOutStartupReport()
 	_, allOK2 := reg.Startup(context.Background())
 	assert.False(t, allOK2)
 	assert.Equal(t, 2, callCount) // re-ran
@@ -197,6 +198,7 @@ func TestProbeRegistry_Startup_CachedAfterPass_ThenPassesOut(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		_, allOK := reg.Startup(context.Background())
 		assert.False(t, allOK)
+		waitOutStartupReport()
 	}
 	assert.True(t, reg.StartTime().IsZero())
 
@@ -393,6 +395,7 @@ func TestStartupHandler_FailsUntilPass(t *testing.T) {
 		rr := httptest.NewRecorder()
 		startupHandler(reg).ServeHTTP(rr, req)
 		assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
+		waitOutStartupReport()
 	}
 
 	// Pass.

@@ -9,8 +9,10 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/api"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
 
@@ -24,7 +26,7 @@ func findEngineLimit(limits []core.EngineRateLimit, scope, endpoint string) (cor
 }
 
 func TestEngineRateLimits_DefaultsWithoutSettings(t *testing.T) {
-	limits := engineRateLimits(0, 0, false, nil, "", nil)
+	limits := engineRateLimits(0, 0, nil, "", nil)
 
 	_, hasGlobal := findEngineLimit(limits, "global", "*")
 	assert.False(t, hasGlobal, "no global cap without RATE_LIMIT_RPS")
@@ -40,13 +42,12 @@ func TestEngineRateLimits_DefaultsWithoutSettings(t *testing.T) {
 }
 
 func TestEngineRateLimits_OverridesAreMarked(t *testing.T) {
-	limits := engineRateLimits(20, 40, true,
+	limits := engineRateLimits(20, 40,
 		[]string{"POST:/api/admin/auth/login=50:100"}, "200:400", nil)
 
 	global, ok := findEngineLimit(limits, "global", "*")
 	require.True(t, ok)
 	assert.Equal(t, 20.0, global.Rate)
-	assert.True(t, global.PerTenant)
 
 	login, ok := findEngineLimit(limits, "public", "POST /api/admin/auth/login")
 	require.True(t, ok)
@@ -74,7 +75,7 @@ func TestEngineRateLimits_ReportsTheLimitsRoutesDeclare(t *testing.T) {
 		"POST:/api/v1/probe/pong":    {Rate: 3, Burst: 6},
 		"POST:/api/admin/auth/login": {Rate: 1, Burst: 2},
 	}
-	limits := engineRateLimits(0, 0, false, []string{"POST:/api/v1/probe/pong=30:60"}, "", declared)
+	limits := engineRateLimits(0, 0, []string{"POST:/api/v1/probe/pong=30:60"}, "", declared)
 
 	ping, ok := findEngineLimit(limits, "public", "POST /api/v1/probe/ping")
 	require.True(t, ok, "a declared limit is reported")
@@ -91,7 +92,7 @@ func TestEngineRateLimits_ReportsTheLimitsRoutesDeclare(t *testing.T) {
 	assert.Equal(t, 1.0, login.Rate, "a declaration takes the place of the engine's row for its route")
 	assert.Equal(t, "default", login.Source)
 
-	without := engineRateLimits(0, 0, false, nil, "", nil)
+	without := engineRateLimits(0, 0, nil, "", nil)
 	assert.Len(t, limits, len(without)+2, "each declared route adds one row, and the one the engine lists replaces its row")
 }
 
@@ -118,7 +119,7 @@ func TestPublishEngineRateLimits_ReportsWhatTheMountedRoutesDeclare(t *testing.T
 	}
 	// The declared limit adds a public row, and the zero-rate route, whose
 	// limit the limiter skips, runs on the general limit and adds a general row.
-	assert.Len(t, host.limits, len(engineRateLimits(0, 0, false, nil, "", nil))+2)
+	assert.Len(t, host.limits, len(engineRateLimits(0, 0, nil, "", nil))+2)
 	_, found = findEngineLimit(host.limits, "general", "POST /api/v1/probe/zero")
 	assert.True(t, found)
 
@@ -142,7 +143,7 @@ func TestGeneralRouteLimits_ListsPublicRoutesWithNoLimitOfTheirOwn(t *testing.T)
 		{Method: "GET", Pattern: "/api/admin/probe/settings", Group: plugin.GroupAdmin},
 		{Method: "GET", Pattern: "/api/v1/probe/search", Group: plugin.GroupPublic},
 	}}}
-	limits := engineRateLimits(0, 0, false, nil, "", api.DeclaredPublicRateLimits(routes))
+	limits := engineRateLimits(0, 0, nil, "", api.DeclaredPublicRateLimits(routes))
 	general := generalRouteLimits(routes, limits)
 
 	require.Len(t, general, 1, "a declared limit and a non-public route are not on the general limit, and a route is listed once")
@@ -157,4 +158,14 @@ func TestGeneralRouteLimits_NothingIsOnAGeneralLimitThatDoesNotExist(t *testing.
 		{Method: "GET", Pattern: "/api/v1/probe/search", Group: plugin.GroupPublic},
 	}}}
 	assert.Empty(t, generalRouteLimits(routes, []core.EngineRateLimit{{Scope: "global", Endpoint: "*", Rate: 1, Burst: 1}}))
+}
+
+// The routers take each tenant's own limit from the engine host. A host that
+// lost the methods would leave every tenant on the global limit in silence.
+func TestTenantLimitSource_TheEngineHostIsOne(t *testing.T) {
+	host := enginehost.NewHost(db.NoDatabase(), nil, &config.Config{}, nil, "test")
+	src := tenantLimitSource(host)
+	require.NotNil(t, src)
+	_, ok := src.TenantRateLimit("acme", "192.0.2.1")
+	assert.False(t, ok, "no tenant has a limit while no resolver is registered")
 }
