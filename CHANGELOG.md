@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A tenant's own rate limit replaces the global `RATE_LIMIT_RPS` limit for that tenant's requests, counted per tenant and address, instead of applying beside it. It is never higher than the global limit: a larger rate or burst is lowered to `RATE_LIMIT_RPS` and `RATE_LIMIT_BURST`. Requests whose tenant is not proven, and tenants with no limit of their own, run on the global limit as before. With no plugin supplying tenant limits, every request runs on the global limit.
 - `RATE_LIMIT_PER_TENANT` is no longer read by the engine, and a start that sets it logs a warning. It never loosened a limit, because every request was also charged to its address alone. The engine's global limit in `core.EngineRateLimitsProvider` loses its `per_tenant` field.
+- Through the plugin releases this engine pins: the rate-limit plugin hands each tenant's own global limit to the engine, which charges it in place of `RATE_LIMIT_RPS` and the install-wide `global` rule for that tenant's requests. A tenant admin who saves a rate or burst above `RATE_LIMIT_RPS` or `RATE_LIMIT_BURST` gets `403`.
 
 ### Fixed
 
