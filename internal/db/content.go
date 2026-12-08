@@ -38,6 +38,10 @@ type ContentStore struct {
 	itemCache cache.Cache[string, *domain.Content]   // nullable; nil = disabled
 	listCache cache.Cache[string, []*domain.Content] // nullable; nil = disabled
 
+	// gen moves before every flush of either cache. A fill that saw it move
+	// since its query read a row the flush was meant to drop.
+	gen atomic.Uint64
+
 	onInvalidate func(ctx context.Context, schemaName string) // nullable
 
 	// shaper turns every write's values into the ones stored. Nil is
@@ -212,6 +216,7 @@ func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uu
 	if s.onInvalidate != nil && (s.itemCache != nil || s.listCache != nil) {
 		s.onInvalidate(ctx, schemaName)
 	}
+	s.gen.Add(1)
 	if s.itemCache != nil {
 		_ = s.itemCache.Delete(ctx, cacheItemKey(tenant.ID(ctx), schemaName, id)) // err suppressed: cache is best-effort
 	}
@@ -219,6 +224,24 @@ func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uu
 		// Flush all list keys for this schema prefix: simplest correct strategy.
 		// Full flush is safe here because list keys are namespaced per ContentStore instance.
 		_ = s.listCache.Flush(ctx) // err suppressed: cache is best-effort
+	}
+}
+
+// fillItem caches a row read at generation gen. The check follows the Set
+// because a flush between a check and the Set would go unseen, and the row it
+// was meant to drop would stay until the TTL.
+func (s *ContentStore) fillItem(ctx context.Context, key string, c *domain.Content, gen uint64) {
+	_ = s.itemCache.Set(ctx, key, cloneContent(c), 0) // err suppressed: cache is best-effort
+	if s.gen.Load() != gen {
+		_ = s.itemCache.Delete(ctx, key) // err suppressed: cache is best-effort
+	}
+}
+
+// fillList is fillItem for a page.
+func (s *ContentStore) fillList(ctx context.Context, key string, items []*domain.Content, gen uint64) {
+	_ = s.listCache.Set(ctx, key, cloneContents(items), 0) // err suppressed: cache is best-effort
+	if s.gen.Load() != gen {
+		_ = s.listCache.Delete(ctx, key) // err suppressed: cache is best-effort
 	}
 }
 
@@ -232,6 +255,7 @@ func (s *ContentStore) Caching() bool { return s.itemCache != nil && s.listCache
 // drops the list plans, so a deleted schema's definition is not kept.
 func (s *ContentStore) FlushCaches(ctx context.Context) {
 	s.listPlans.Clear()
+	s.gen.Add(1)
 	if s.itemCache != nil {
 		_ = s.itemCache.Flush(ctx) // err suppressed: cache is best-effort
 	}
@@ -549,6 +573,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// count follows the caller's rights there.
 	tenantID := tenant.ID(ctx)
 	cached := s.listCache != nil && writeTx(ctx) == nil && len(paths) == 0
+	gen := s.gen.Load()
 	if cached {
 		key := cacheListKey(tenantID, schemaName, q)
 		if cached, ok := s.listCache.Get(ctx, key); ok {
@@ -669,7 +694,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		key := cacheListKey(tenantID, schemaName, q)
 		// The cache keeps its own copy so that what it holds stays as the
 		// database returned it, whatever the caller does to the page it got.
-		_ = s.listCache.Set(ctx, key, cloneContents(items), 0) // err suppressed: cache is best-effort
+		s.fillList(ctx, key, items, gen)
 	}
 	return items, nil
 }
@@ -935,6 +960,7 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	// A read inside a caller's transaction can see writes that have not
 	// committed, so it neither reads the cache nor fills it.
 	tenantID := tenant.ID(ctx)
+	gen := s.gen.Load()
 	if s.itemCache != nil && writeTx(ctx) == nil {
 		key := cacheItemKey(tenantID, schemaName, id)
 		if cached, ok := s.itemCache.Get(ctx, key); ok {
@@ -966,7 +992,7 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	}
 	// Cache write
 	if s.itemCache != nil && writeTx(ctx) == nil {
-		_ = s.itemCache.Set(ctx, cacheItemKey(tenantID, schemaName, id), cloneContent(c), 0) // err suppressed: cache is best-effort
+		s.fillItem(ctx, cacheItemKey(tenantID, schemaName, id), c, gen)
 	}
 	return c, nil
 }
