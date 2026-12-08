@@ -40,6 +40,28 @@ type ContentEntryWriter interface {
 	DeleteContentEntry(ctx context.Context, id uuid.UUID) error
 }
 
+// ContentEntryBatchWriter saves several entries in one write. A consumer
+// finds it by asserting it on the writer ContentEntryWriter returns, and
+// calls SaveContentEntry once per entry on a writer without it, which writes
+// the same entries.
+type ContentEntryBatchWriter interface {
+	// SaveContentEntries saves each input as SaveContentEntry would, in
+	// order, and answers one result per input at the same index. An input
+	// the store refuses carries the error SaveContentEntry would answer for
+	// it, and the inputs around it are still saved. A batch can be cheaper
+	// than the saves one at a time, because the store may write the batch
+	// in one transaction. Every refusal, event and history row is still
+	// the entry's own.
+	SaveContentEntries(ctx context.Context, in []ContentEntryInput) []ContentEntryResult
+}
+
+// ContentEntryResult is what SaveContentEntries did with one input: Saved
+// as SaveContentEntry reports it, or the error it would answer.
+type ContentEntryResult struct {
+	Saved ContentEntrySaved
+	Err   error
+}
+
 // ContentEntryRevisionDeleter deletes an entry only while it is still at a
 // revision, as DeleteContentEntry deletes it. A consumer finds it by
 // asserting it on the writer ContentEntryWriter returns. A writer without it

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `core.ContentEntryBatchWriter` lets the plugin that owns the editorial store save several entries in one write, with one result per entry: the saved entry, or the refusal `SaveContentEntry` would answer for it. A plugin finds it on the writer `ContentEntryWriter` returns, and a writer without it is called once per entry as before.
 - `core.RegisterTenantRateLimitResolver` lets a plugin holding the new `CapTenantRateLimit` capability supply each tenant's own rate limit, with a function the engine calls for each request that limit refuses. The engine asks the resolver for every request whose tenant is proven by a signed session, an admin token, an API key, a super admin's checked `X-Tenant-ID` or a host the install has rostered.
 
 ### Changed
