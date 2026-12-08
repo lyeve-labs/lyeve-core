@@ -123,12 +123,20 @@ func parseBody(t *testing.T, rr *httptest.ResponseRecorder) map[string]any {
 // reads them through the same core.SchemaSource a plugin's engine supplies.
 func supplySchema(t *testing.T, pool db.DB, name string, fields ...map[string]any) core.SchemaSource {
 	t.Helper()
+	return supplyEngine(t, pool, name, fields...).SchemaSource()
+}
+
+// supplyEngine defines a content type and returns the engine itself, for a
+// router that also needs the engine's content rules. The kernel refuses every
+// content write when no rules are supplied.
+func supplyEngine(t *testing.T, pool db.DB, name string, fields ...map[string]any) *schemaengine.Engine {
+	t.Helper()
 	def := mustJSON(t, map[string]any{"name": name, "fields": fields})
 	eng := schemaengine.New(testhost.New(pool))
 	if err := eng.Apply(context.Background(), name, json.RawMessage(def)); err != nil {
 		t.Fatalf("define schema %s: %v", name, err)
 	}
-	return eng.SchemaSource()
+	return eng
 }
 
 func cleanupSchema(t *testing.T, pool db.DB, name string) {

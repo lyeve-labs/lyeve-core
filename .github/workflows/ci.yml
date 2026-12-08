@@ -297,6 +297,15 @@ jobs:
           GOWORK: off
           CI_DIALECT: ${{ matrix.dialect }}
 
+      # The step above compiles no file behind the integration build tag, so a
+      # test in one could fail for months with nothing reporting it. This runs
+      # exactly those tests, on the same dialect.
+      - name: go test (integration tag)
+        run: make test-integration
+        env:
+          GOWORK: off
+          CI_DIALECT: ${{ matrix.dialect }}
+
   # The kernel binary is the one program a lone checkout of this repository can
   # run, and compiling it proves only that it links. This boots it on a real
   # Postgres and walks the first run an operator makes: the probes, setup,
