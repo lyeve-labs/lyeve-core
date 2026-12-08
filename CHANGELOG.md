@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A content read that ran while a write was committing could keep the row from before the write in the engine's cache after the write had cleared it. For up to the cache lifetime, 60 seconds by default, reads answered the old row and every update of that row answered 409. A read now drops what it cached when the cache was cleared after its query started, for single entries, batch reads and list pages.
 - Through the plugin releases this engine pins: a content type read with `GET /api/admin/schemas/{name}` can be sent back unchanged with `PUT`. The update ignores the read-only `version` and `deprecations` fields that the read answers with, where it refused the whole body as `invalid JSON`. A body that carries any other unknown field answers `400` with `request body carries a field that is not recognized`.
 - Through the plugin releases this engine pins: the `RateLimit-Policy` header names each rate limit rule's real window, the seconds the rule takes to refill its whole burst. The sign-in protection answers `5;w=900`, where every rule answered `w=1`. A rule that never refills sends no policy header.
 - Through the plugin releases this engine pins: a rate limit rule's `RateLimit-Reset` and `X-RateLimit-Reset` stay Unix timestamps in seconds, and now name the same instant on every response: when the whole allowance is back. A refused request named the moment one request came back, and the 429 body's `reset_at` now names the same instant as the header.
