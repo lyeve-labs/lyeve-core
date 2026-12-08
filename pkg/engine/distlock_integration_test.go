@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,15 +116,30 @@ func testDistLockReleaseFreesTheLock(t *testing.T, host core.Host) {
 	if err != nil || !got {
 		t.Fatalf("TryAcquire = %v, %v", got, err)
 	}
-	if probeTakes(ctx, t, probe, dialect, "lyeve_release_frees") {
+	name := serverLockName(ctx, t, probe, dialect, "lyeve_release_frees")
+	if probeTakes(ctx, t, probe, dialect, name) {
 		t.Fatal("a second session took a lock that is held")
 	}
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
-	if !probeTakes(ctx, t, probe, dialect, "lyeve_release_frees") {
+	if !probeTakes(ctx, t, probe, dialect, name) {
 		t.Fatal("after Release another session still cannot take the lock")
 	}
+}
+
+// serverLockName returns the name the server holds a DistLock under, read on
+// conn's database.
+func serverLockName(ctx context.Context, t *testing.T, conn *sql.Conn, dialect, name string) string {
+	t.Helper()
+	if dialect != "mysql" {
+		return name
+	}
+	key, err := engine.MySQLLockName(ctx, conn, name)
+	if err != nil {
+		t.Fatalf("mysql lock name: %v", err)
+	}
+	return key
 }
 
 // probeTakes tries the lock on conn and, when it gets it, gives it back.
@@ -206,7 +222,7 @@ func testDistLockCheckKeepsTheLockOnDeadline(t *testing.T, host core.Host) {
 	if !lock.IsHeld() {
 		t.Error("Check dropped the lock because the caller's deadline passed")
 	}
-	if probeTakes(ctx, t, probe, dialect, "lyeve_check_deadline") {
+	if probeTakes(ctx, t, probe, dialect, serverLockName(ctx, t, probe, dialect, "lyeve_check_deadline")) {
 		t.Fatal("another session took the lock after a check whose deadline had passed")
 	}
 	if !lock.Check(ctx) {
@@ -232,13 +248,12 @@ func testDistLockCheckReportsALostSession(t *testing.T, host core.Host) {
 	ctx := context.Background()
 	db := host.RawDB()
 	dialect := host.Dialect()
-	const name = "lyeve_check_lost"
-
 	probe, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatalf("probe conn: %v", err)
 	}
 	defer probe.Close()
+	name := serverLockName(ctx, t, probe, dialect, "lyeve_check_lost")
 
 	lock := engine.NewDistLock("check_lost")
 	got, err := lock.TryAcquire(ctx, db, dialect)
@@ -316,5 +331,45 @@ func killSession(ctx context.Context, t *testing.T, conn *sql.Conn, dialect stri
 	}
 	if err != nil {
 		t.Fatalf("kill session %d: %v", id, err)
+	}
+}
+
+// MySQL's GET_LOCK names are server-wide. Two installs on separate databases
+// of one server must not take each other's locks, and two holders on one
+// database must still exclude each other. The long name is the longest the
+// lock took before it carried the database, so it pins the 64-character limit.
+func TestDistLock_MySQLLockIsPerDatabase(t *testing.T) {
+	ctx := context.Background()
+	first, second := plugintest.MySQL(t), plugintest.MySQL(t)
+
+	for _, name := range []string{"review-sla", strings.Repeat("n", 58)} {
+		t.Run(fmt.Sprintf("%d chars", len(name)), func(t *testing.T) {
+			holder := engine.NewDistLock(name)
+			got, err := holder.TryAcquire(ctx, first.RawDB(), "mysql")
+			if err != nil || !got {
+				t.Fatalf("TryAcquire on the first database = %v, %v", got, err)
+			}
+			defer holder.Release()
+
+			other := engine.NewDistLock(name)
+			got, err = other.TryAcquire(ctx, second.RawDB(), "mysql")
+			if err != nil {
+				t.Fatalf("TryAcquire on the second database: %v", err)
+			}
+			if !got {
+				t.Fatal("a lock held on one database refused the same name on another database of the server")
+			}
+			defer other.Release()
+
+			rival := engine.NewDistLock(name)
+			got, err = rival.TryAcquire(ctx, first.RawDB(), "mysql")
+			if err != nil {
+				t.Fatalf("contended TryAcquire: %v", err)
+			}
+			if got {
+				_ = rival.Release()
+				t.Fatal("a second holder on the same database took a lock already held")
+			}
+		})
 	}
 }

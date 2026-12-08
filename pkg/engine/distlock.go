@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"crypto/md5" //nolint:gosec // a lock name, not a security control
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -14,7 +16,7 @@ import (
 // locks, on all three database dialects.
 //
 // PostgreSQL: pg_try_advisory_lock(hashtext('lyeve_{name}'))
-// MySQL:      GET_LOCK('lyeve_{name}', 0)
+// MySQL:      GET_LOCK('lyeve_{name}_{md5 of DATABASE()}', 0)
 // MSSQL:      sp_getapplock @Resource='lyeve_{name}'
 //
 // All three are session-scoped: the server releases the lock when the session
@@ -27,6 +29,7 @@ type DistLock struct {
 	conn     *sql.Conn
 	sessions *sql.DB
 	name     string
+	key      string
 	dialect  string
 	held     bool
 }
@@ -82,16 +85,20 @@ func (l *DistLock) TryAcquire(ctx context.Context, db *sql.DB, dialect string) (
 	}
 
 	var acquired bool
+	key := l.name
 	switch dialect {
 	case "postgres":
 		err = conn.QueryRowContext(ctx,
-			"SELECT pg_try_advisory_lock(hashtext($1))", l.name,
+			"SELECT pg_try_advisory_lock(hashtext($1))", key,
 		).Scan(&acquired)
 	case "mysql":
 		var result sql.NullInt64
-		err = conn.QueryRowContext(ctx,
-			"SELECT GET_LOCK(?, 0)", l.name,
-		).Scan(&result)
+		key, err = mysqlLockName(ctx, conn, l.name)
+		if err == nil {
+			err = conn.QueryRowContext(ctx,
+				"SELECT GET_LOCK(?, 0)", key,
+			).Scan(&result)
+		}
 		acquired = result.Valid && result.Int64 == 1
 	case "mssql":
 		// sp_getapplock reports through a return code, not a result set, so it
@@ -100,7 +107,7 @@ func (l *DistLock) TryAcquire(ctx context.Context, db *sql.DB, dialect string) (
 		var code int
 		err = conn.QueryRowContext(ctx,
 			"DECLARE @rc INT; EXEC @rc = sp_getapplock @Resource=@p1, @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=0; SELECT @rc",
-			l.name,
+			key,
 		).Scan(&code)
 		acquired = code >= 0
 	default:
@@ -118,9 +125,32 @@ func (l *DistLock) TryAcquire(ctx context.Context, db *sql.DB, dialect string) (
 	}
 
 	l.conn = conn
+	l.key = key
 	l.dialect = dialect
 	l.held = true
 	return true, nil
+}
+
+// mysqlMaxLockName is the longest name GET_LOCK accepts, in characters.
+const mysqlMaxLockName = 64
+
+// mysqlLockName returns the GET_LOCK name for name on conn's database. MySQL's
+// user-level locks are server-wide, so the name carries the MD5 of DATABASE()
+// in lowercase hex: two installs on one server must not hold each other's
+// locks. A name too long for that form is replaced by one digest of the
+// database and the name together, which is shorter than any name of the first
+// form, so the two forms never collide.
+func mysqlLockName(ctx context.Context, conn *sql.Conn, name string) (string, error) {
+	var schema sql.NullString
+	if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&schema); err != nil {
+		return "", fmt.Errorf("read current schema: %w", err)
+	}
+	sum := md5.Sum([]byte(schema.String)) //nolint:gosec // a lock name, not a security control
+	if key := name + "_" + hex.EncodeToString(sum[:]); len(key) <= mysqlMaxLockName {
+		return key, nil
+	}
+	sum = md5.Sum([]byte(schema.String + "\x00" + name)) //nolint:gosec // a lock name, not a security control
+	return "lyeve_" + hex.EncodeToString(sum[:]), nil
 }
 
 // Release unlocks and gives the connection back. After Release, TryAcquire
@@ -140,7 +170,7 @@ func (l *DistLock) Release() error {
 	// shutdown paths whose context may already be canceled.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := unlock(ctx, conn, l.dialect, l.name); err != nil {
+	if err := unlock(ctx, conn, l.dialect, l.key); err != nil {
 		discard(conn)
 		return fmt.Errorf("distlock release: %w", err)
 	}
