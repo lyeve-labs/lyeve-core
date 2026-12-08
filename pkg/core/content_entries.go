@@ -52,6 +52,12 @@ type ContentEntryBatchWriter interface {
 	// than the saves one at a time, because the store may write the batch
 	// in one transaction. Every refusal, event and history row is still
 	// the entry's own.
+	//
+	// A before_create subscriber may be asked inside the store's
+	// transaction, where it cannot take a serialized write of its own. A
+	// batch the database rolls back is saved again one entry at a time,
+	// which asks the subscribers about each of its entries a second time.
+	// Each entry is still announced once, after its commit.
 	SaveContentEntries(ctx context.Context, in []ContentEntryInput) []ContentEntryResult
 }
 
