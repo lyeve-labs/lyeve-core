@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - With `RATE_LIMIT_RPS` set, each request is charged to one rate limit bucket. It was charged twice, once to its address and once more after the plugin middleware, so `RATE_LIMIT_PER_TENANT` could not give one tenant room another had used.
-- `/healthz`, `/readyz` and `/startup` are never rate limited. A low `RATE_LIMIT_RPS` could refuse a load balancer's or an orchestrator's probes from one address. A path that only begins with a probe's name is limited like any other.
+- `/healthz`, `/readyz` and `/startup` are never rate limited. A low `RATE_LIMIT_RPS` could refuse a load balancer's or an orchestrator's probes from one address. A path that only begins with a probe's name is limited like any other. `/healthz` and `/readyz` answer from a report at most a second old, which every probe in that second shares, so a flood of them costs one database ping and one round of dependency checks a second.
 
 ## [0.64.0] - 2026-12-08
 
