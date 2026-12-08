@@ -4,6 +4,31 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.0] - 2026-12-08
+
+### Added
+
+- Through the plugin releases this engine pins: a builder site created from the Blog or Shop preset, or from six other presets, can start with sample posts or products and a page for each entry, such as `/products/[slug]`. `GET /api/v1/builder/presets` lists the content types each preset makes, and a person who may not create content types gets the same presets as static sites. A sample post's and product's body is rich text, and each sample type has a unique `slug`.
+
+### Fixed
+
+- A content read that ran while a write was committing could keep the row from before the write in the engine's cache after the write had cleared it. For up to the cache lifetime, 60 seconds by default, reads answered the old row and every update of that row answered 409. A read now drops what it cached when the cache was cleared after its query started, for single entries, batch reads and list pages.
+- Through the plugin releases this engine pins: a content type read with `GET /api/admin/schemas/{name}` can be sent back unchanged with `PUT`. The update ignores the read-only `version` and `deprecations` fields that the read answers with, where it refused the whole body as `invalid JSON`. A body that carries any other unknown field answers `400` with `request body carries a field that is not recognized`.
+- Through the plugin releases this engine pins: the `RateLimit-Policy` header names each rate limit rule's real window, the seconds the rule takes to refill its whole burst. The sign-in protection answers `5;w=900`, where every rule answered `w=1`. A rule that never refills sends no policy header.
+- Through the plugin releases this engine pins: a rate limit rule's `RateLimit-Reset` and `X-RateLimit-Reset` stay Unix timestamps in seconds, and now name the same instant on every response: when the whole allowance is back. A refused request named the moment one request came back, and the 429 body's `reset_at` now names the same instant as the header.
+- Through the plugin releases this engine pins: a rate limit rule's `RateLimit-Remaining` counts the requests left after this one, so the last allowed request reads `0`. It read `1`, and the next request was refused.
+- Through the plugin releases this engine pins: `Retry-After` on a refused request rounds up to the whole second in which a request is allowed again, so a client that waits for it is not refused again by the same limit. The sign-in protection answers `180`, where it answered `179`.
+- Through the plugin releases this engine pins: on its first start after an upgrade, the engine restores rich text values that 0.55 to 0.62 rewrote about 30 seconds after their content type was created. Those releases read the text the way a browser reads HTML, so a link such as `?a=1&region=eu` was stored as `?a=1®ion=eu`. A value is put back as it was written only where the stored value is exactly what that rewrite, and the upgrade cleanups after it, would have made of it. A value edited since then, or one that differs for any other reason, is left as it is.
+- The engine's own rate limits no longer replace the rate-limit headers of a stricter limit that counted the request first. On `POST /api/admin/auth/login` the engine's limit replaced the sign-in protection's headers on every allowed request, so a client read a limit of 100 with 100 left until it was refused at 5. Where the engine's limits, and the plugin limits that write their headers through `httpx.OfferRateLimitHeaders`, count one request, the headers describe the limit nearest to refusing, all seven as one set, and a refusal describes the limit that refused. The engine's own limits report what is left after the request, round `RateLimit-Reset` and `Retry-After` up, name each limit's real window in `RateLimit-Policy` where they answered `w=1`, and never name a reset in the past, however small the rate.
+- Through the plugin releases this engine pins: the rate limit rules and the flow HTTP triggers write their rate-limit headers through the same rule as the engine's own limits, so every response that more than one limit counts carries one set, from the limit nearest to refusing. A flow HTTP trigger answered with its own limit, remaining count and reset beside the engine's other four headers, and now answers with one complete set. A flow limit kept in Redis names in `RateLimit-Reset` when its whole window is free, where it named when the next request was allowed.
+- Through the plugin releases this engine pins: on a licensed install, a sign-in refused because an address and account pair failed too often answers with `Retry-After`, the seconds left in the 30-minute block, and the rate-limit headers, with `RateLimit-Reset` at the moment the block ends. It answered with neither, so no client could say how long to wait. The body and its `BRUTE_FORCE_BLOCKED` code are unchanged.
+- On MySQL, two installs whose databases share one server no longer take each other's leader and scheduled job locks. One of them used to run no scheduled work while the other held a lock, and logged nothing about it. Each lock is now named for its database.
+- Through the plugin releases this engine pins: on MySQL, two installs whose databases share one server each elect their own cron leader. The second install logged `cron: not leader, serving manual triggers only` and ran no scheduled jobs while the first held the leader lock. The lock is now named for its database. During a rolling upgrade on MySQL an old and a new engine take different names, so both can run the cron schedule until the old engine stops.
+
+### Upgrade notes
+
+- On MySQL, an engine of this release and an engine of an earlier one take different lock names, so during a rolling upgrade both can lead and run the same scheduled job until the earlier engine stops. To avoid a job running twice, stop every engine of the earlier release before the first engine of this release starts.
+
 ## [0.63.2] - 2026-12-03
 
 ### Fixed

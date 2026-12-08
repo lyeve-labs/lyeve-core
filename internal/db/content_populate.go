@@ -294,6 +294,7 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 
 	// Check item cache first.
 	tenantID := tenant.ID(ctx)
+	gen := s.gen.Load()
 	for _, id := range ids {
 		if s.itemCache != nil && writeTx(ctx) == nil {
 			key := cacheItemKey(tenantID, schemaName, id)
@@ -370,7 +371,7 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 			}
 			result[c.ID] = c
 			if s.itemCache != nil && writeTx(ctx) == nil {
-				_ = s.itemCache.Set(ctx, cacheItemKey(tenantID, schemaName, c.ID), cloneContent(c), 0) // err suppressed: cache is best-effort
+				s.fillItem(ctx, cacheItemKey(tenantID, schemaName, c.ID), c, gen)
 			}
 		}
 		if err := rows.Err(); err != nil {

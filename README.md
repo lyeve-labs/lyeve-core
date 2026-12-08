@@ -1,16 +1,21 @@
 # LyEve Core
 
-LyEve Core is the engine of [LyEve](https://lyeve.com), a headless CMS written
-in Go. One install serves many tenants from PostgreSQL, MySQL or SQL Server,
-and your apps read and write content through a REST API. The browser app your
-team works in is [LyEve Console](https://github.com/lyeve-labs/lyeve-console).
+[LyEve](https://lyeve.com) is a self-hosted headless CMS written in Go, and
+this repository is its engine. It is for developers who build a site or app
+on it through its REST API, and for the editors who write in
+[LyEve Console](https://github.com/lyeve-labs/lyeve-console), the browser app.
+To start, run one container from the [quick start](#quick-start).
+
+The engine stores your content on PostgreSQL, MySQL or SQL Server. A free
+install serves one tenant, and the Tenant Provisioning capability or the
+Enterprise plan adds more, as [pricing](https://lyeve.com/pricing/) shows.
 
 | | |
 |---|---|
 | **Status** | Stable |
 | **License** | MIT |
 | **Language** | Go, at the version `mise.toml` pins |
-| **Databases** | PostgreSQL, MySQL 8+, SQL Server and Azure SQL |
+| **Databases** | PostgreSQL, MySQL 8.0 (8.0.14 or later) and 8.4, SQL Server and Azure SQL |
 | **Image** | `ghcr.io/lyeve-labs/lyeve-core` |
 | **Go module** | `github.com/lyeve-labs/lyeve-core` |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
@@ -23,7 +28,7 @@ LyEve runs as two services, each with its own repository and image.
 | Repository | What it does | Image | Listens on |
 |---|---|---|---|
 | **lyeve-core**, this one | Stores and serves your content, accounts and tenants | `ghcr.io/lyeve-labs/lyeve-core` | `3001` admin API, `3002` content API |
-| [lyeve-admin](https://github.com/lyeve-labs/lyeve-admin) | The console your team uses to manage it in a browser | `ghcr.io/lyeve-labs/lyeve-admin` | `3002` |
+| [lyeve-console](https://github.com/lyeve-labs/lyeve-console) | LyEve Console, the browser app your team uses to manage it | `ghcr.io/lyeve-labs/lyeve-console` | `3002`, in its own container |
 
 Put both behind one address. A proxy sends `/api/admin/*` to the engine's
 admin port, `/api/v1/*` to its content API, and every other path to the
@@ -35,8 +40,9 @@ sets up the whole stack, TLS included, on one host.
 - **Content API.** REST endpoints create, read, update, list and delete
   entries, which move between draft, published and archived. An update
   writes and validates only the fields it sends.
-- **Tenants.** One install serves many tenants. Every query is scoped to one
-  tenant, on all three databases.
+- **Tenants.** A free install serves one tenant, and a license with tenant
+  provisioning serves more. Every query is scoped to one tenant, on all three
+  databases.
 - **Databases.** PostgreSQL, MySQL and SQL Server behave the same. The engine
   detects which one it has from the connection string.
 - **Accounts and access.** Sign-in issues short-lived tokens. Apps

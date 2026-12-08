@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -323,33 +322,23 @@ func (l *PublicEndpointRateLimiter) wrapHandler(method, pattern string, next htt
 		// Per-endpoint check.
 		if ok {
 			bucketKey := endpointKey + ":" + caller
-			allowed, remaining, resetAt := l.check(bucketKey, cfg.Rate, cfg.Burst)
-			setPublicRateLimitHeaders(w, cfg.Burst, remaining, resetAt)
-			if !allowed {
-				writePublicRateLimitResponse(w, cfg.Burst, resetAt)
+			if !writeRateLimit(w, l.check(bucketKey, cfg.Rate, cfg.Burst)) {
 				return
 			}
 		} else if custom, set := core.ResolvePublicRouteLimit(endpoint); set && !credential {
 			// An operator's limit on a route on the general limit replaces
 			// the general limit there, so the global cap is not checked.
 			// Its bucket is its own: the general one is not spent either.
-			allowed, remaining, resetAt := l.check(customKey+":"+caller, custom.Rate, custom.Burst)
-			setPublicRateLimitHeaders(w, custom.Burst, remaining, resetAt)
-			if !allowed {
-				writePublicRateLimitResponse(w, custom.Burst, resetAt)
-				return
+			if writeRateLimit(w, l.check(customKey+":"+caller, custom.Rate, custom.Burst)) {
+				next.ServeHTTP(w, r)
 			}
-			next.ServeHTTP(w, r)
 			return
 		}
 
 		// Global aggregate check.
 		if l.global != nil {
 			globalKey := "__global__:" + caller
-			allowed, remaining, resetAt := l.check(globalKey, l.global.Rate, l.global.Burst)
-			setPublicRateLimitHeaders(w, l.global.Burst, remaining, resetAt)
-			if !allowed {
-				writePublicRateLimitResponse(w, l.global.Burst, resetAt)
+			if !writeRateLimit(w, l.check(globalKey, l.global.Rate, l.global.Burst)) {
 				return
 			}
 		}
@@ -359,8 +348,7 @@ func (l *PublicEndpointRateLimiter) wrapHandler(method, pattern string, next htt
 }
 
 // check tests and consumes a token from the bucket identified by key.
-// Returns (allowed, remaining, resetAt).
-func (l *PublicEndpointRateLimiter) check(key string, rate float64, burst int) (bool, int, time.Time) {
+func (l *PublicEndpointRateLimiter) check(key string, rate float64, burst int) bucketVerdict {
 	l.mu.Lock()
 	b, ok := l.buckets.get(key)
 	if !ok {
@@ -396,33 +384,4 @@ func isHealthPath(path string) bool {
 		}
 	}
 	return false
-}
-
-func setPublicRateLimitHeaders(w http.ResponseWriter, limit, remaining int, resetAt time.Time) {
-	h := w.Header()
-	limitStr := strconv.Itoa(limit)
-	remainingStr := strconv.Itoa(remaining)
-	resetStr := strconv.FormatInt(resetAt.Unix(), 10)
-
-	h.Set("RateLimit-Limit", limitStr)
-	h.Set("RateLimit-Remaining", remainingStr)
-	h.Set("RateLimit-Reset", resetStr)
-	h.Set("X-RateLimit-Limit", limitStr)
-	h.Set("X-RateLimit-Remaining", remainingStr)
-	h.Set("X-RateLimit-Reset", resetStr)
-	h.Set("RateLimit-Policy", limitStr+";w=1")
-}
-
-func writePublicRateLimitResponse(w http.ResponseWriter, limit int, resetAt time.Time) {
-	retryAfter := int(time.Until(resetAt).Seconds())
-	if retryAfter < 1 {
-		retryAfter = 1
-	}
-	h := w.Header()
-	h.Set("Retry-After", strconv.Itoa(retryAfter))
-	h.Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusTooManyRequests)
-	fmt.Fprintf(w,
-		`{"error":"rate limit exceeded","remaining":0,"limit":%d}`,
-		limit)
 }
