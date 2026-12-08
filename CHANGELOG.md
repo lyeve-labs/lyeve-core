@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - With `RATE_LIMIT_RPS` set, each request is charged to one rate limit bucket. It was charged twice, once to its address and once more after the plugin middleware, so `RATE_LIMIT_PER_TENANT` could not give one tenant room another had used.
 - `/healthz`, `/readyz` and `/startup` are never rate limited. A low `RATE_LIMIT_RPS` could refuse a load balancer's or an orchestrator's probes from one address. A path that only begins with a probe's name is limited like any other. `/healthz` and `/readyz` answer from a report at most a second old, which every probe in that second shares, so a flood of them costs one database ping and one round of dependency checks a second.
+- Through the plugin releases this engine pins: deleting a tenant on SQL Server no longer answers 503 when another tenant saves a content type at the same moment.
+- Through the plugin releases this engine pins: a download whose stored file or blob is gone answers 404 instead of 503 on the local, Azure and GCS storage providers.
+- Through the plugin releases this engine pins: identical errors reported at the same moment on SQL Server no longer answer 503, and each one is counted once in its alert.
 
 ## [0.64.0] - 2026-12-08
 
