@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Through the plugin releases this engine pins: a download whose stored file or blob is gone answers 404 instead of 503 on the local, Azure and GCS storage providers.
 - Through the plugin releases this engine pins: identical errors reported at the same moment on SQL Server no longer answer 503, and each one is counted once in its alert.
 - Through the plugin releases this engine pins: on MySQL 8.0.20 and later, the content list, the scheduled list and the scheduler answer when a tenant holds an entry larger than the server's 256 KiB sort buffer. One such entry made every page of the unfiltered content list, a list of its type and a list sorted by title answer 503, and stopped scheduled publishing. The default content order is now served by an index with no sort.
+- Through the plugin releases this engine pins: the search typeahead and the data export order entries changed at the same moment by id, so a limit inside such a run returns the same entries every time. On MySQL an export with a limit for a tenant with older entries reads that tenant's own index, and answers in under a millisecond where it took tens.
 
 ## [0.64.0] - 2026-12-08
 
