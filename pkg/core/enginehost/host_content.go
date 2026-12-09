@@ -105,6 +105,11 @@ func refusedBy(refused error, schemaName string, err error) error {
 // before_create, for the content plugin alone, which asked the subscribers
 // when it created the entry. Any other plugin is core.ErrCapDenied, and
 // nothing is written. Implements core.PluginContentWriter.
+//
+// A row it inserts takes the entry's creation time from created_at in data.
+// Only a time.Time counts there. A value decoded from a request body is never
+// one, so no body sets it, and an absent, zero or other value leaves the
+// column default. An update of an existing row never moves it.
 func (h *engineHost) ProjectContentAs(ctx context.Context, plugin, schemaName string, id uuid.UUID, data map[string]any) error {
 	if plugin != core.ContentPluginName {
 		return fmt.Errorf("project content: %w", core.ErrCapDenied)
@@ -112,7 +117,8 @@ func (h *engineHost) ProjectContentAs(ctx context.Context, plugin, schemaName st
 	if h.contentStore == nil {
 		return fmt.Errorf("content writer not wired")
 	}
-	if err := h.contentStore.UpsertContent(ctx, schemaName, id, data); err != nil {
+	createdAt, _ := data["created_at"].(time.Time)
+	if err := h.contentStore.ProjectContent(ctx, schemaName, id, data, createdAt); err != nil {
 		return contentWriterErr(err, schemaName)
 	}
 	return nil
