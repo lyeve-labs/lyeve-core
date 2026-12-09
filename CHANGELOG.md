@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Through the plugin releases this engine pins: an import writes its rows through the batch save, so each batch of up to 100 rows is one transaction instead of one per row. A 30,000-row import took 50 s on PostgreSQL, 83 s on MySQL and 113 s on SQL Server, where it took 60, 105 and 149 s. Each row keeps its own checks, events, history and refusal.
 - Through the plugin releases this engine pins: the rate-limit plugin hands each tenant's own global limit to the engine, which charges it in place of `RATE_LIMIT_RPS` and the install-wide `global` rule for that tenant's requests. A tenant admin who saves a rate or burst above `RATE_LIMIT_RPS` or `RATE_LIMIT_BURST` gets `403`.
 - Through the plugin releases this engine pins: the content plugin drops an index that a newer one covers, so each write to an entry maintains one index fewer. The content list also reads a given set of entries of one content type by id, up to 50 in one request.
+- Through the plugin releases this engine pins: a finished data export's `download_url` is the signed-in download route on every storage backend, where it was a signed link that fetched the file without an account for 24 hours. Each download of an export or of a tenant backup archive writes an audit entry naming the account. `DATA_EXPORT_SHARE_LINKS` hands out the storage backend's own link again, for an automation that passes an export to someone without an account, and a fetch of that link is not recorded.
 
 ### Fixed
 
@@ -34,6 +35,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Through the plugin releases this engine pins: identical errors reported at the same moment on SQL Server no longer answer 503, and each one is counted once in its alert.
 - Through the plugin releases this engine pins: on MySQL 8.0.20 and later, the content list, the scheduled list and the scheduler answer when a tenant holds an entry larger than the server's 256 KiB sort buffer. One such entry made every page of the unfiltered content list, a list of its type and a list sorted by title answer 503, and stopped scheduled publishing. The default content order is now served by an index with no sort.
 - Through the plugin releases this engine pins: the search typeahead and the data export order entries changed at the same moment by id, so a limit inside such a run returns the same entries every time. On MySQL an export with a limit for a tenant with older entries reads that tenant's own index, and answers in under a millisecond where it took tens.
+- Through the plugin releases this engine pins: a stored file downloads exactly as it was uploaded, at any size, where PII masking rewrote a media file whose type read as text, such as an SVG or a CSV. The IP rule no longer masks a browser's version in a user agent, such as `Chrome/131.0.0.0`.
+- Through the plugin releases this engine pins: a data export's download route serves the file from any storage backend with the content type it was written with. On a backend whose links point at another host, such as S3 or a CDN, it answered 500.
+- Through the plugin releases this engine pins: a tenant clone, backup and import take every field name the schema engine accepts, including a capital letter, a leading underscore or an SQL reserved word, and on PostgreSQL match column names with their case. A stored definition holding a name the schema engine would refuse stops the clone, backup or export with a 400 that names the content type.
+
+### Security
+
+- Through the plugin releases this engine pins: PII masking covers an answer of any size. Past `PII_MASK_BUFFER_BYTES`, 8 MiB by default, it masks JSON value by value as it streams and other text one line at a time, where every byte past the first 2 MiB went out unmasked. A handler's flush and an informational status such as 103 Early Hints no longer send any part of a masked answer unmasked.
+- Through the plugin releases this engine pins: an S3 data export downloads only while its object holds the file its own job uploaded, and answers 410 otherwise. Every export to one bucket, key and format writes one object, so an admin held to published entries could export to a schedule's key and download what the schedule's next run wrote there.
+- Through the plugin releases this engine pins: on PostgreSQL a tenant import no longer writes rows that belong to no tenant when a field's name differs from the tenant column only by case.
+
+### Upgrade notes
+
+- A tenant backup or migrate export taken before this release holds no value for a field named with a capital letter or a leading underscore, and a restore that clears the tenant first writes those fields back as NULL. Take a new backup of every tenant after upgrading.
+- An S3 data export finished before this release answers 410 on download. Run the export again.
 
 ## [0.64.0] - 2026-12-08
 
