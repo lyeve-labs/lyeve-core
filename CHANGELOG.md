@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `RATE_LIMIT_PER_TENANT` is no longer read by the engine, and a start that sets it logs a warning. It never loosened a limit, because every request was also charged to its address alone. The engine's global limit in `core.EngineRateLimitsProvider` loses its `per_tenant` field.
 - Through the plugin releases this engine pins: an import writes its rows through the batch save, so each batch of up to 100 rows is one transaction instead of one per row. A 30,000-row import took 50 s on PostgreSQL, 83 s on MySQL and 113 s on SQL Server, where it took 60, 105 and 149 s. Each row keeps its own checks, events, history and refusal.
 - Through the plugin releases this engine pins: the rate-limit plugin hands each tenant's own global limit to the engine, which charges it in place of `RATE_LIMIT_RPS` and the install-wide `global` rule for that tenant's requests. A tenant admin who saves a rate or burst above `RATE_LIMIT_RPS` or `RATE_LIMIT_BURST` gets `403`.
+- Through the plugin releases this engine pins: the content plugin drops an index that a newer one covers, so each write to an entry maintains one index fewer. The content list also reads a given set of entries of one content type by id, up to 50 in one request.
 
 ### Fixed
 
