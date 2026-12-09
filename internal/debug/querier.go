@@ -185,5 +185,26 @@ func (q *Querier) Begin(ctx context.Context) (core.Tx, error) {
 	return tx, nil
 }
 
+// BeginIsolated wraps the inner querier's BeginIsolated with debug timing. A
+// request traced for debugging gets this querier in place of the engine's,
+// and without it every transaction that request asked to run at READ
+// COMMITTED ran at the default level. An inner querier that cannot choose a
+// level starts an ordinary transaction, as the engine's does.
+func (q *Querier) BeginIsolated(ctx context.Context, level core.IsolationLevel) (core.Tx, error) {
+	iso, ok := q.inner.(core.IsolatedTxBeginner)
+	if !ok {
+		return q.Begin(ctx)
+	}
+	start := time.Now()
+	tx, err := iso.BeginIsolated(ctx, level)
+	dur := time.Since(start)
+	if err != nil {
+		q.t.RecordErr("BEGIN", KindDBQuery, dur, nil, err)
+		return nil, fmt.Errorf("debug querier begin: %w", err)
+	}
+	q.t.Record("BEGIN", KindDBQuery, dur, nil)
+	return tx, nil
+}
+
 // Unwrap returns the inner Querier for type assertion chains.
 func (q *Querier) Unwrap() core.Querier { return q.inner }
