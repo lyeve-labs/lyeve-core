@@ -226,6 +226,20 @@ func (t *SlowQueryTracer) Begin(ctx context.Context) (*sql.Tx, error) {
 	return t.inner.Begin(ctx)
 }
 
+// BeginIsolated delegates to the inner DB to start a transaction at level.
+// The runtime wraps the pool in this tracer, and the engine's querier finds
+// BeginIsolated on the pool or starts an ordinary transaction, so without
+// this every request for READ COMMITTED ran at the default level. An inner DB
+// that cannot choose a level starts an ordinary transaction.
+func (t *SlowQueryTracer) BeginIsolated(ctx context.Context, level sql.IsolationLevel) (*sql.Tx, error) {
+	if iso, ok := t.inner.(interface {
+		BeginIsolated(context.Context, sql.IsolationLevel) (*sql.Tx, error)
+	}); ok {
+		return iso.BeginIsolated(ctx, level)
+	}
+	return t.inner.Begin(ctx)
+}
+
 // Conn delegates to the inner DB to acquire a dedicated connection.
 func (t *SlowQueryTracer) Conn(ctx context.Context) (*sql.Conn, error) {
 	return t.inner.Conn(ctx)
