@@ -17,7 +17,7 @@
 #
 # Generated 2026-11-28T01:53:07Z from origin default branches.
 
-lyeve-libs = cf68a1d133db9a8c0c2258ee30d5c20b05947ba6
+lyeve-libs = 344f745b9a3eaa0c7afe670e89d20b30a622b064
 lyeve-plugin-ab-testing = 2dac4a4ad6ff4e865416dac3275c5b12b2475121
 lyeve-plugin-ai = c14b16f03e2406c2556d738aa2570f4b30127bc8
 lyeve-plugin-analytics = 9e0aeba211bebd3b346cdebff13ed521b0a31979
