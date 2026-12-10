@@ -93,6 +93,13 @@ func TestOpenPool_TracesQueriesAndReadsTheReplica(t *testing.T) {
 			ro, err = pool.QuerierRO(pinned)
 			require.NoError(t, err)
 			require.Equal(t, 1, count(pinned, ro), "a pinned request read the replica")
+
+			// Close shuts the replica pool with the primary's. QuerierRO
+			// pings the replica, so it answers until that pool is closed.
+			require.NoError(t, conn.Close())
+			require.NoError(t, pool.Close())
+			_, err = pool.QuerierRO(ctx)
+			require.Error(t, err, "the replica pool outlived Close")
 		})
 	}
 }

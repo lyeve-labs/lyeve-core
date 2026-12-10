@@ -852,6 +852,10 @@ func ConnectReplica(ctx context.Context, pool DB, replicaDSN string, replicaMaxC
 		db.SetMaxOpenConns(int(replicaMaxConns))
 		db.SetMaxIdleConns(int(replicaMaxConns))
 	}
+	// The primary's default lifetimes, so a replica connection does not
+	// outlive a failover that moves the replica's address.
+	db.SetConnMaxLifetime(1 * time.Hour)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return fmt.Errorf("ping replica: %w", err)

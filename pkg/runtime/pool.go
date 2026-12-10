@@ -33,7 +33,7 @@ func openPool(cfg *config.Config, serviceName string, poolOpts db.ConnectOptions
 
 	// Read replica
 	// Connect a separate read-only pool when DATABASE_REPLICA_URL is set.
-	// QuerierRO delegates reads (dashboard, schema listings) to this pool,
+	// QuerierRO delegates reads (schema listings and counts) to this pool,
 	// reducing load on the primary. When unset, QuerierRO reads from the
 	// primary.
 	if cfg.DatabaseReplicaURL != "" {

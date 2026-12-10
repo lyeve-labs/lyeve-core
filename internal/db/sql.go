@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"go.opentelemetry.io/otel/trace"
@@ -195,7 +196,14 @@ func (s *sqlDB) BeginIsolated(ctx context.Context, level sql.IsolationLevel) (*s
 func (s *sqlDB) Conn(ctx context.Context) (*sql.Conn, error) { return s.db.Conn(ctx) }
 
 func (s *sqlDB) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
-func (s *sqlDB) Close() error                   { return s.db.Close() }
+
+// Close closes the replica pool too, when ConnectReplica opened one.
+func (s *sqlDB) Close() error {
+	if s.replica == nil {
+		return s.db.Close()
+	}
+	return errors.Join(s.db.Close(), s.replica.Close())
+}
 
 // SQLDB returns the underlying *sql.DB for external plugin access.
 func (s *sqlDB) SQLDB() *sql.DB { return s.db }
