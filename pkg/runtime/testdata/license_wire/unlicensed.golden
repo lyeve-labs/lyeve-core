@@ -630,6 +630,9 @@ body (json, newline):
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "503": {
+            "description": "The session could not be revoked, so its tokens still work. Repeat the request"
           }
         },
         "security": [
@@ -4163,6 +4166,9 @@ body (json, newline):
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "503": {
+            "description": "The session could not be revoked, so its tokens still work. Repeat the request"
           }
         },
         "security": [
