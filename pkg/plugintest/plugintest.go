@@ -590,6 +590,23 @@ func (q *querierAdapter) Begin(ctx context.Context) (core.Tx, error) {
 	return &txAdapter{tx: tx, dialect: q.pool.Engine()}, nil
 }
 
+// BeginIsolated implements core.IsolatedTxBeginner the way the engine's
+// querier does, so a plugin's MySQL tests run at the level its code asks for.
+// A pool that cannot honor the level starts an ordinary transaction.
+func (q *querierAdapter) BeginIsolated(ctx context.Context, level core.IsolationLevel) (core.Tx, error) {
+	isolated, ok := q.pool.(interface {
+		BeginIsolated(context.Context, sql.IsolationLevel) (*sql.Tx, error)
+	})
+	if !ok || level != core.IsolationReadCommitted {
+		return q.Begin(ctx)
+	}
+	tx, err := isolated.BeginIsolated(ctx, sql.LevelReadCommitted)
+	if err != nil {
+		return nil, err
+	}
+	return &txAdapter{tx: tx, dialect: q.pool.Engine()}, nil
+}
+
 type rowsAdapter struct{ rows *sql.Rows }
 
 // Next advances to the next database row.
