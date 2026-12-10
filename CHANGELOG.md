@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - With `RATE_LIMIT_BACKEND=redis`, the engine logs at Info that the setting takes effect only through a plugin and that its own per-address limiter counts beside any shared limit. It warned at every start that the setting needed a plugin and that the in-process limiter was in use, which read as if the setting did nothing while a plugin shared the limit across replicas.
+- Through the plugin releases this engine pins: on MySQL a content type rename no longer deadlocks with another tenant's batch of entry saves. Each batch of the move, and a save that follows a rename, updated the history without naming its streams, so MySQL read and locked every tenant's history to change a few rows. Both now seek the history index by stream and entry.
 
 ## [0.65.0] - 2026-12-10
 
