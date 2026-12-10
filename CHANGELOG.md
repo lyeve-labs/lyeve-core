@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Through the plugin releases this engine pins, every builder preset with a list can start a site with sample entries: a restaurant's menu, a business's services and steps, homes with their rooms and nearby places, portfolio projects with a page for each at `/work/[slug]`, an event's speakers, makers or schedule, and a team. A sample entry carries its picture's alt text and an optional `position` that places its card in its grid, and a preset holds up to 24 entries of one type and 96 in all.
+
 ### Changed
 
 - The querier `plugintest` hands a plugin starts a transaction at the isolation level the plugin asks for through `core.IsolatedTxBeginner`, as the engine's querier does. A plugin's MySQL tests of code that asks for READ COMMITTED ran at REPEATABLE READ, a level production never runs that code at.
@@ -14,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - With `RATE_LIMIT_BACKEND=redis`, the engine logs at Info that the setting takes effect only through a plugin and that its own per-address limiter counts beside any shared limit. It warned at every start that the setting needed a plugin and that the in-process limiter was in use, which read as if the setting did nothing while a plugin shared the limit across replicas.
 - Through the plugin releases this engine pins: on MySQL a content type rename no longer deadlocks with another tenant's batch of entry saves. Each batch of the move, and a save that follows a rename, updated the history without naming its streams, so MySQL read and locked every tenant's history to change a few rows. Both now seek the history index by stream and entry.
+- Through the builder plugin release this engine pins, a sample entry is stored under the `slug` its page's address carries, where the store made one from its title, and sample text that holds a format character, such as a right-to-left override, is refused at its field.
 
 ## [0.65.0] - 2026-12-10
 
