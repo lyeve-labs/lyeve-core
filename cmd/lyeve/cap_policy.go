@@ -90,7 +90,7 @@ var capPolicy = map[string]core.Capability{
 	"pii-mask":             core.CapDBWrite | core.CapRawDB | core.CapRoutes,
 	"profiler":             core.CapRoutes,
 	"query-monitor":        core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,
-	"rate-limit":           core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,
+	"rate-limit":           core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapTenantRateLimit,
 	"realtime":             core.CapDBRead | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret,
 	"recommendations":      core.CapDBWrite | core.CapRawDB | core.CapRoutes,
 	"request-capture":      core.CapDBWrite | core.CapRawDB | core.CapRoutes,

@@ -36,7 +36,7 @@ func TestRateLimiters_OneIPv6HostSharesItsPrefixBucket(t *testing.T) {
 		ctx    func(*http.Request) *http.Request
 	}{
 		"global": {RateLimiter(1, 1)(ok), http.MethodGet, nil},
-		"per tenant": {PerTenantRateLimiter(1, 1)(ok), http.MethodGet, func(r *http.Request) *http.Request {
+		"tenant": {TenantRateLimit(fixedTenantLimit{Rate: 1, Burst: 1}, 0, 0)(ok), http.MethodGet, func(r *http.Request) *http.Request {
 			return r.WithContext(context.WithValue(r.Context(), tenantKey{}, "acme"))
 		}},
 		"public endpoint": {public.Wrap("POST", "/auth/login", ok), http.MethodPost, nil},

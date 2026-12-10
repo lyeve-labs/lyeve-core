@@ -419,7 +419,13 @@ func resolveConfig() (*Config, error) {
 	}
 
 	rateLimitBackend := envOr("RATE_LIMIT_BACKEND", "memory")
-	rateLimitPerTenant := lookup("RATE_LIMIT_PER_TENANT") == "true"
+	// Retired: a tenant's own rate limit replaces the global one for its
+	// requests, so the setting has nothing left to choose. Warned about for
+	// one minor release.
+	if lookup("RATE_LIMIT_PER_TENANT") != "" {
+		slog.Warn("retired config", "warning", "RATE_LIMIT_PER_TENANT is no longer read by the engine. "+
+			"A tenant's own rate limit, when it has one, replaces RATE_LIMIT_RPS for its requests.")
+	}
 
 	// Public endpoint caps. Both are empty by default, and the routers then
 	// use the engine's shipped table unchanged.
@@ -601,7 +607,6 @@ func resolveConfig() (*Config, error) {
 		PublicRateLimits:                  publicRateLimits,
 		PublicRateLimitGlobal:             publicRateLimitGlobal,
 		RateLimitBackend:                  rateLimitBackend,
-		RateLimitPerTenant:                rateLimitPerTenant,
 		PoolSizing:                        poolCfg,
 		PoolerMode:                        poolerMode,
 		DatabaseReplicaURL:                replicaURL,

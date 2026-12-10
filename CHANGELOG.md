@@ -4,6 +4,52 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.0] - 2026-12-10
+
+### Added
+
+- `core.ContentEntryBatchWriter` lets the plugin that owns the editorial store save several entries in one write, with one result per entry: the saved entry, or the refusal `SaveContentEntry` would answer for it. A plugin finds it on the writer `ContentEntryWriter` returns, and a writer without it is called once per entry as before.
+- `core.RegisterTenantRateLimitResolver` lets a plugin holding the new `CapTenantRateLimit` capability supply each tenant's own rate limit, with a function the engine calls for each request that limit refuses. The engine asks the resolver for every request whose tenant is proven by a signed session, an admin token, an API key, a super admin's checked `X-Tenant-ID` or a host the install has rostered.
+
+### Changed
+
+- A tenant's own rate limit replaces the global `RATE_LIMIT_RPS` limit for that tenant's requests, counted per tenant and address, instead of applying beside it. It is never higher than the global limit: a larger rate or burst is lowered to `RATE_LIMIT_RPS` and `RATE_LIMIT_BURST`. Requests whose tenant is not proven, and tenants with no limit of their own, run on the global limit as before. With no plugin supplying tenant limits, every request runs on the global limit.
+- `RATE_LIMIT_PER_TENANT` is no longer read by the engine, and a start that sets it logs a warning. It never loosened a limit, because every request was also charged to its address alone. The engine's global limit in `core.EngineRateLimitsProvider` loses its `per_tenant` field.
+- Through the plugin releases this engine pins: an import writes its rows through the batch save, so each batch of up to 100 rows is one transaction instead of one per row. A 30,000-row import took 50 s on PostgreSQL, 83 s on MySQL and 113 s on SQL Server, where it took 60, 105 and 149 s. Each row keeps its own checks, events, history and refusal.
+- Through the plugin releases this engine pins: the rate-limit plugin hands each tenant's own global limit to the engine, which charges it in place of `RATE_LIMIT_RPS` and the install-wide `global` rule for that tenant's requests. A tenant admin who saves a rate or burst above `RATE_LIMIT_RPS` or `RATE_LIMIT_BURST` gets `403`.
+- Through the plugin releases this engine pins: the content plugin drops an index that a newer one covers, so each write to an entry maintains one index fewer. The content list also reads a given set of entries of one content type by id, up to 50 in one request.
+- Through the plugin releases this engine pins: a finished data export's `download_url` is the signed-in download route on every storage backend, where it was a signed link that fetched the file without an account for 24 hours. Each download of an export or of a tenant backup archive writes an audit entry naming the account. `DATA_EXPORT_SHARE_LINKS` hands out the storage backend's own link again, for an automation that passes an export to someone without an account, and a fetch of that link is not recorded.
+
+### Fixed
+
+- A transaction that asks for READ COMMITTED runs at that level. The slow query tracer around the connection pool, and the querier of a request traced for debugging, started it at the database's default instead, which on MySQL is REPEATABLE READ, so the callers that asked for the lower level to avoid gap locks still took them. That includes the tenant purge and the captcha sweep.
+- Through the plugin releases this engine pins: on MySQL a subject erasure and the deletion of a content type finish beside an import, where each could deadlock with the import's batch save. The erasure answered 207 and the deletion left the type's entries and their history behind. A deleted entry also stays deleted when a list runs at the same moment, where it could reappear.
+- Through the plugin releases this engine pins: with `RATE_LIMIT_BACKEND=redis`, the shared rate limit counts each request against the limit the engine charged it to, a tenant's own limit or the global one, with the same rate, burst and key, in one token bucket every replica shares. It counted the global limit for every request in one-second windows, so a tenant's requests also spent the allowance the engine had given back to their address, and `RATE_LIMIT_BURST` requests passed every second whatever `RATE_LIMIT_RPS` said. An IPv6 client is counted by its /64, and `RATE_LIMIT_PER_TENANT` is no longer read there either. The rate limit admin answers name the engine's limit as the bound on a tenant's own limit.
+- Through the plugin releases this engine pins: the brute-force guard counts every spelling of an address that signs in to one account, such as `Victim@example.com` and `victim@example.com`, as one account, so a new spelling no longer starts a fresh count. A success clears only the account that signed in. MFA verification, magic links and passkey sign-in steps, which each limit guessing in their own code, are no longer counted on the client address, so behind one shared address one person's failures there no longer block everyone else.
+- Through the plugin releases this engine pins: on a host that names no tenant, the brute-force guard counts a password sign-in on the account its tenant field names, so a success on one tenant's account no longer clears the count built by guesses at another tenant's account under the same address. A sign-in that names no tenant, or names one in a spelling the engine does not read as a tenant, counts on the address's install-wide account, and a body over 64 KiB is counted the same way.
+- Through the plugin releases this engine pins: a well-formed sign-in over 64 KiB reaches the sign-in check whole and answers 401 for a wrong password, where the brute-force guard cut it to 64 KiB and it was refused with 400 as a malformed body. The rest of the body was left unread, so the connection reset and a proxy in front could report 502. A body over the engine's JSON limit answers 413.
+- With `RATE_LIMIT_RPS` set, each request is charged to one rate limit bucket. It was charged twice, once to its address and once more after the plugin middleware, so `RATE_LIMIT_PER_TENANT` could not give one tenant room another had used.
+- `/healthz`, `/readyz` and `/startup` are never rate limited. A low `RATE_LIMIT_RPS` could refuse a load balancer's or an orchestrator's probes from one address. A path that only begins with a probe's name is limited like any other. `/healthz` and `/readyz` answer from a report at most a second old, which every probe in that second shares, so a flood of them costs one database ping and one round of dependency checks a second.
+- Through the plugin releases this engine pins: deleting a tenant on SQL Server no longer answers 503 when another tenant saves a content type at the same moment.
+- Through the plugin releases this engine pins: a download whose stored file or blob is gone answers 404 instead of 503 on the local, Azure and GCS storage providers.
+- Through the plugin releases this engine pins: identical errors reported at the same moment on SQL Server no longer answer 503, and each one is counted once in its alert.
+- Through the plugin releases this engine pins: on MySQL 8.0.20 and later, the content list, the scheduled list and the scheduler answer when a tenant holds an entry larger than the server's 256 KiB sort buffer. One such entry made every page of the unfiltered content list, a list of its type and a list sorted by title answer 503, and stopped scheduled publishing. The default content order is now served by an index with no sort.
+- Through the plugin releases this engine pins: the search typeahead and the data export order entries changed at the same moment by id, so a limit inside such a run returns the same entries every time. On MySQL an export with a limit for a tenant with older entries reads that tenant's own index, and answers in under a millisecond where it took tens.
+- Through the plugin releases this engine pins: a stored file downloads exactly as it was uploaded, at any size, where PII masking rewrote a media file whose type read as text, such as an SVG or a CSV. The IP rule no longer masks a browser's version in a user agent, such as `Chrome/131.0.0.0`.
+- Through the plugin releases this engine pins: a data export's download route serves the file from any storage backend with the content type it was written with. On a backend whose links point at another host, such as S3 or a CDN, it answered 500.
+- Through the plugin releases this engine pins: a tenant clone, backup and import take every field name the schema engine accepts, including a capital letter, a leading underscore or an SQL reserved word, and on PostgreSQL match column names with their case. A stored definition holding a name the schema engine would refuse stops the clone, backup or export with a 400 that names the content type.
+
+### Security
+
+- Through the plugin releases this engine pins: PII masking covers an answer of any size. Past `PII_MASK_BUFFER_BYTES`, 8 MiB by default, it masks JSON value by value as it streams and other text one line at a time, where every byte past the first 2 MiB went out unmasked. A handler's flush and an informational status such as 103 Early Hints no longer send any part of a masked answer unmasked.
+- Through the plugin releases this engine pins: an S3 data export downloads only while its object holds the file its own job uploaded, and answers 410 otherwise. Every export to one bucket, key and format writes one object, so an admin held to published entries could export to a schedule's key and download what the schedule's next run wrote there.
+- Through the plugin releases this engine pins: on PostgreSQL a tenant import no longer writes rows that belong to no tenant when a field's name differs from the tenant column only by case.
+
+### Upgrade notes
+
+- A tenant backup or migrate export taken before this release holds no value for a field named with a capital letter or a leading underscore, and a restore that clears the tenant first writes those fields back as NULL. Take a new backup of every tenant after upgrading.
+- An S3 data export finished before this release answers 410 on download. Run the export again.
+
 ## [0.64.0] - 2026-12-08
 
 ### Added

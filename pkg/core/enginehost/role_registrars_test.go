@@ -38,7 +38,12 @@ type (
 	roleStorage         struct{ core.Storage }
 	roleUserProvisioner struct{ core.UserProvisioner }
 	roleMediaLibrary    struct{ core.MediaLibrary }
+	roleTenantLimits    struct{ limit core.RouteRateLimit }
 )
+
+func (r *roleTenantLimits) TenantRateLimit(string, string) (core.RouteRateLimit, bool) {
+	return r.limit, true
+}
 
 // ordinaryGrant is what most plugins of the build hold: their own tables,
 // their routes and the hook bus, and no role.
@@ -154,6 +159,7 @@ func TestRoleRegistrars_EveryRoleAnswersToItsOwnGrant(t *testing.T) {
 		storage     = &roleStorage{}
 		provisioner = &roleUserProvisioner{}
 		library     = &roleMediaLibrary{}
+		limits      = &roleTenantLimits{limit: core.RouteRateLimit{Rate: 7, Burst: 9}}
 	)
 	cases := []roleCase{
 		{
@@ -269,6 +275,19 @@ func TestRoleRegistrars_EveryRoleAnswersToItsOwnGrant(t *testing.T) {
 				return sh.RegisterMediaLibrary(library)
 			},
 			installs: func(h *engineHost) bool { return h.MediaLibrary() == core.MediaLibrary(library) },
+		},
+		{
+			role: core.HostRoleTenantRateLimitResolver, need: core.CapTenantRateLimit,
+			register: func(sh *core.ScopedHost, clear bool) error {
+				if clear {
+					return core.RegisterTenantRateLimitResolver(sh, nil, nil)
+				}
+				return core.RegisterTenantRateLimitResolver(sh, limits, nil)
+			},
+			installs: func(h *engineHost) bool {
+				l, ok := h.TenantRateLimit("acme", "192.0.2.1")
+				return ok && l == limits.limit
+			},
 		},
 	}
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
+	"golang.org/x/sync/singleflight"
 	"golang.org/x/sys/unix"
 )
 
@@ -94,6 +95,87 @@ type ProbeRegistry struct {
 	checks          []ProbeCheck
 	startupPassedAt time.Time
 	draining        atomic.Bool
+
+	// The probes take no credential and no rate limit counts them, so each
+	// report is evaluated once for every caller that asks while it runs, and
+	// the liveness and readiness reports then answer for probeReportMaxAge.
+	// A flood of probes costs one database ping and one round of dependency
+	// checks a second. A failed startup report answers for
+	// startupReportMaxAge, so a flood before the first pass costs one
+	// evaluation per poll of AwaitStartup.
+	live, ready probeCache
+	startup     probeCache
+}
+
+// probeCache shares one evaluation of a probe report between the callers
+// that ask while it runs, and reuses it for maxAge after it ends.
+type probeCache struct {
+	flight singleflight.Group
+	mu     sync.Mutex
+	at     time.Time
+	report ProbeReport
+	ok     bool
+}
+
+type probeOutcome struct {
+	report ProbeReport
+	ok     bool
+}
+
+func (c *probeCache) fresh(maxAge time.Duration) (probeOutcome, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || time.Since(c.at) >= maxAge {
+		return probeOutcome{}, false
+	}
+	return probeOutcome{c.report, c.ok}, true
+}
+
+func (c *probeCache) get(ctx context.Context, maxAge time.Duration, eval func(context.Context) (ProbeReport, bool)) (ProbeReport, bool) {
+	if o, ok := c.fresh(maxAge); ok {
+		return o.report, o.ok
+	}
+	ch := c.flight.DoChan("report", func() (any, error) {
+		// A caller that waited for the evaluation before this one finds
+		// its report here.
+		if o, ok := c.fresh(maxAge); ok {
+			return o, nil
+		}
+		// The evaluation answers every waiting caller, so the first
+		// caller's cancellation must not fail it for the others. Its
+		// deadline still bounds the checks.
+		evalCtx, cancel := detachProbeContext(ctx)
+		defer cancel()
+		report, ok := eval(evalCtx)
+		c.mu.Lock()
+		c.at, c.report, c.ok = time.Now(), report, ok
+		c.mu.Unlock()
+		return probeOutcome{report, ok}, nil
+	})
+	// A check may ignore its context: statfs on a hung mount takes none. Each
+	// caller leaves at its own deadline, and the evaluation runs on for the
+	// callers still waiting and stores its report when it ends.
+	select {
+	case res := <-ch:
+		o := res.Val.(probeOutcome)
+		return o.report, o.ok
+	case <-ctx.Done():
+		return ProbeReport{
+			Status:  "degraded",
+			Checked: time.Now().UTC().Format(time.RFC3339),
+			Results: []ProbeResult{{Name: "probes", Passed: false, Error: "the checks did not finish before the deadline", Took: "timeout"}},
+		}, false
+	}
+}
+
+// detachProbeContext keeps ctx's values and deadline and drops its
+// cancellation.
+func detachProbeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	base := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(base, deadline)
+	}
+	return context.WithTimeout(base, healthProbeTimeout)
 }
 
 // NewProbeRegistry returns an empty ProbeRegistry.
@@ -114,7 +196,16 @@ func (r *ProbeRegistry) Add(check ProbeCheck) {
 // pod take traffic", which is [Readiness]. Running them here would let a
 // saturated connection pool fail the kubelet's livenessProbe and restart the
 // container under the load that saturated it.
+//
+// The report answers every call for probeReportMaxAge after it is made.
 func (r *ProbeRegistry) Liveness(ctx context.Context) (ProbeReport, error) {
+	report, _ := r.live.get(ctx, probeReportMaxAge, func(ctx context.Context) (ProbeReport, bool) {
+		return r.liveness(ctx), true
+	})
+	return report, nil
+}
+
+func (r *ProbeRegistry) liveness(ctx context.Context) ProbeReport {
 	// If no checks are registered, return ok (nothing to check).
 	r.mu.RLock()
 	checks := r.checks
@@ -143,12 +234,17 @@ func (r *ProbeRegistry) Liveness(ctx context.Context) (ProbeReport, error) {
 		report.Results = append(report.Results, pr)
 	}
 
-	return report, nil
+	return report
 }
 
 // Readiness runs all registered checks. Returns the report and a boolean
-// indicating whether all Required checks passed.
+// indicating whether all Required checks passed. The report answers every
+// call for probeReportMaxAge after it is made.
 func (r *ProbeRegistry) Readiness(ctx context.Context) (ProbeReport, bool) {
+	return r.ready.get(ctx, probeReportMaxAge, r.readiness)
+}
+
+func (r *ProbeRegistry) readiness(ctx context.Context) (ProbeReport, bool) {
 	r.mu.RLock()
 	checks := r.checks
 	r.mu.RUnlock()
@@ -201,7 +297,7 @@ func (r *ProbeRegistry) Startup(ctx context.Context) (ProbeReport, bool) {
 	}
 	r.mu.RUnlock()
 
-	report, allOK := r.Readiness(ctx)
+	report, allOK := r.startup.get(ctx, startupReportMaxAge, r.readiness)
 	if allOK {
 		r.mu.Lock()
 		r.startupPassedAt = time.Now()
@@ -440,6 +536,15 @@ func (e *poolUtilizationError) Error() string {
 // HTTP handlers
 
 const healthProbeTimeout = 5 * time.Second
+
+// probeReportMaxAge is how long a liveness or readiness report answers every
+// probe before its checks run again.
+const probeReportMaxAge = time.Second
+
+// startupReportMaxAge is how long a failed startup report answers every
+// probe before the checks run again: the interval AwaitStartup polls at. A
+// pass is never reused, because the first one opens the gate for good.
+const startupReportMaxAge = 25 * time.Millisecond
 
 // healthzHandler returns the liveness probe handler.
 // GET /healthz

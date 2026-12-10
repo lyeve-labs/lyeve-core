@@ -17,8 +17,6 @@ type EngineRateLimit struct {
 	Rate float64 `json:"rate"`
 	// Burst is the bucket size per address.
 	Burst int `json:"burst"`
-	// PerTenant is true when the global cap is kept per tenant and address.
-	PerTenant bool `json:"per_tenant,omitempty"`
 	// Source is "default" for the shipped value or "environment" when an
 	// operator's setting supplied it.
 	Source string `json:"source"`

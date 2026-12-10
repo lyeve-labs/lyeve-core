@@ -244,6 +244,41 @@ func (h *engineHost) MediaLibrary() core.MediaLibrary {
 	return h.mediaLibrary
 }
 
+type tenantRateLimitBox struct {
+	r       core.TenantRateLimitResolver
+	refused func(core.TenantRateLimitRefusal)
+}
+
+// RegisterTenantRateLimitResolver implements
+// TenantRateLimitResolverRegistrar. Called by the plugin that stores tenant
+// limits, with its resolver when it activates and with nil in Stop.
+func (h *engineHost) RegisterTenantRateLimitResolver(r core.TenantRateLimitResolver, refused func(core.TenantRateLimitRefusal)) error {
+	if r == nil {
+		h.tenantRateLimits.Store(nil)
+		return nil
+	}
+	h.tenantRateLimits.Store(&tenantRateLimitBox{r: r, refused: refused})
+	return nil
+}
+
+// TenantRateLimit answers the registered resolver's limit for a tenant and
+// address. The routers read it on every request that names a tenant, and it
+// reports false while no resolver is registered.
+func (h *engineHost) TenantRateLimit(tenantID, address string) (core.RouteRateLimit, bool) {
+	if b := h.tenantRateLimits.Load(); b != nil {
+		return b.r.TenantRateLimit(tenantID, address)
+	}
+	return core.RouteRateLimit{}, false
+}
+
+// TenantRateLimitRefused reports a refusal to the registered resolver's
+// owner.
+func (h *engineHost) TenantRateLimitRefused(r core.TenantRateLimitRefusal) {
+	if b := h.tenantRateLimits.Load(); b != nil && b.refused != nil {
+		b.refused(r)
+	}
+}
+
 // RegisterMetricsGatherer implements MetricsGathererRegistrar. Called once
 // by the runtime at boot with the engine's registry.
 func (h *engineHost) RegisterMetricsGatherer(g core.MetricsGatherer) {

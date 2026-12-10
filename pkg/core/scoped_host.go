@@ -238,6 +238,8 @@ func capName(c Capability) string {
 		return "CapUserProvisioner"
 	case CapMediaLibrary:
 		return "CapMediaLibrary"
+	case CapTenantRateLimit:
+		return "CapTenantRateLimit"
 	case CapSessionSign:
 		return "CapSessionSign"
 	case CapSessionKey:
@@ -1020,6 +1022,17 @@ func (h *ScopedHost) RegisterMediaLibrary(l MediaLibrary) error {
 		func() error { return p.RegisterMediaLibrary(l) })
 }
 
+// RegisterTenantRateLimitResolver forwards to inner if it implements
+// TenantRateLimitResolverRegistrar, for a plugin holding CapTenantRateLimit.
+// The resolver sets how many requests every tenant's callers may send, so no
+// other plugin may replace it or take it away. A refusal is logged and
+// returned.
+func (h *ScopedHost) RegisterTenantRateLimitResolver(r TenantRateLimitResolver, refused func(TenantRateLimitRefusal)) error {
+	p, ok := h.inner.(TenantRateLimitResolverRegistrar)
+	return h.registerRole(HostRoleTenantRateLimitResolver, "RegisterTenantRateLimitResolver", CapTenantRateLimit, ok, r == nil,
+		func() error { return p.RegisterTenantRateLimitResolver(r, refused) })
+}
+
 // MetricsGatherer forwards to inner if CapMetrics is held and inner
 // implements MetricsGathererProvider. Denied, it returns nil and logs the
 // grant to add: the registry carries every tenant's request series, so a
@@ -1055,6 +1068,7 @@ var (
 	_ RecordRevisionStoreRegistrar     = (*ScopedHost)(nil)
 	_ MediaLibraryProvider             = (*ScopedHost)(nil)
 	_ MediaLibraryRegistrar            = (*ScopedHost)(nil)
+	_ TenantRateLimitResolverRegistrar = (*ScopedHost)(nil)
 	_ SchemaEngineRegistrar            = (*ScopedHost)(nil)
 	_ EmailSenderRegistrar             = (*ScopedHost)(nil)
 	_ StepUpChecker                    = (*ScopedHost)(nil)
