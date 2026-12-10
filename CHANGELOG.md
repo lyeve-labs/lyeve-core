@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- With `RATE_LIMIT_BACKEND=redis`, the engine logs at Info that the setting takes effect only through a plugin and that its own per-address limiter counts beside any shared limit. It warned at every start that the setting needed a plugin and that the in-process limiter was in use, which read as if the setting did nothing while a plugin shared the limit across replicas.
+
 ## [0.65.0] - 2026-12-10
 
 ### Added
