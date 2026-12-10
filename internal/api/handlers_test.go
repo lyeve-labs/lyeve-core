@@ -549,7 +549,7 @@ func TestHealthHandler_DBDown_Returns503(t *testing.T) {
 func TestReadyHandler_DBUp_Returns200(t *testing.T) {
 	t.Parallel()
 	db := &fakeDB{engine: "postgres"}
-	h := readyHandlerFn(db, func() int { return 5 })
+	h := readyHandlerFn(db, func(context.Context) (int, error) { return 5, nil })
 
 	r := httptest.NewRequest(http.MethodGet, "/ready", nil)
 	rr := httptest.NewRecorder()
