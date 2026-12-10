@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The querier `plugintest` hands a plugin starts a transaction at the isolation level the plugin asks for through `core.IsolatedTxBeginner`, as the engine's querier does. A plugin's MySQL tests of code that asks for READ COMMITTED ran at REPEATABLE READ, a level production never runs that code at.
+
 ### Fixed
 
 - With `RATE_LIMIT_BACKEND=redis`, the engine logs at Info that the setting takes effect only through a plugin and that its own per-address limiter counts beside any shared limit. It warned at every start that the setting needed a plugin and that the in-process limiter was in use, which read as if the setting did nothing while a plugin shared the limit across replicas.
