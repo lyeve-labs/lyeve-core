@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lint-no-insert-ignore.sh - refuse INSERT IGNORE in Go source.
+# lint-no-insert-ignore.sh: refuse INSERT IGNORE in Go source and migrations.
 #
 # MySQL's IGNORE modifier downgrades every error the statement can raise to a
 # warning, not only the duplicate key it is usually reached for: a foreign key
@@ -27,8 +27,10 @@
 #   - INSERT ... ON DUPLICATE KEY UPDATE <pk> = <pk> when the row count is
 #     discarded. It swallows a duplicate key and nothing else.
 #
-# SQL inside migration files is not scanned: a migration that seeds reference
-# rows has no caller to mislead.
+# Migration files are read too. A seed row has no caller to mislead today, but
+# the next migration may write a row a caller does read. An applied migration
+# is never edited, so the ones that shipped with the modifier are allowed by
+# name in ALLOWED below, and the list may only shrink.
 #
 # Two situations are not this bug and mark themselves on the line above:
 #
@@ -51,12 +53,18 @@ if [ -z "$(find "$ROOT" -name '*.go' -not -path '*/.git/*' -print -quit)" ]; the
     exit 1
 fi
 
+# Applied migrations that seed constant rows with the modifier, by path under
+# the scanned root. Each was released before migrations were read.
+declare -A ALLOWED=(
+    [migrations/mysql/008_sys_setup_lock.up.sql]=1
+)
+
 # A comment explaining why the pattern is wrong is not a use of it. Only lines
 # carrying the statement itself count, so the guard cannot be tripped by the
 # prose that documents it.
-RAW="$(grep -rn --include='*.go' -iE 'INSERT[[:space:]]+IGNORE[[:space:]]+INTO' \
+RAW="$(grep -rn --include='*.go' --include='*.sql' -iE 'INSERT[[:space:]]+IGNORE[[:space:]]+INTO' \
         "$ROOT" 2>/dev/null \
-        | grep -vE ':[[:space:]]*(//|\*)' || true)"
+        | grep -vE ':[[:space:]]*(//|\*|--)' || true)"
 
 # Drop the lines whose immediately preceding line carries the marker.
 HITS=""
@@ -65,6 +73,9 @@ while IFS= read -r hit; do
     file="${hit%%:*}"
     rest="${hit#*:}"
     line="${rest%%:*}"
+    if [ -n "${ALLOWED[${file#"$ROOT"/}]:-}" ]; then
+        continue
+    fi
     prev=$((line - 1))
     if [ "$prev" -ge 1 ] && sed -n "${prev}p" "$file" 2>/dev/null | grep -qE 'lyeve:insert-ignore[[:space:]]+[^[:space:]]'; then
         continue
@@ -84,4 +95,4 @@ if [ -n "$HITS" ]; then
     exit 1
 fi
 
-echo "OK: no INSERT IGNORE in Go source."
+echo "OK: no INSERT IGNORE in Go source or migrations."
