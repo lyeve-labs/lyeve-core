@@ -290,11 +290,17 @@ func (s *ContentStore) Insert(ctx context.Context, schemaName string, data map[s
 	if _, _, err := contentStatus(sc, data); err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
 	}
+	rel, err := s.prepareBodyRelations(ctx, schemaName, sc, data)
+	if err != nil {
+		return nil, fmt.Errorf("content insert: %w", err)
+	}
 	var result *domain.Content
-	err = s.writeChecked(ctx, insertRelationValues(sc, data), func(ctx context.Context) error {
+	err = s.writeWithRelations(ctx, insertRelationValues(sc, data), rel, func(ctx context.Context) error {
 		var werr error
-		result, werr = s.insertRow(ctx, sc, schemaName, table, data)
-		return werr
+		if result, werr = s.insertRow(ctx, sc, schemaName, table, data); werr != nil {
+			return werr
+		}
+		return rel.apply(ctx, s, result.ID)
 	})
 	if err != nil {
 		return nil, err
@@ -377,11 +383,17 @@ func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string
 	if _, _, err := contentStatus(sc, data); err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
 	}
+	rel, err := s.prepareBodyRelations(ctx, schemaName, sc, data)
+	if err != nil {
+		return nil, fmt.Errorf("content insert: %w", err)
+	}
 	var result *domain.Content
-	err = s.writeChecked(ctx, insertRelationValues(sc, data), func(ctx context.Context) error {
+	err = s.writeWithRelations(ctx, insertRelationValues(sc, data), rel, func(ctx context.Context) error {
 		var werr error
-		result, werr = s.insertRowWithID(ctx, sc, schemaName, table, id, data, createdAt)
-		return werr
+		if result, werr = s.insertRowWithID(ctx, sc, schemaName, table, id, data, createdAt); werr != nil {
+			return werr
+		}
+		return rel.apply(ctx, s, id)
 	})
 	if err != nil {
 		return nil, err
@@ -1100,15 +1112,30 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	if err != nil {
 		return nil, fmt.Errorf("content update: %w", err)
 	}
-	if len(sets) == 0 {
-		return s.GetByID(ctx, schemaName, id)
+	rel, err := s.prepareBodyRelations(ctx, schemaName, sc, data)
+	if err != nil {
+		return nil, fmt.Errorf("content update: %w", err)
+	}
+	if len(sets) == 0 && len(rel.links) == 0 {
+		// Nothing to write. A has_one or has_many value is still compared, so
+		// one that would change the entries pointing back is refused.
+		c, err := s.GetByID(ctx, schemaName, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := rel.apply(ctx, s, id); err != nil {
+			return nil, err
+		}
+		return c, nil
 	}
 
 	var c *domain.Content
-	err = s.writeChecked(ctx, core.RelationValues(sc.Fields, data), func(ctx context.Context) error {
+	err = s.writeWithRelations(ctx, core.RelationValues(sc.Fields, data), rel, func(ctx context.Context) error {
 		var werr error
-		c, werr = s.updateRow(ctx, sc, schemaName, table, id, sets, args, expectedUpdatedAt)
-		return werr
+		if c, werr = s.updateRow(ctx, sc, schemaName, table, id, sets, args, expectedUpdatedAt); werr != nil {
+			return werr
+		}
+		return rel.apply(ctx, s, id)
 	})
 	if err != nil {
 		return nil, err
@@ -1136,11 +1163,14 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 	if sc.WithSoftDelete {
 		where += " AND deleted_at IS NULL"
 	}
+	// A body that changes only links sets no column, and still moves
+	// updated_at, so the entry reads as changed.
+	assign := strings.Join(append(sets, "updated_at = "+d.NowFunc()), ", ")
 
 	if s.pool.Engine() == "postgres" {
 		row, qErr := s.pool.QueryRow(ctx,
-			fmt.Sprintf(`UPDATE %s AS r SET %s, updated_at = `+d.NowFunc()+` %s RETURNING %s`,
-				table, strings.Join(sets, ", "), where, writtenRowColumns(s.pool.Engine(), sc)),
+			fmt.Sprintf(`UPDATE %s AS r SET %s %s RETURNING %s`,
+				table, assign, where, writtenRowColumns(s.pool.Engine(), sc)),
 			args...,
 		)
 		if qErr != nil {
@@ -1158,8 +1188,7 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 
 	// MySQL / MSSQL: UPDATE then SELECT.
 	tag, execErr := s.pool.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET %s, updated_at = `+d.NowFunc()+` %s`,
-			table, strings.Join(sets, ", "), where),
+		fmt.Sprintf(`UPDATE %s SET %s %s`, table, assign, where),
 		args...,
 	)
 	if execErr != nil {
@@ -1464,11 +1493,15 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 	items = shaped
 
 	var values []core.RelationValue
-	for _, data := range items {
+	rels := make([]bodyRelations, len(items))
+	for i, data := range items {
 		if _, _, err := contentStatus(sc, data); err != nil {
 			return nil, fmt.Errorf("bulk insert: %w", err)
 		}
 		values = append(values, insertRelationValues(sc, data)...)
+		if rels[i], err = s.prepareBodyRelations(ctx, schemaName, sc, data); err != nil {
+			return nil, fmt.Errorf("bulk insert: item %d: %w", i, err)
+		}
 	}
 
 	isPG := s.pool.Engine() == "postgres"
@@ -1477,7 +1510,7 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 	var results []*domain.Content
 	err = s.inTransactionChecked(ctx, values, func(ctx context.Context) error {
 		results = make([]*domain.Content, 0, len(items))
-		for _, data := range items {
+		for i, data := range items {
 			cols, args, err := buildInsert(sc, data, dialect.Must(s.pool.Engine()))
 			if err != nil {
 				return fmt.Errorf("bulk insert row: %w", err)
@@ -1497,6 +1530,9 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 				c, scanErr := scanWrittenRow(s.pool.Engine(), row, schemaName, sc)
 				if scanErr != nil {
 					return fmt.Errorf("bulk insert row scan: %w", scanErr)
+				}
+				if err := rels[i].apply(ctx, s, c.ID); err != nil {
+					return err
 				}
 				results = append(results, c)
 				continue
@@ -1519,6 +1555,9 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 			result, scanErr := scanWrittenRow(s.pool.Engine(), row, schemaName, sc)
 			if scanErr != nil {
 				return fmt.Errorf("bulk insert row select: %w", scanErr)
+			}
+			if err := rels[i].apply(ctx, s, newID); err != nil {
+				return err
 			}
 			results = append(results, result)
 		}

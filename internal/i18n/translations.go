@@ -257,6 +257,14 @@ var translations = map[Code]map[string]string{
 		"en": "The field {field} must name an existing entry.",
 		"fr": "Le champ {field} doit désigner une entrée existante.",
 	},
+	CodeValidationRelationNotWritable: {
+		"en": "The field {field} is not written in an entry body or through the relations route. Set the belongs_to field on the related entry instead.",
+		"fr": "Le champ {field} ne s'écrit ni dans le corps d'une entrée ni par la route des relations. Renseignez plutôt le champ belongs_to de l'entrée liée.",
+	},
+	CodeValidationRelationSelfLink: {
+		"en": "The field {field} links a content type to itself, which keeps no links, so it cannot be written.",
+		"fr": "Le champ {field} relie un type de contenu à lui-même et ne conserve aucun lien. Il ne peut donc pas être écrit.",
+	},
 
 	// Schema Validation
 	CodeSchemaValidationEmail: {

@@ -123,6 +123,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	err503Rules := map[string]any{"description": "The content rules could not be checked, so nothing was stored"}
 
 	const base = "/api/v1/content/{schema}"
+	const relationWrites = " A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged."
 	paths[base] = openAPIPath{
 		"get": {
 			Tags: []string{tag}, Summary: "List records", Security: bearer,
@@ -134,6 +135,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"post": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Create a record", Security: bearer,
+			Description: "A many_to_many field in data writes its links with the record, in one transaction." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
 			RequestBody: body,
 			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
@@ -165,6 +167,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	paths[base+"/bulk"] = openAPIPath{
 		"post": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Create records in bulk", Security: bearer,
+			Description: "Each record is written as a single create writes it, its many_to_many links included, and the batch is stored whole or not at all." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
 			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "array", "items": map[string]any{"type": "object"}}}}},
 			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
@@ -178,7 +181,8 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
-			Parameters: []openAPIParameter{schema, id}, RequestBody: body,
+			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
+			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
 			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "422": err422, "503": err503Rules},
 		}, writers...),
 		"delete": requiringRoles(&openAPIOperation{

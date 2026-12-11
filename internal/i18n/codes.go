@@ -103,6 +103,14 @@ const (
 	// entry of the caller's tenant. It does not say whether the entry exists
 	// elsewhere.
 	CodeValidationRelationTarget Code = "VALIDATION_RELATION_TARGET"
+	// CodeValidationRelationNotWritable refuses a has_one or has_many value
+	// in an entry's data that differs from what a read returns. Its key is on
+	// the related entry, so neither the data nor the relations route can
+	// change it from this side.
+	CodeValidationRelationNotWritable Code = "VALIDATION_RELATION_NOT_WRITABLE"
+	// CodeValidationRelationSelfLink refuses a value for a many_to_many from a
+	// content type to itself, which has no pivot and so keeps no links.
+	CodeValidationRelationSelfLink Code = "VALIDATION_RELATION_SELF_LINK"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"

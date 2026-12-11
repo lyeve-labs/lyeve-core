@@ -1192,26 +1192,12 @@ func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uu
 // does not hold refuses the whole set as a validation error naming the field.
 // Another tenant's row is refused exactly as a row nobody holds.
 func (s *ContentStore) SetRelations(ctx context.Context, schemaName string, id uuid.UUID, f domain.SchemaField, targetIDs []uuid.UUID) error {
-	pivotName, err := s.pivotTable(ctx, schemaName, f)
+	links, err := s.prepareLinks(ctx, schemaName, f, targetIDs)
 	if err != nil {
 		return fmt.Errorf("set relations: %w", err)
 	}
-	if err := s.ensureTable(ctx, pivotName); err != nil {
-		return fmt.Errorf("set relations: ensure pivot tenant column: %w", err)
-	}
-	pivotName = s.qualify(pivotName)
-	aCol := strings.TrimPrefix(domain.TableName(schemaName), "_") + "_id"
-	bCol := strings.TrimPrefix(domain.TableName(f.RelationTo), "_") + "_id"
-
-	d := dialect.Must(s.pool.Engine())
-	tenantID := tenant.ID(ctx)
-
 	source := []core.RelationValue{{Field: f.Name, Target: schemaName, Value: id}}
-	targets := make([]core.RelationValue, 0, len(targetIDs))
-	for _, tid := range targetIDs {
-		targets = append(targets, core.RelationValue{Field: f.Name, Target: f.RelationTo, Value: tid})
-	}
-	if err := s.ensureTargetTables(ctx, append(source, targets...)); err != nil {
+	if err := s.ensureTargetTables(ctx, source); err != nil {
 		return err
 	}
 	return WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
@@ -1221,20 +1207,7 @@ func (s *ContentStore) SetRelations(ctx context.Context, schemaName string, id u
 			}
 			return err
 		}
-		if err := s.checkRelationTargets(ctx, targets); err != nil {
-			return err
-		}
-		if _, err := s.pool.Exec(ctx,
-			fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND tenant_id = $2`, pivotName, aCol), id, tenantID); err != nil {
-			return fmt.Errorf("set relations delete: %w", err)
-		}
-		insert := dialect.InsertDoNothing(d, pivotName, []string{TenantColumnName, aCol, bCol}, []string{aCol, bCol})
-		for _, tid := range targetIDs {
-			if _, err := s.pool.Exec(ctx, insert, tenantID, id, tid); err != nil {
-				return fmt.Errorf("set relations insert: %w", err)
-			}
-		}
-		return nil
+		return s.writeLinks(ctx, id, links)
 	})
 }
 
