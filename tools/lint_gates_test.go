@@ -940,8 +940,9 @@ func TestLintMSSQLMergeHoldlock(t *testing.T) {
 
 // TestLintNoInsertIgnore verifies that lint-no-insert-ignore.sh reads
 // migrations beside Go source: a new migration that seeds with INSERT IGNORE
-// fails, the applied migration allowed by name passes, and a SQL comment
-// naming the modifier is not a use of it.
+// fails, the applied statement allowed by its file and text passes, a second
+// statement or a changed one in that file fails, and a SQL comment naming the
+// modifier is not a use of it.
 func TestLintNoInsertIgnore(t *testing.T) {
 	t.Parallel()
 
@@ -964,6 +965,8 @@ func TestLintNoInsertIgnore(t *testing.T) {
 	}
 	// Split so this file does not itself carry the statement the lint reads.
 	seed := "INSERT IGNORE " + "INTO sys_fixture_flags (id) VALUES (1);\n"
+	applied := "CREATE TABLE IF NOT EXISTS sys_setup_lock (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;\n\n" +
+		"INSERT IGNORE " + "INTO sys_setup_lock (id)\n    VALUES (1);\n"
 
 	t.Run("clean_repo_passes", func(t *testing.T) {
 		repoRoot, _ := filepath.Abs("..")
@@ -983,10 +986,34 @@ func TestLintNoInsertIgnore(t *testing.T) {
 		}
 	})
 
-	t.Run("applied_migration_allowed_by_name_passes", func(t *testing.T) {
-		out, err := run(t, "008_sys_setup_lock.up.sql", seed)
+	t.Run("applied_statement_passes", func(t *testing.T) {
+		out, err := run(t, "008_sys_setup_lock.up.sql", applied)
 		if err != nil {
-			t.Fatalf("expected the applied migration to pass, got: %v\n%s", err, out)
+			t.Fatalf("expected the applied statement to pass, got: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("second_statement_in_an_allowed_file_fails", func(t *testing.T) {
+		out, err := run(t, "008_sys_setup_lock.up.sql", applied+seed)
+		if err == nil {
+			t.Fatalf("expected the added statement to fail, got:\n%s", out)
+		}
+		if !strings.Contains(string(out), "sys_fixture_flags") {
+			t.Errorf("expected the added statement in the output, got:\n%s", out)
+		}
+	})
+
+	t.Run("repeated_statement_in_an_allowed_file_fails", func(t *testing.T) {
+		out, err := run(t, "008_sys_setup_lock.up.sql", applied+applied)
+		if err == nil {
+			t.Fatalf("expected the second occurrence to fail, got:\n%s", out)
+		}
+	})
+
+	t.Run("other_statement_under_an_allowed_name_fails", func(t *testing.T) {
+		out, err := run(t, "008_sys_setup_lock.up.sql", seed)
+		if err == nil {
+			t.Fatalf("expected a statement the list does not hold to fail, got:\n%s", out)
 		}
 	})
 

@@ -27,10 +27,13 @@
 #   - INSERT ... ON DUPLICATE KEY UPDATE <pk> = <pk> when the row count is
 #     discarded. It swallows a duplicate key and nothing else.
 #
-# Migration files are read too. A seed row has no caller to mislead today, but
-# the next migration may write a row a caller does read. An applied migration
-# is never edited, so the ones that shipped with the modifier are allowed by
-# name in ALLOWED below, and the list may only shrink.
+# Migration files are read too. A migration's rows have no caller to mislead
+# today, but the next migration may write a row a caller does read. An applied
+# migration is never edited, so each statement that shipped with the modifier
+# is allowed in ALLOWED below by its file and its text, and the list may only
+# shrink. The key is the statement, not the file: a file that was edited after
+# release could otherwise carry a new statement through, and each entry lets
+# one occurrence pass.
 #
 # Two situations are not this bug and mark themselves on the line above:
 #
@@ -53,11 +56,24 @@ if [ -z "$(find "$ROOT" -name '*.go' -not -path '*/.git/*' -print -quit)" ]; the
     exit 1
 fi
 
-# Applied migrations that seed constant rows with the modifier, by path under
-# the scanned root. Each was released before migrations were read.
-declare -A ALLOWED=(
-    [migrations/mysql/008_sys_setup_lock.up.sql]=1
-)
+# Statements in applied migrations, one per line as the file's path under the
+# scanned root, a tab, and the statement's folded text. Each was released
+# before migrations were read, and each seeds a constant row.
+# statement_at prints the statement that starts on line $2 of file $1, up to
+# the line that ends it with a semicolon, with each run of whitespace folded
+# to one space.
+statement_at() {
+    sed -n "$2,\$p" "$1" | awk '{ print } /;[[:space:]]*$/ { exit }' \
+        | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
+}
+
+declare -A ALLOWED=()
+declare -A USED=()
+while IFS="$(printf '\t')" read -r path stmt; do
+    [ -n "$path" ] && ALLOWED["$path|$stmt"]=1
+done <<'ALLOW'
+migrations/mysql/008_sys_setup_lock.up.sql	INSERT IGNORE INTO sys_setup_lock (id) VALUES (1);
+ALLOW
 
 # A comment explaining why the pattern is wrong is not a use of it. Only lines
 # carrying the statement itself count, so the guard cannot be tripped by the
@@ -73,8 +89,12 @@ while IFS= read -r hit; do
     file="${hit%%:*}"
     rest="${hit#*:}"
     line="${rest%%:*}"
-    if [ -n "${ALLOWED[${file#"$ROOT"/}]:-}" ]; then
-        continue
+    if [ "${file%.sql}" != "$file" ]; then
+        key="${file#"$ROOT"/}|$(statement_at "$file" "$line")"
+        if [ -n "${ALLOWED[$key]:-}" ] && [ -z "${USED[$key]:-}" ]; then
+            USED[$key]=1
+            continue
+        fi
     fi
     prev=$((line - 1))
     if [ "$prev" -ge 1 ] && sed -n "${prev}p" "$file" 2>/dev/null | grep -qE 'lyeve:insert-ignore[[:space:]]+[^[:space:]]'; then
