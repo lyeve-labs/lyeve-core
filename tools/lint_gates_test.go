@@ -884,3 +884,116 @@ func TestLintDialectGates(t *testing.T) {
 		accepted(t, "func TestX(t *testing.T) {\n\tfor _, d := range []string{\"mysql\"} {\n\t\tif !testdb.ShouldTest(d) {\n\t\t\tcontinue\n\t\t}\n\t\tmysql.Run(nil, \"mysql:8\")\n\t}\n}\n")
 	})
 }
+
+// TestLintMSSQLMergeHoldlock verifies that lint-mssql-merge-holdlock.sh reads
+// a MERGE whose target Go fills in with a verb, as well as a literal one, and
+// accepts either once it takes the range lock.
+func TestLintMSSQLMergeHoldlock(t *testing.T) {
+	t.Parallel()
+
+	script := lintScript(t, "lint-mssql-merge-holdlock.sh")
+
+	run := func(t *testing.T, stmt string) ([]byte, error) {
+		t.Helper()
+		repo := filepath.Join(t.TempDir(), "tree")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		src := "package store\n\nimport \"fmt\"\n\nfunc claim(table string) string {\n\treturn fmt.Sprintf(\"" + stmt + "\", table)\n}\n"
+		if err := os.WriteFile(filepath.Join(repo, "store.go"), []byte(src), 0o644); err != nil {
+			t.Fatalf("write source: %v", err)
+		}
+		return exec.Command("bash", script, repo).CombinedOutput()
+	}
+
+	t.Run("clean_repo_passes", func(t *testing.T) {
+		repoRoot, _ := filepath.Abs("..")
+		out, err := exec.Command("bash", script, repoRoot).CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected this repository to pass, got: %v\n%s", err, out)
+		}
+	})
+
+	for name, stmt := range map[string]string{
+		"literal_target": "MERGE sys_fixture AS t USING (VALUES (@p1)) AS s(v) ON t.v = s.v WHEN NOT MATCHED THEN INSERT (v) VALUES (s.v);",
+		"s_verb_target":  "MERGE %s AS t USING (VALUES (@p1)) AS s(v) ON t.v = s.v WHEN NOT MATCHED THEN INSERT (v) VALUES (s.v);",
+		"q_verb_target":  "MERGE INTO %q AS t USING (VALUES (@p1)) AS s(v) ON t.v = s.v WHEN NOT MATCHED THEN INSERT (v) VALUES (s.v);",
+	} {
+		t.Run(name+"_caught", func(t *testing.T) {
+			out, err := run(t, stmt)
+			if err == nil {
+				t.Fatalf("expected a failure, got:\n%s", out)
+			}
+			if !strings.Contains(string(out), "store.go:") {
+				t.Errorf("expected the file and line in the output, got:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("verb_target_with_holdlock_passes", func(t *testing.T) {
+		out, err := run(t, "MERGE %s WITH (HOLDLOCK) AS t USING (VALUES (@p1)) AS s(v) ON t.v = s.v WHEN NOT MATCHED THEN INSERT (v) VALUES (s.v);")
+		if err != nil {
+			t.Fatalf("expected a pass, got: %v\n%s", err, out)
+		}
+	})
+}
+
+// TestLintNoInsertIgnore verifies that lint-no-insert-ignore.sh reads
+// migrations beside Go source: a new migration that seeds with INSERT IGNORE
+// fails, the applied migration allowed by name passes, and a SQL comment
+// naming the modifier is not a use of it.
+func TestLintNoInsertIgnore(t *testing.T) {
+	t.Parallel()
+
+	script := lintScript(t, "lint-no-insert-ignore.sh")
+
+	run := func(t *testing.T, file, sql string) ([]byte, error) {
+		t.Helper()
+		repo := filepath.Join(t.TempDir(), "tree")
+		dir := filepath.Join(repo, "migrations", "mysql")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatalf("write source: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(sql), 0o644); err != nil {
+			t.Fatalf("write migration: %v", err)
+		}
+		return exec.Command("bash", script, repo).CombinedOutput()
+	}
+	// Split so this file does not itself carry the statement the lint reads.
+	seed := "INSERT IGNORE " + "INTO sys_fixture_flags (id) VALUES (1);\n"
+
+	t.Run("clean_repo_passes", func(t *testing.T) {
+		repoRoot, _ := filepath.Abs("..")
+		out, err := exec.Command("bash", script, repoRoot).CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected this repository to pass, got: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("new_migration_fails", func(t *testing.T) {
+		out, err := run(t, "099_flags.up.sql", seed)
+		if err == nil {
+			t.Fatalf("expected a seeding migration to fail, got:\n%s", out)
+		}
+		if !strings.Contains(string(out), "099_flags.up.sql") {
+			t.Errorf("expected the migration in the output, got:\n%s", out)
+		}
+	})
+
+	t.Run("applied_migration_allowed_by_name_passes", func(t *testing.T) {
+		out, err := run(t, "008_sys_setup_lock.up.sql", seed)
+		if err != nil {
+			t.Fatalf("expected the applied migration to pass, got: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("sql_comment_passes", func(t *testing.T) {
+		out, err := run(t, "099_flags.up.sql", "-- not INSERT IGNORE "+"INTO, which hides every error\n")
+		if err != nil {
+			t.Fatalf("expected a comment to pass, got: %v\n%s", err, out)
+		}
+	})
+}
