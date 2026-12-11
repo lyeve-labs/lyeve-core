@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -9,11 +10,11 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 )
 
-// A has_one, has_many or many_to_many keeps nothing on this table, and a
-// client has no way to know that from the field list. A value sent under one
-// of their names would reach the INSERT as a column that does not exist, so
-// the write takes what it stores and ignores the rest.
-func TestContentStore_IgnoresAValueForAnInverseRelation(t *testing.T) {
+// A has_one or has_many keeps its key on the related table, so a value sent
+// under its name has nowhere to go from this side. The write refuses it
+// naming the field and stores nothing, rather than storing the rest and
+// dropping it.
+func TestContentStore_RefusesAValueForAnInverseRelation(t *testing.T) {
 	eachDialect(t, func(t *testing.T, pool db.DB) {
 		ctx := context.Background()
 		reg := newTestRegistry(t, pool)
@@ -46,17 +47,15 @@ func TestContentStore_IgnoresAValueForAnInverseRelation(t *testing.T) {
 		}
 
 		post, err := store.Insert(ctx, "irw_posts", map[string]any{
-			"title":   "t",
-			"author":  author.ID.String(),
-			"editor":  author.ID.String(),
-			"readers": []any{author.ID.String()},
-			"tags":    []any{},
+			"title":  "t",
+			"author": author.ID.String(),
+			"tags":   []any{},
 		})
 		if err != nil {
-			t.Fatalf("insert with inverse values: %v", err)
+			t.Fatalf("insert: %v", err)
 		}
-		// The belongs_to beside them still has to land, read back from the
-		// table rather than from the echo of the input.
+		// The belongs_to beside the many_to_many has to land, read back from
+		// the table rather than from the echo of the input.
 		stored, err := store.GetByID(ctx, "irw_posts", post.ID)
 		if err != nil {
 			t.Fatalf("get: %v", err)
@@ -66,12 +65,20 @@ func TestContentStore_IgnoresAValueForAnInverseRelation(t *testing.T) {
 			t.Fatalf("author_id = %q, data = %v", got, stored.Data)
 		}
 
-		if _, err := store.Update(ctx, "irw_posts", post.ID, map[string]any{
-			"title":   "t2",
-			"editor":  author.ID.String(),
-			"readers": []any{author.ID.String()},
-		}, post.UpdatedAt); err != nil {
-			t.Fatalf("update with inverse values: %v", err)
+		for field, value := range map[string]any{"editor": author.ID.String(), "readers": []any{author.ID.String()}} {
+			if _, err := store.Insert(ctx, "irw_posts", map[string]any{"title": "refused", field: value}); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("insert with %s: err = %v, want a validation error", field, err)
+			}
+			if _, err := store.Update(ctx, "irw_posts", post.ID, map[string]any{"title": "refused", field: value}, post.UpdatedAt); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("update with %s: err = %v, want a validation error", field, err)
+			}
+		}
+		rows, err := store.List(ctx, "irw_posts", 10, 0, nil)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if len(rows) != 1 || rows[0].Data["title"] != "t" {
+			t.Fatalf("stored rows = %v, want the one post unchanged", rows)
 		}
 	})
 }

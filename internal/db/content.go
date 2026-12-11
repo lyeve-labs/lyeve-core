@@ -290,11 +290,17 @@ func (s *ContentStore) Insert(ctx context.Context, schemaName string, data map[s
 	if _, _, err := contentStatus(sc, data); err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
 	}
+	links, err := s.prepareBodyLinks(ctx, schemaName, sc, data)
+	if err != nil {
+		return nil, fmt.Errorf("content insert: %w", err)
+	}
 	var result *domain.Content
-	err = s.writeChecked(ctx, insertRelationValues(sc, data), func(ctx context.Context) error {
+	err = s.writeWithLinks(ctx, insertRelationValues(sc, data), links, func(ctx context.Context) error {
 		var werr error
-		result, werr = s.insertRow(ctx, sc, schemaName, table, data)
-		return werr
+		if result, werr = s.insertRow(ctx, sc, schemaName, table, data); werr != nil {
+			return werr
+		}
+		return s.writeAllLinks(ctx, result.ID, links)
 	})
 	if err != nil {
 		return nil, err
@@ -1100,15 +1106,21 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	if err != nil {
 		return nil, fmt.Errorf("content update: %w", err)
 	}
-	if len(sets) == 0 {
+	links, err := s.prepareBodyLinks(ctx, schemaName, sc, data)
+	if err != nil {
+		return nil, fmt.Errorf("content update: %w", err)
+	}
+	if len(sets) == 0 && len(links) == 0 {
 		return s.GetByID(ctx, schemaName, id)
 	}
 
 	var c *domain.Content
-	err = s.writeChecked(ctx, core.RelationValues(sc.Fields, data), func(ctx context.Context) error {
+	err = s.writeWithLinks(ctx, core.RelationValues(sc.Fields, data), links, func(ctx context.Context) error {
 		var werr error
-		c, werr = s.updateRow(ctx, sc, schemaName, table, id, sets, args, expectedUpdatedAt)
-		return werr
+		if c, werr = s.updateRow(ctx, sc, schemaName, table, id, sets, args, expectedUpdatedAt); werr != nil {
+			return werr
+		}
+		return s.writeAllLinks(ctx, id, links)
 	})
 	if err != nil {
 		return nil, err
@@ -1136,11 +1148,14 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 	if sc.WithSoftDelete {
 		where += " AND deleted_at IS NULL"
 	}
+	// A body that changes only links sets no column, and still moves
+	// updated_at, so the entry reads as changed.
+	assign := strings.Join(append(sets, "updated_at = "+d.NowFunc()), ", ")
 
 	if s.pool.Engine() == "postgres" {
 		row, qErr := s.pool.QueryRow(ctx,
-			fmt.Sprintf(`UPDATE %s AS r SET %s, updated_at = `+d.NowFunc()+` %s RETURNING %s`,
-				table, strings.Join(sets, ", "), where, writtenRowColumns(s.pool.Engine(), sc)),
+			fmt.Sprintf(`UPDATE %s AS r SET %s %s RETURNING %s`,
+				table, assign, where, writtenRowColumns(s.pool.Engine(), sc)),
 			args...,
 		)
 		if qErr != nil {
@@ -1158,8 +1173,7 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 
 	// MySQL / MSSQL: UPDATE then SELECT.
 	tag, execErr := s.pool.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET %s, updated_at = `+d.NowFunc()+` %s`,
-			table, strings.Join(sets, ", "), where),
+		fmt.Sprintf(`UPDATE %s SET %s %s`, table, assign, where),
 		args...,
 	)
 	if execErr != nil {

@@ -2585,6 +2585,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
+        "description": "A many_to_many field in data is a list of record ids, and its links are written with the record in one transaction. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -3044,6 +3045,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "put": {
+        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data is a list of record ids that replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
         "operationId": "updateContent",
         "parameters": [
           {
@@ -5053,6 +5055,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
+        "description": "A many_to_many field in data is a list of record ids, and its links are written with the record in one transaction. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -5512,6 +5515,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "put": {
+        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data is a list of record ids that replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
         "operationId": "updateContent",
         "parameters": [
           {

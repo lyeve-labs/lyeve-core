@@ -123,6 +123,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	err503Rules := map[string]any{"description": "The content rules could not be checked, so nothing was stored"}
 
 	const base = "/api/v1/content/{schema}"
+	const relationWrites = " A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored."
 	paths[base] = openAPIPath{
 		"get": {
 			Tags: []string{tag}, Summary: "List records", Security: bearer,
@@ -134,6 +135,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"post": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Create a record", Security: bearer,
+			Description: "A many_to_many field in data is a list of record ids, and its links are written with the record in one transaction." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
 			RequestBody: body,
 			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
@@ -178,7 +180,8 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
-			Parameters: []openAPIParameter{schema, id}, RequestBody: body,
+			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data is a list of record ids that replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
+			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
 			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "422": err422, "503": err503Rules},
 		}, writers...),
 		"delete": requiringRoles(&openAPIOperation{

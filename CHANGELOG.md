@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A create or an update of a record whose data carries a many_to_many field writes its links with the record, in one transaction, and an update replaces the field's links as the relations route does. The array was dropped and the write still answered 201 or 200, so a client that sent the links believed they were stored. A has_one or has_many field in the data, which neither route can write from that side, answers 422 naming the field instead of being dropped.
+
 ## [0.66.0] - 2026-12-14
 
 ### Added

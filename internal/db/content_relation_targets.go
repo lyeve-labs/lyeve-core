@@ -64,6 +64,16 @@ func (s *ContentStore) writeChecked(ctx context.Context, values []core.RelationV
 	return s.inTransactionChecked(ctx, values, write)
 }
 
+// writeWithLinks is writeChecked for a write that also replaces the
+// many_to_many sets in links. The links need a transaction of their own
+// whatever the row carries, so the row and its links commit together.
+func (s *ContentStore) writeWithLinks(ctx context.Context, values []core.RelationValue, links []relationLinks, write func(ctx context.Context) error) error {
+	if len(links) == 0 {
+		return s.writeChecked(ctx, values, write)
+	}
+	return s.inTransactionChecked(ctx, values, write)
+}
+
 // inTransactionChecked is writeChecked for a write that needs a transaction
 // of its own whatever it carries.
 func (s *ContentStore) inTransactionChecked(ctx context.Context, values []core.RelationValue, write func(ctx context.Context) error) error {
