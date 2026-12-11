@@ -36,6 +36,7 @@ func accountAddress(address string) (string, error) {
 // Count returns the total number of users in the database.
 func (s *UserStore) Count(ctx context.Context) (int64, error) {
 	var n int64
+	// lyeve:cross-tenant sys_users first-run setup and the boot's setup token ask whether the install has any account, and only that answer leaves
 	row, err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM sys_users`)
 	if err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
@@ -132,6 +133,7 @@ func (s *UserStore) CreateFirstAdmin(ctx context.Context, email, passwordHash, t
 	}
 
 	var count int64
+	// lyeve:cross-tenant sys_users the same install-wide question as Count, asked again under the setup lock
 	q, args := rewritePlaceholders(`SELECT COUNT(*) FROM sys_users`, engine, nil)
 	if err := tx.QueryRowContext(ctx, q, args...).Scan(&count); err != nil {
 		return nil, fmt.Errorf("create first admin: count: %w", err)
@@ -213,6 +215,13 @@ func scanUser(engine string, row rowScanner, u *domain.User) error {
 
 // getOne reads the single row the where clause names. op prefixes the error.
 func (s *UserStore) getOne(ctx context.Context, op, where string, args ...any) (*domain.User, error) {
+	// lyeve:cross-tenant sys_users the caller supplies the where clause, and
+	// each caller vouches for the id it passes: the caller's own verified token
+	// or flow, a super admin route, or a builder connection's approver or a data
+	// export schedule's owner, whose roles TenantRoles returns only after the
+	// membership check. The passkey revocation fallback reads the account only
+	// for the tenant its log line is filed under. The sign-in email is unique
+	// per install, and the tenant readers pass tenant_id themselves.
 	row, err := s.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM sys_users `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
@@ -388,6 +397,7 @@ func (s *UserStore) ListMatching(ctx context.Context, q, role string, limit, off
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
+	// lyeve:cross-tenant sys_users the install-wide account list behind GET /api/admin/users, which requires super_admin
 	var query string
 	if engine == "mssql" {
 		query = `SELECT ` + userColumns + `
@@ -410,6 +420,7 @@ func (s *UserStore) UpdateRoles(ctx context.Context, id uuid.UUID, roles []strin
 	if err != nil {
 		return nil, fmt.Errorf("update roles: encode roles: %w", err)
 	}
+	// lyeve:cross-tenant sys_users a super admin route edits any tenant's account, and EnsureExternalUser checks the account's tenant before it calls this
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE sys_users SET roles = $2, updated_at = $3
 		WHERE id = $1`,
@@ -471,6 +482,7 @@ func (s *UserStore) SetAccountState(ctx context.Context, id uuid.UUID, disabled 
 		where += ` AND erasure_pending_at IS NULL`
 	}
 
+	// lyeve:cross-tenant sys_users a super admin route disables or expires any tenant's account
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE sys_users SET `+strings.Join(sets, ", ")+where, args...)
 	if err != nil {
@@ -492,6 +504,7 @@ func (s *UserStore) SetAccountState(ctx context.Context, id uuid.UUID, disabled 
 // and the call returns ErrErasurePending. The condition is part of the
 // DELETE, so an erasure that starts during the call keeps its account.
 func (s *UserStore) Delete(ctx context.Context, id uuid.UUID) error {
+	// lyeve:cross-tenant sys_users a super admin route deletes any tenant's account
 	tag, err := s.pool.Exec(ctx, `DELETE FROM sys_users WHERE id = $1 AND erasure_pending_at IS NULL`, id)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
@@ -510,6 +523,7 @@ func (s *UserStore) Delete(ctx context.Context, id uuid.UUID) error {
 // treat that as an invalid user.
 func (s *UserStore) GetTokenVersion(ctx context.Context, id uuid.UUID) (int, error) {
 	var v int
+	// lyeve:cross-tenant sys_users by the account id in the caller's own verified token
 	row, err := s.pool.QueryRow(ctx, `SELECT token_version FROM sys_users WHERE id = $1`, id)
 	if err != nil {
 		return 0, fmt.Errorf("get token version: %w", err)
@@ -532,6 +546,7 @@ func (s *UserStore) GetTokenVersion(ctx context.Context, id uuid.UUID) (int, err
 // through the issuer only, and a password set here would give them a login
 // that outlives the issuer's say over who they are and what they hold.
 func (s *UserStore) SetPassword(ctx context.Context, id uuid.UUID, passwordHash string) (*domain.User, error) {
+	// lyeve:cross-tenant sys_users a super admin route recovers any tenant's account
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE sys_users SET password_hash = $2, token_version = token_version + 1, updated_at = $3, sessions_revoked_at = $3 WHERE id = $1 AND password_hash <> $4`,
 		id, passwordHash, time.Now().UTC(), auth.ExternalIssuerMarker)
@@ -551,6 +566,7 @@ func (s *UserStore) SetPassword(ctx context.Context, id uuid.UUID, passwordHash 
 // BumpTokenVersion increments token_version for a user, invalidating all
 // previously-issued JWT access tokens. Called during logout.
 func (s *UserStore) BumpTokenVersion(ctx context.Context, id uuid.UUID) error {
+	// lyeve:cross-tenant sys_users logout bumps the account in the caller's own verified token, whose tenant a super admin's X-Tenant-ID can differ from
 	tag, err := s.pool.Exec(ctx, `UPDATE sys_users SET token_version = token_version + 1, updated_at = $2, sessions_revoked_at = $2 WHERE id = $1`, id, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("bump token version: %w", err)
@@ -662,6 +678,7 @@ func (s *UserStore) createExternalUser(ctx context.Context, id uuid.UUID, provid
 // SessionsRevokedAt returns when the account's sessions last ended: the last
 // time token_version moved. Nil when it never has.
 func (s *UserStore) SessionsRevokedAt(ctx context.Context, id uuid.UUID) (*time.Time, error) {
+	// lyeve:cross-tenant sys_users by the account id in the caller's own verified token
 	row, err := s.pool.QueryRow(ctx, `SELECT sessions_revoked_at FROM sys_users WHERE id = $1`, id)
 	if err != nil {
 		return nil, fmt.Errorf("sessions revoked at: %w", err)

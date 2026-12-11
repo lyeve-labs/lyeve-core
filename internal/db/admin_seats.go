@@ -18,6 +18,7 @@ import (
 // so each row's decoded roles decide.
 func (s *UserStore) AdminSeatHolders(ctx context.Context) ([]uuid.UUID, error) {
 	engine := s.pool.Engine()
+	// lyeve:cross-tenant sys_users seats are counted per install, and only the count leaves, in a 402
 	query := `SELECT id, roles FROM sys_users WHERE roles LIKE '%"admin"%' OR roles LIKE '%"super_admin"%'`
 	if engine == "postgres" || engine == "postgresql" || engine == "" {
 		query = `SELECT id, roles FROM sys_users WHERE 'admin' = ANY(roles) OR 'super_admin' = ANY(roles)`
@@ -46,6 +47,7 @@ func (s *UserStore) AdminSeatHolders(ctx context.Context) ([]uuid.UUID, error) {
 
 // ownRoles is the roles column of one account, or nil when it does not exist.
 func (s *UserStore) ownRoles(ctx context.Context, id uuid.UUID) ([]string, error) {
+	// lyeve:cross-tenant sys_users the seat guard reads the account it is about to write, and the roles go to the guard alone
 	row, err := s.pool.QueryRow(ctx, `SELECT roles FROM sys_users WHERE id = $1`, id)
 	if err != nil {
 		return nil, fmt.Errorf("read account roles: %w", err)
