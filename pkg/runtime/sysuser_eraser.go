@@ -332,7 +332,10 @@ func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) erro
 // not this function's business. A disabled account is still found: the
 // erasure's own sign-out disables it before the account eraser runs.
 func (e *sysUserEraser) resolveSubjectIDs(ctx context.Context, q core.Querier, idCast, boolFalse, identifier string) ([]uuid.UUID, error) {
-	// lyeve:cross-tenant sys_users a super admin's identifier names one person across every tenant, and each row's address is confirmed in Go
+	// lyeve:cross-tenant sys_users the subject is one person across every
+	// tenant, named by a super admin's identifier or by the caller's own account
+	// id from self-service erasure, its retry worker or a super admin's rerun,
+	// and each row's address is confirmed in Go.
 	rows, err := q.Query(ctx, fmt.Sprintf(
 		`SELECT %s, email, provider_email, CASE WHEN %s = $4 THEN 1 ELSE 0 END FROM sys_users
 		 WHERE (%s OR %s OR %s = $4) AND anonymized = %s`,

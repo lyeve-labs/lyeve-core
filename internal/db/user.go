@@ -215,7 +215,13 @@ func scanUser(engine string, row rowScanner, u *domain.User) error {
 
 // getOne reads the single row the where clause names. op prefixes the error.
 func (s *UserStore) getOne(ctx context.Context, op, where string, args ...any) (*domain.User, error) {
-	// lyeve:cross-tenant sys_users the caller supplies the where clause: an account id from its own verified token or flow, a super admin route, or the install-unique sign-in email. The tenant readers pass tenant_id themselves
+	// lyeve:cross-tenant sys_users the caller supplies the where clause, and
+	// each caller vouches for the id it passes: the caller's own verified token
+	// or flow, a super admin route, or a builder connection's approver or a data
+	// export schedule's owner, whose roles TenantRoles returns only after the
+	// membership check. The passkey revocation fallback reads the account only
+	// for the tenant its log line is filed under. The sign-in email is unique
+	// per install, and the tenant readers pass tenant_id themselves.
 	row, err := s.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM sys_users `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
