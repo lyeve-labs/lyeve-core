@@ -190,6 +190,7 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 	// A row already erased is skipped by its anonymized flag. An empty
 	// password_hash does not mean erased: an account a SAML provider created
 	// has no password, and the account still holds the person's address.
+	// lyeve:cross-tenant sys_users erasure reaches the subject in every tenant, named by a super admin or by the caller's own account id in self-service
 	update := fmt.Sprintf(`UPDATE sys_users
 	 SET email = %s,
 	     password_hash = '',
@@ -304,6 +305,7 @@ func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) erro
 	// erasure_pending_at keeps the lock: while it is set, the engine's enable
 	// and a directory's reactivation leave the account disabled. A retry
 	// keeps the time the first run set.
+	// lyeve:cross-tenant sys_users ends the sessions of the ids resolveSubjectIDs found for the same subject, before any eraser runs
 	update := fmt.Sprintf(`UPDATE sys_users
 	 SET disabled = %s,
 	     token_version = token_version + 1,
@@ -330,6 +332,7 @@ func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) erro
 // not this function's business. A disabled account is still found: the
 // erasure's own sign-out disables it before the account eraser runs.
 func (e *sysUserEraser) resolveSubjectIDs(ctx context.Context, q core.Querier, idCast, boolFalse, identifier string) ([]uuid.UUID, error) {
+	// lyeve:cross-tenant sys_users a super admin's identifier names one person across every tenant, and each row's address is confirmed in Go
 	rows, err := q.Query(ctx, fmt.Sprintf(
 		`SELECT %s, email, provider_email, CASE WHEN %s = $4 THEN 1 ELSE 0 END FROM sys_users
 		 WHERE (%s OR %s OR %s = $4) AND anonymized = %s`,
