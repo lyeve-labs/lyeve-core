@@ -22,6 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An engine with `OTEL_EXPORTER_OTLP_ENDPOINT` set records a span for each database query, and one with `DATABASE_REPLICA_URL` set sends the reads meant for the replica to it. The slow query timer wrapped the database pool before either was attached and hid the pool both needed, so no query was traced, and every read went to the primary after a warning at boot. The replica's connections close with the engine and expire on the primary's default schedule.
 - Through the builder plugin release this engine pins, a sample entry is stored under the `slug` its page's address carries, where the store made one from its title, and sample text that holds a format character, such as a right-to-left override, is refused at its field.
 
+### Security
+
+- Requires Go 1.27.5, which fixes six standard library advisories the engine reaches: excessive CPU use on an HTTP/2 response with a very large number of trailers (GO-2026-7052) and in IDNA processing of a host name (GO-2026-7051), an HTTPS proxy's HTTP/2 connection pooled under the target's authority (GO-2026-7049), large `Content-Disposition` headers held in memory by small multipart field names (GO-2026-7039), excessive memory from unused JSON decoding errors (GO-2026-7038) and excessive allocations in media type parsing (GO-2026-7037).
+- Requires golang.org/x/net v0.64.0, which fixes GO-2026-7051 in the copy of the IDNA code the health check reaches. It required v0.60.0 before.
+
 ## [0.65.0] - 2026-12-10
 
 ### Added
