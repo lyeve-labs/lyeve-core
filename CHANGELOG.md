@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The querier `plugintest` hands a plugin starts a transaction at the isolation level the plugin asks for through `core.IsolatedTxBeginner`, as the engine's querier does. A plugin's MySQL tests of code that asks for READ COMMITTED ran at REPEATABLE READ, a level production never runs that code at.
+- Through the builder plugin release this engine pins, the engine starts serving before the builder's preset catalog is read, which took about a second on a busy host. A preset request that arrives while the catalog loads waits for it, and one that finds it unreadable answers 503.
 
 ### Fixed
 
