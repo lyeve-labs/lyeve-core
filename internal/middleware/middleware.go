@@ -761,13 +761,21 @@ var healthProbePaths = map[string]bool{
 // false, and never applied to the health probe endpoints. Detects both direct
 // TLS and X-Forwarded-Proto for reverse-proxy deployments. Place BEFORE
 // SecurityHeaders.
+//
+// A call the engine makes to its own listener on a person's behalf is let
+// through. Where a proxy ends TLS, that call reaches the listener over plain
+// HTTP, and its scheme claim is stripped whenever the declared proxies leave
+// out loopback, so it would get a redirect instead of an answer. It carries
+// the mark only this process holds, which no outside caller can know.
+// LoopbackCaller decides whether the mark is valid and must run first.
 func HTTPSRedirect(secureMode bool) func(http.Handler) http.Handler {
 	if !secureMode {
 		return func(next http.Handler) http.Handler { return next }
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" && !healthProbePaths[r.URL.Path] {
+			if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" && !healthProbePaths[r.URL.Path] &&
+				loopbackBucketFromCtx(r) == "" {
 				target := "https://" + r.Host + r.RequestURI
 				http.Redirect(w, r, target, http.StatusMovedPermanently) //nolint:gosec // G710 false positive: redirect preserves r.Host (same origin)
 				return
