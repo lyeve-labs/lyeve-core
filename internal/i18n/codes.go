@@ -108,6 +108,9 @@ const (
 	// the related entry, so neither the data nor the relations route can
 	// change it from this side.
 	CodeValidationRelationNotWritable Code = "VALIDATION_RELATION_NOT_WRITABLE"
+	// CodeValidationRelationSelfLink refuses a value for a many_to_many from a
+	// content type to itself, which has no pivot and so keeps no links.
+	CodeValidationRelationSelfLink Code = "VALIDATION_RELATION_SELF_LINK"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"

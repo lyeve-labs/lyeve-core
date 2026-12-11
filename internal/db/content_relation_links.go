@@ -195,7 +195,14 @@ func (s *ContentStore) prepareBodyRelations(ctx context.Context, schemaName stri
 // every target table its tenant column. It runs before the transaction
 // opens: on MySQL a column added inside one would commit whatever the
 // transaction had written so far.
+//
+// A type related to itself names one key column twice, so the schema engine
+// creates no pivot for it and the field keeps no links. Its value is refused
+// naming the field before any table is read.
 func (s *ContentStore) prepareLinks(ctx context.Context, schemaName string, f domain.SchemaField, ids []uuid.UUID) (relationLinks, error) {
+	if pivotColumn(schemaName) == pivotColumn(f.RelationTo) {
+		return relationLinks{}, relationRefused([]core.SchemaValidationError{refusal(f, i18n.CodeValidationRelationSelfLink)})
+	}
 	pivot, err := s.pivotTable(ctx, schemaName, f)
 	if err != nil {
 		return relationLinks{}, fmt.Errorf("links of %s.%s: %w", schemaName, f.Name, err)

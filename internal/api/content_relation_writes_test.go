@@ -331,3 +331,25 @@ func TestContentRelationWrites_BulkCreate(t *testing.T) {
 		}
 	})
 }
+
+// A many_to_many from a type to itself has no pivot, so it keeps no links,
+// and every write that carries it is refused naming the field.
+func TestContentRelationWrites_SelfManyToManyIsRefused(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"related"}, func(t *testing.T, fx schemaContentFixture) {
+		post := createdID(t, fx.create(t, "rf_posts", map[string]any{"title": "Kept"}))
+		before := fx.rowCount(t, "rf_posts")
+
+		rr := fx.create(t, "rf_posts", map[string]any{"title": "Refused", "related": []any{post}})
+		assertFieldRefused(t, rr, "related", "VALIDATION_RELATION_SELF_LINK")
+
+		rr = fx.update(t, "rf_posts", post, map[string]any{"title": "Refused", "related": []any{}})
+		assertFieldRefused(t, rr, "related", "VALIDATION_RELATION_SELF_LINK")
+
+		rr = fx.send(t, fx.ctx, http.MethodPost, "/api/v1/content/rf_posts/bulk", map[string]string{"schema": "rf_posts"},
+			map[string]any{"items": []map[string]any{{"title": "Refused", "related": []any{post}}}}, fx.content.BulkCreate)
+		assertFieldRefused(t, rr, "related", "VALIDATION_RELATION_SELF_LINK")
+
+		assert.Equal(t, before, fx.rowCount(t, "rf_posts"))
+		assert.Equal(t, "Kept", fx.populated(t, "rf_posts", post, "")["title"])
+	})
+}

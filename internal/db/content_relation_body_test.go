@@ -39,6 +39,7 @@ func newRelationBodyFixture(t *testing.T, pool db.DB) relationBodyFixture {
 			rbTags,
 			{Name: "notes", FieldType: "relation", RelationType: domain.RelHasMany, RelationTo: "rb_notes"},
 			{Name: "top", FieldType: "relation", RelationType: domain.RelHasOne, RelationTo: "rb_notes"},
+			{Name: "see_also", FieldType: "relation", RelationType: domain.RelManyToMany, RelationTo: "rb_posts"},
 		}},
 		{Name: "rb_notes", WithDraftPublish: true, Fields: []domain.SchemaField{
 			{Name: "body", FieldType: "text"},
@@ -135,6 +136,10 @@ func TestContentStore_EveryWritePathTreatsToManyAlike(t *testing.T) {
 				if err := write(refused, map[string]any{"title": "x", "tags": []any{map[string]any{"name": "no id"}}}); !refusedAs(err, "tags", "VALIDATION_UUID") {
 					t.Fatalf("new row with a tag without an id: err = %v", err)
 				}
+				// A type related to itself has no pivot, so the field keeps no links.
+				if err := write(refused, map[string]any{"title": "x", "see_also": []any{}}); !refusedAs(err, "see_also", "VALIDATION_RELATION_SELF_LINK") {
+					t.Fatalf("new row with a link to its own type: err = %v", err)
+				}
 				if _, err := fx.store.GetByID(ctx, "rb_posts", refused); !errors.Is(err, domain.ErrNotFound) {
 					t.Fatalf("a refused new row was stored: err = %v", err)
 				}
@@ -151,6 +156,9 @@ func TestContentStore_EveryWritePathTreatsToManyAlike(t *testing.T) {
 				}
 				if err := write(post, map[string]any{"title": "refused", "notes": []any{uuid.NewString()}}); !refusedAs(err, "notes", "VALIDATION_RELATION_NOT_WRITABLE") {
 					t.Fatalf("existing row with notes pointing elsewhere: err = %v", err)
+				}
+				if err := write(post, map[string]any{"title": "refused", "see_also": []any{post.String()}}); !refusedAs(err, "see_also", "VALIDATION_RELATION_SELF_LINK") {
+					t.Fatalf("existing row with a link to its own type: err = %v", err)
 				}
 				got, err := fx.store.GetByID(ctx, "rb_posts", post)
 				if err != nil || got.Data["title"] != "again" {
