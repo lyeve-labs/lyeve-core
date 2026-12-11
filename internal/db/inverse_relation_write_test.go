@@ -11,9 +11,9 @@ import (
 )
 
 // A has_one or has_many keeps its key on the related table, so a value sent
-// under its name has nowhere to go from this side. The write refuses it
-// naming the field and stores nothing, rather than storing the rest and
-// dropping it.
+// under its name has nowhere to go from this side. A value that would change
+// what a read returns is refused naming the field, and nothing is stored,
+// rather than storing the rest and dropping it.
 func TestContentStore_RefusesAValueForAnInverseRelation(t *testing.T) {
 	eachDialect(t, func(t *testing.T, pool db.DB) {
 		ctx := context.Background()

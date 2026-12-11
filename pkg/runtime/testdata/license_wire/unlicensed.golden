@@ -2585,7 +2585,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
-        "description": "A many_to_many field in data is a list of record ids, and its links are written with the record in one transaction. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
+        "description": "A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A record read with or without populate saves back unchanged.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -2641,6 +2641,7 @@ body (json, newline):
     },
     "/api/v1/content/{schema}/bulk": {
       "post": {
+        "description": "Each record is written as a single create writes it, its many_to_many links included, and the batch is stored whole or not at all. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A record read with or without populate saves back unchanged.",
         "operationId": "createContentInBulk",
         "parameters": [
           {
@@ -3045,7 +3046,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "put": {
-        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data is a list of record ids that replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
+        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A record read with or without populate saves back unchanged.",
         "operationId": "updateContent",
         "parameters": [
           {
@@ -5055,7 +5056,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
-        "description": "A many_to_many field in data is a list of record ids, and its links are written with the record in one transaction. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
+        "description": "A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A record read with or without populate saves back unchanged.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -5111,6 +5112,7 @@ body (json, newline):
     },
     "/api/v1/content/{schema}/bulk": {
       "post": {
+        "description": "Each record is written as a single create writes it, its many_to_many links included, and the batch is stored whole or not at all. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A record read with or without populate saves back unchanged.",
         "operationId": "createContentInBulk",
         "parameters": [
           {
@@ -5515,7 +5517,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "put": {
-        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data is a list of record ids that replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A has_one or has_many field keeps its key on the related record, so data that names one answers 422 naming the field: set the belongs_to field of the related record instead. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored.",
+        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A record read with or without populate saves back unchanged.",
         "operationId": "updateContent",
         "parameters": [
           {

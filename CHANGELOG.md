@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-- A create or an update of a record whose data carries a many_to_many field writes its links with the record, in one transaction, and an update replaces the field's links as the relations route does. The array was dropped and the write still answered 201 or 200, so a client that sent the links believed they were stored. A has_one or has_many field in the data, which neither route can write from that side, answers 422 naming the field instead of being dropped.
+- A create, an update or a bulk create of a record whose data carries a many_to_many field writes those links with the record, in one transaction, and an update replaces the field's links as the relations route does. The field takes a list of ids or of records as populate returns them. It was dropped while the write still answered 201 or 200. A has_one or has_many field in the data is accepted when it equals what a read returns and changes nothing, and any other value answers 422 naming the field, where it was dropped too. A record read with or without populate and saved back unchanged keeps saving. The same holds for content a plugin writes through the engine.
 
 ## [0.66.0] - 2026-12-14
 

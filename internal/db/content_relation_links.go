@@ -13,10 +13,19 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
-// A many_to_many keeps its links in a pivot table, so the row's INSERT or
-// UPDATE cannot carry them. A create or an update whose body names one writes
-// the set in the entry's transaction, through the same statements the
-// relations route runs, and the set replaces the stored one.
+// A has_one, has_many or many_to_many keeps nothing on the row, so the row's
+// INSERT or UPDATE cannot carry it. Every write that takes entry data reads
+// those fields from the data itself, in the write's transaction:
+//
+//   - a many_to_many set is written through the statements the relations
+//     route runs, and replaces the stored set.
+//   - a has_one or has_many keeps its key on the related entry, so nothing
+//     here can write it. A value equal to what a read returns changes
+//     nothing and is accepted, so an entry read with populate saves back as
+//     it was. Any other value is refused naming the field, never dropped.
+//
+// Each value is an id, an entry as populate returns it, read by its id, or
+// a list of either, as the kind takes.
 
 // relationLinks is one many_to_many set ready to write: its pivot resolved
 // and every table it touches given its tenant column, which has to happen
@@ -30,15 +39,119 @@ type relationLinks struct {
 	targets []core.RelationValue
 }
 
-// bodyLinks returns the many_to_many sets data carries, as fields and ids.
-// A has_one or a has_many keeps its key on the related entry, so neither an
-// entry body nor the relations route writes it from this side, and a body
-// that names one is refused rather than stored without it. So is a
-// many_to_many whose value is not a list of ids.
-func bodyLinks(sc *domain.Schema, data map[string]any) ([]domain.SchemaField, [][]uuid.UUID, error) {
+// inverseValue is a has_one or has_many value to compare with the entries
+// pointing back. key is the column of table that points back, or empty when
+// the definition gives none, so nothing can point back.
+type inverseValue struct {
+	field  domain.SchemaField
+	table  string
+	key    string
+	target *domain.Schema
+	ids    []uuid.UUID
+}
+
+// bodyRelations is what an entry's data carries for the fields that keep
+// nothing on the row.
+type bodyRelations struct {
+	links   []relationLinks
+	inverse []inverseValue
+}
+
+func (b bodyRelations) empty() bool { return len(b.links) == 0 && len(b.inverse) == 0 }
+
+// apply runs b for the entry id in the transaction ctx carries, after the
+// row is written: each inverse value is compared, then each set written.
+func (b bodyRelations) apply(ctx context.Context, s *ContentStore, id uuid.UUID) error {
+	for _, v := range b.inverse {
+		if err := s.checkInverse(ctx, id, v); err != nil {
+			return err
+		}
+	}
+	for _, l := range b.links {
+		if err := s.writeLinks(ctx, id, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// relationRefused is the validation refusal of the fields in failures.
+func relationRefused(failures []core.SchemaValidationError) error {
+	return fmt.Errorf("%w: %w", domain.ErrValidation, &core.ContentValueError{Failures: failures})
+}
+
+func refusal(f domain.SchemaField, code i18n.Code) core.SchemaValidationError {
+	return core.SchemaValidationError{Field: f.Name, Code: string(code), Rule: "relation"}
+}
+
+// relationIDs reads a relation value as ids. A list field takes a list of
+// ids and entries, and a has_one an id or an entry. A null is no ids.
+func relationIDs(v any, list bool) ([]uuid.UUID, bool) {
+	if v == nil {
+		return []uuid.UUID{}, true
+	}
+	items, isList := listItems(v)
+	if isList != list {
+		return nil, false
+	}
+	if !list {
+		items = []any{v}
+	}
+	ids := make([]uuid.UUID, 0, len(items))
+	for _, item := range items {
+		if entry, ok := item.(map[string]any); ok {
+			item = entry["id"]
+		}
+		switch id := item.(type) {
+		case uuid.UUID:
+			ids = append(ids, id)
+		case string:
+			parsed, err := uuid.Parse(id)
+			if err != nil {
+				return nil, false
+			}
+			ids = append(ids, parsed)
+		default:
+			return nil, false
+		}
+	}
+	return ids, true
+}
+
+// listItems answers the items of a list value, and false for any other.
+func listItems(v any) ([]any, bool) {
+	var items []any
+	switch list := v.(type) {
+	case []any:
+		return list, true
+	case []string:
+		for _, s := range list {
+			items = append(items, s)
+		}
+	case []uuid.UUID:
+		for _, id := range list {
+			items = append(items, id)
+		}
+	case []map[string]any:
+		for _, entry := range list {
+			items = append(items, entry)
+		}
+	default:
+		return nil, false
+	}
+	return items, true
+}
+
+// prepareBodyRelations reads the fields data carries that keep nothing on
+// the row of schemaName and readies each one before the write's
+// transaction opens. A value of the wrong shape is refused naming its field.
+func (s *ContentStore) prepareBodyRelations(ctx context.Context, schemaName string, sc *domain.Schema, data map[string]any) (bodyRelations, error) {
+	type sent struct {
+		field domain.SchemaField
+		ids   []uuid.UUID
+	}
 	var (
-		fields   []domain.SchemaField
-		sets     [][]uuid.UUID
+		values   []sent
 		failures []core.SchemaValidationError
 	)
 	for _, f := range sc.Fields {
@@ -49,58 +162,33 @@ func bodyLinks(sc *domain.Schema, data map[string]any) ([]domain.SchemaField, []
 		if !ok {
 			continue
 		}
-		if f.RelationType != domain.RelManyToMany {
-			failures = append(failures, core.SchemaValidationError{
-				Field: f.Name, Code: string(i18n.CodeValidationRelationNotWritable), Rule: "relation",
-			})
-			continue
-		}
-		ids, ok := linkIDs(v)
+		ids, ok := relationIDs(v, f.RelationType != domain.RelHasOne)
 		if !ok {
-			failures = append(failures, core.SchemaValidationError{
-				Field: f.Name, Code: string(i18n.CodeValidationUUID), Rule: "relation",
-			})
+			failures = append(failures, refusal(f, i18n.CodeValidationUUID))
 			continue
 		}
-		fields = append(fields, f)
-		sets = append(sets, ids)
+		values = append(values, sent{field: f, ids: ids})
 	}
 	if len(failures) > 0 {
-		return nil, nil, fmt.Errorf("%w: %w", domain.ErrValidation, &core.ContentValueError{Failures: failures})
+		return bodyRelations{}, relationRefused(failures)
 	}
-	return fields, sets, nil
-}
-
-// linkIDs reads a many_to_many value as ids. A null is the empty set.
-func linkIDs(v any) ([]uuid.UUID, bool) {
-	var raw []string
-	switch list := v.(type) {
-	case nil:
-		return []uuid.UUID{}, true
-	case []uuid.UUID:
-		return list, true
-	case []string:
-		raw = list
-	case []any:
-		for _, item := range list {
-			s, ok := item.(string)
-			if !ok {
-				return nil, false
+	var b bodyRelations
+	for _, v := range values {
+		if v.field.RelationType == domain.RelManyToMany {
+			l, err := s.prepareLinks(ctx, schemaName, v.field, v.ids)
+			if err != nil {
+				return bodyRelations{}, err
 			}
-			raw = append(raw, s)
+			b.links = append(b.links, l)
+			continue
 		}
-	default:
-		return nil, false
-	}
-	ids := make([]uuid.UUID, 0, len(raw))
-	for _, s := range raw {
-		id, err := uuid.Parse(s)
+		iv, err := s.prepareInverse(ctx, schemaName, v.field, v.ids)
 		if err != nil {
-			return nil, false
+			return bodyRelations{}, err
 		}
-		ids = append(ids, id)
+		b.inverse = append(b.inverse, iv)
 	}
-	return ids, true
+	return b, nil
 }
 
 // prepareLinks resolves the pivot of f on schemaName and gives the pivot and
@@ -132,21 +220,96 @@ func (s *ContentStore) prepareLinks(ctx context.Context, schemaName string, f do
 	}, nil
 }
 
-// prepareBodyLinks is prepareLinks for every set an entry body carries.
-func (s *ContentStore) prepareBodyLinks(ctx context.Context, schemaName string, sc *domain.Schema, data map[string]any) ([]relationLinks, error) {
-	fields, sets, err := bodyLinks(sc, data)
+// prepareInverse resolves the column of f's target that points back at
+// schemaName, by the rule populate reads it with, and the target's table.
+func (s *ContentStore) prepareInverse(ctx context.Context, schemaName string, f domain.SchemaField, ids []uuid.UUID) (inverseValue, error) {
+	v := inverseValue{field: f, ids: ids}
+	target, table, err := s.table(ctx, f.RelationTo)
 	if err != nil {
-		return nil, err
+		return inverseValue{}, fmt.Errorf("inverse of %s.%s: %w", schemaName, f.Name, err)
 	}
-	links := make([]relationLinks, 0, len(fields))
-	for i, f := range fields {
-		l, err := s.prepareLinks(ctx, schemaName, f, sets[i])
-		if err != nil {
-			return nil, err
+	if key, ok := core.InverseKey(schemaName, f, target); ok {
+		v.key, v.table, v.target = key, table, target
+	}
+	return v, nil
+}
+
+// checkInverse compares v with the entries of the caller's tenant pointing
+// back at the entry id, in the transaction ctx carries. It accepts the value
+// a read returns, for a reader who sees drafts and for one who sees only
+// published entries: the set of their ids for a has_many, and the newest
+// entry for a has_one, or nothing when none points back. Anything else would
+// change which entries point back, which only their belongs_to can, so it is
+// refused naming the field.
+func (s *ContentStore) checkInverse(ctx context.Context, id uuid.UUID, v inverseValue) error {
+	notWritable := relationRefused([]core.SchemaValidationError{refusal(v.field, i18n.CodeValidationRelationNotWritable)})
+	if v.key == "" {
+		if len(v.ids) == 0 {
+			return nil
 		}
-		links = append(links, l)
+		return notWritable
 	}
-	return links, nil
+	published := "1"
+	if v.target.WithDraftPublish {
+		published = "CASE WHEN r._status = 'published' OR r._status IS NULL THEN 1 ELSE 0 END"
+	}
+	live := ""
+	if v.target.WithSoftDelete {
+		live = " AND r.deleted_at IS NULL"
+	}
+	engine := s.pool.Engine()
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(
+		`SELECT r.id, %s FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC`,
+		published, v.table, dialect.Must(engine).QuoteIdentifier(v.key), live), id, tenant.ID(ctx))
+	if err != nil {
+		return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+	}
+	defer rows.Close()
+	var every, visible []uuid.UUID
+	for rows.Next() {
+		var (
+			rid uuid.UUID
+			pub int
+		)
+		if err := rows.Scan(scanUUID(engine, &rid), &pub); err != nil {
+			return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+		}
+		every = append(every, rid)
+		if pub == 1 {
+			visible = append(visible, rid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+	}
+	one := v.field.RelationType == domain.RelHasOne
+	if readsAs(v.ids, every, one) || readsAs(v.ids, visible, one) {
+		return nil
+	}
+	return notWritable
+}
+
+// readsAs reports whether sent is what a read of stored returns: its newest
+// entry for a has_one, every entry for a has_many.
+func readsAs(sent, stored []uuid.UUID, one bool) bool {
+	if one {
+		if len(stored) == 0 {
+			return len(sent) == 0
+		}
+		return len(sent) == 1 && sent[0] == stored[0]
+	}
+	want := make(map[uuid.UUID]bool, len(stored))
+	for _, id := range stored {
+		want[id] = true
+	}
+	got := make(map[uuid.UUID]bool, len(sent))
+	for _, id := range sent {
+		if !want[id] {
+			return false
+		}
+		got[id] = true
+	}
+	return len(got) == len(want)
 }
 
 // writeLinks replaces the links of the entry id with l, in the transaction
@@ -166,16 +329,6 @@ func (s *ContentStore) writeLinks(ctx context.Context, id uuid.UUID, l relationL
 	for _, target := range l.ids {
 		if _, err := s.pool.Exec(ctx, insert, tenantID, id, target); err != nil {
 			return fmt.Errorf("write links of %s: insert: %w", l.field.Name, err)
-		}
-	}
-	return nil
-}
-
-// writeAllLinks is writeLinks for every set in links.
-func (s *ContentStore) writeAllLinks(ctx context.Context, id uuid.UUID, links []relationLinks) error {
-	for _, l := range links {
-		if err := s.writeLinks(ctx, id, l); err != nil {
-			return err
 		}
 	}
 	return nil

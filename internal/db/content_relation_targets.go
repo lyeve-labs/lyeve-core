@@ -64,11 +64,12 @@ func (s *ContentStore) writeChecked(ctx context.Context, values []core.RelationV
 	return s.inTransactionChecked(ctx, values, write)
 }
 
-// writeWithLinks is writeChecked for a write that also replaces the
-// many_to_many sets in links. The links need a transaction of their own
-// whatever the row carries, so the row and its links commit together.
-func (s *ContentStore) writeWithLinks(ctx context.Context, values []core.RelationValue, links []relationLinks, write func(ctx context.Context) error) error {
-	if len(links) == 0 {
+// writeWithRelations is writeChecked for a write whose data carries the
+// relations in rel. Comparing a has_one or has_many and writing a
+// many_to_many both need the transaction the row is written in, so the row
+// and its links commit together or not at all.
+func (s *ContentStore) writeWithRelations(ctx context.Context, values []core.RelationValue, rel bodyRelations, write func(ctx context.Context) error) error {
+	if rel.empty() {
 		return s.writeChecked(ctx, values, write)
 	}
 	return s.inTransactionChecked(ctx, values, write)

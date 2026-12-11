@@ -103,9 +103,10 @@ const (
 	// entry of the caller's tenant. It does not say whether the entry exists
 	// elsewhere.
 	CodeValidationRelationTarget Code = "VALIDATION_RELATION_TARGET"
-	// CodeValidationRelationNotWritable refuses a has_one or has_many in an
-	// entry body. Its key is on the related entry, so neither the body nor
-	// the relations route can write it from this side.
+	// CodeValidationRelationNotWritable refuses a has_one or has_many value
+	// in an entry's data that differs from what a read returns. Its key is on
+	// the related entry, so neither the data nor the relations route can
+	// change it from this side.
 	CodeValidationRelationNotWritable Code = "VALIDATION_RELATION_NOT_WRITABLE"
 
 	// Schema Validation
