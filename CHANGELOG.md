@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Requires Go 1.27.5, which fixes six standard library advisories the engine reaches: excessive CPU use on an HTTP/2 response with a very large number of trailers (GO-2026-7052) and in IDNA processing of a host name (GO-2026-7051), an HTTPS proxy's HTTP/2 connection pooled under the target's authority (GO-2026-7049), large `Content-Disposition` headers held in memory by small multipart field names (GO-2026-7039), excessive memory from unused JSON decoding errors (GO-2026-7038) and excessive allocations in media type parsing (GO-2026-7037).
 - A request carrying a token from a trusted identity provider that the admin seat limit refused told the caller how many admin seats the license allows and how many are in use across the whole install. The refusal still answers 402 cap_exceeded and names the admin.seats limit, and no longer carries either number.
 - Requires golang.org/x/net v0.64.0, which fixes GO-2026-7051 in the copy of the IDNA code the health check reaches. It required v0.60.0 before.
+- Through the OAuth plugin release this engine pins, an OAuth sign-in that the admin seat limit refused no longer tells the person signing in how many admin seats the license allows and how many are in use across the whole install. The refusal still answers 402 cap_exceeded and names the admin.seats limit.
 
 ## [0.65.0] - 2026-12-10
 
