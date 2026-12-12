@@ -20,7 +20,7 @@
 lyeve-libs = b56451eaf4b02d7fda9958938b9b92e18ffe9e8c
 lyeve-plugin-ab-testing = 2dac4a4ad6ff4e865416dac3275c5b12b2475121
 lyeve-plugin-ai = c14b16f03e2406c2556d738aa2570f4b30127bc8
-lyeve-plugin-analytics = 9e0aeba211bebd3b346cdebff13ed521b0a31979
+lyeve-plugin-analytics = 351150a3a7570d16259f8b93bf8f537234a93918
 lyeve-plugin-apianalytics = 198def1083647892d19411efcbae4b8e2de0f1f3
 lyeve-plugin-apikey = 3f26f352f435ff7d971855d789c286a1b984dbff
 lyeve-plugin-audit = 8f680e2f7522211a04ac4cba9ecacf487f2f7ae5
