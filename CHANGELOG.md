@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Through the content plugin release this engine pins, a save, publish or backfill of an entry no longer hands the engine a has_one, has_many or many_to_many value from the entry's body. With the many_to_many writes this release adds, such a value replaced the links the relationships route had set, or failed the save with a 422. The admin content create and update now refuse such a value with a 422 naming the field, and the relationships route writes those links.
 - An engine with `SECURE_COOKIE=true` whose TLS ends at a proxy serves the calls it makes to its own listener on a person's behalf, such as a plugin calling the engine's API, where it answered each with a redirect to HTTPS. Those calls arrive over plain HTTP, and their scheme claim is stripped whenever `TRUSTED_PROXIES` leaves out loopback. Such a call now passes on a mark only the running engine holds, and a request without that mark is still redirected.
 
 ## [0.66.0] - 2026-12-14
