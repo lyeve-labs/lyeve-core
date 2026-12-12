@@ -123,6 +123,24 @@ func requireSeatRefusalLink(t *testing.T, rr *httptest.ResponseRecorder, limit, 
 	assert.Equal(t, link, rr.Header().Get("X-Upgrade-URL"))
 }
 
+// requireSeatRefusalWithoutCount checks the refusal an issuer's user reads,
+// which names the cap but not the limit or the seats in use, because seats are
+// counted across every tenant of the install.
+func requireSeatRefusalWithoutCount(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusPaymentRequired, rr.Code, rr.Body.String())
+	assert.Equal(t, "application/json", rr.Header().Get("Content-Type"))
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	assert.Equal(t, "cap_exceeded", body["error"])
+	assert.Equal(t, core.CapAdminSeats, body["cap"])
+	assert.Contains(t, body, "upgrade_url")
+	assert.Equal(t, "", body["upgrade_url"])
+	assert.NotContains(t, body, "limit")
+	assert.NotContains(t, body, "current")
+	assert.Empty(t, rr.Header().Get("X-Upgrade-URL"))
+}
+
 func userID(t *testing.T, rr *httptest.ResponseRecorder) string {
 	t.Helper()
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
@@ -225,7 +243,8 @@ func TestAdminRouter_AdminSeats_SetupAdminIsNeverRefused(t *testing.T) {
 
 // An issuer whose policy grants an admin role makes its user an admin seat,
 // so a full install answers that user's first request with the cap refusal,
-// and keeps serving the issuer's other users and its admins already seated.
+// writes no account for it, and keeps serving the issuer's other users and its
+// admins already seated.
 func TestTrustedIssuerAuth_AdminSeats_FullInstallRefusesANewAdmin(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs a database container")
@@ -258,12 +277,12 @@ func TestTrustedIssuerAuth_AdminSeats_FullInstallRefusesANewAdmin(t *testing.T) 
 		return rr
 	}
 
-	requireSeatRefusal(t, serve("new-admin", "cms-admins"), 4, 4)
+	requireSeatRefusalWithoutCount(t, serve("new-admin", "cms-admins"))
 	_, err := store.GetByID(ctx, auth.ExternalUserID(iss.srv.URL, "new-admin"))
 	require.Error(t, err, "a refused seat must not create the account")
 
 	require.Equal(t, http.StatusOK, serve("an-editor", "cms-editors").Code, "a user the policy makes no admin is not a seat")
-	requireSeatRefusal(t, serve("an-editor", "cms-admins"), 4, 4)
+	requireSeatRefusalWithoutCount(t, serve("an-editor", "cms-admins"))
 
 	limit = 7
 	require.Equal(t, http.StatusOK, serve("new-admin", "cms-admins").Code)

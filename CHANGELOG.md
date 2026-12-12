@@ -4,6 +4,32 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.0] - 2026-12-14
+
+### Added
+
+- Through the plugin releases this engine pins, every builder preset with a list can start a site with sample entries: a restaurant's menu, a business's services and steps, homes with their rooms and nearby places, portfolio projects with a page for each at `/work/[slug]`, an event's speakers, makers or schedule, and a team. A sample entry carries its picture's alt text and an optional `position` that places its card in its grid, and a preset holds up to 24 entries of one type and 96 in all.
+
+### Changed
+
+- The querier `plugintest` hands a plugin starts a transaction at the isolation level the plugin asks for through `core.IsolatedTxBeginner`, as the engine's querier does. A plugin's MySQL tests of code that asks for READ COMMITTED ran at REPEATABLE READ, a level production never runs that code at.
+- Through the builder plugin release this engine pins, the engine starts serving before the builder's preset catalog is read, which took about a second on a busy host. A preset request that arrives while the catalog loads waits for it, and one that finds it unreadable answers 503.
+
+### Fixed
+
+- With `RATE_LIMIT_BACKEND=redis`, the engine logs at Info that the setting takes effect only through a plugin and that its own per-address limiter counts beside any shared limit. It warned at every start that the setting needed a plugin and that the in-process limiter was in use, which read as if the setting did nothing while a plugin shared the limit across replicas.
+- Through the plugin releases this engine pins: on MySQL a content type rename no longer deadlocks with another tenant's batch of entry saves. Each batch of the move, and a save that follows a rename, updated the history without naming its streams, so MySQL read and locked every tenant's history to change a few rows. Both now seek the history index by stream and entry.
+- Through the plugin releases this engine pins: the DDL preview reads the stored definitions it compares from the primary database, as the save does. Read from a replica, a preview made within the replication lag of a save could miss a column the next save drops, or refuse a relation the save allows.
+- An engine with `OTEL_EXPORTER_OTLP_ENDPOINT` set records a span for each database query, and one with `DATABASE_REPLICA_URL` set sends the reads meant for the replica to it. The slow query timer wrapped the database pool before either was attached and hid the pool both needed, so no query was traced, and every read went to the primary after a warning at boot. The replica's connections close with the engine and expire on the primary's default schedule.
+- Through the builder plugin release this engine pins, a sample entry is stored under the `slug` its page's address carries, where the store made one from its title, and sample text that holds a format character, such as a right-to-left override, is refused at its field.
+
+### Security
+
+- Requires Go 1.27.5, which fixes six standard library advisories the engine reaches: excessive CPU use on an HTTP/2 response with a very large number of trailers (GO-2026-7052) and in IDNA processing of a host name (GO-2026-7051), an HTTPS proxy's HTTP/2 connection pooled under the target's authority (GO-2026-7049), large `Content-Disposition` headers held in memory by small multipart field names (GO-2026-7039), excessive memory from unused JSON decoding errors (GO-2026-7038) and excessive allocations in media type parsing (GO-2026-7037).
+- A request carrying a token from a trusted identity provider that the admin seat limit refused told the caller how many admin seats the license allows and how many are in use across the whole install. The refusal still answers 402 cap_exceeded and names the admin.seats limit, and no longer carries either number.
+- Requires golang.org/x/net v0.64.0, which fixes GO-2026-7051 in the copy of the IDNA code the health check reaches. It required v0.60.0 before.
+- Through the OAuth plugin release this engine pins, an OAuth sign-in that the admin seat limit refused no longer tells the person signing in how many admin seats the license allows and how many are in use across the whole install. The refusal still answers 402 cap_exceeded and names the admin.seats limit.
+
 ## [0.65.0] - 2026-12-10
 
 ### Added
