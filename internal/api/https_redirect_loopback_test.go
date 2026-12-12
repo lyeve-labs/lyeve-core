@@ -132,3 +132,17 @@ func TestHTTPSRedirect_MarkedCallPassesWhenTrustedProxiesExcludeLoopback(t *test
 	assertEveryStatus(t, routers, func(req *http.Request) { req.Header.Set("X-Forwarded-Proto", "https") },
 		http.StatusMovedPermanently, "an unmarked scheme claim from an undeclared peer must still be redirected")
 }
+
+// A proxy on the engine's own host forwards an outside client's request from
+// the engine's address. The client's address replaces the proxy's before the
+// mark is read, so a mark that client learned still earns it the redirect.
+func TestHTTPSRedirect_MarkedCallFromAForwardedClientIsRedirected(t *testing.T) {
+	_, loopbackNet, err := net.ParseCIDR("127.0.0.0/8")
+	require.NoError(t, err)
+	routers := secureRouters(t, WithTrustedProxies(apimw.TrustedProxies{loopbackNet}))
+
+	assertEveryStatus(t, routers, func(req *http.Request) {
+		apimw.MarkLoopback(req)
+		req.Header.Set("X-Forwarded-For", "203.0.113.7")
+	}, http.StatusMovedPermanently, "a marked call from an outside client must be redirected")
+}
