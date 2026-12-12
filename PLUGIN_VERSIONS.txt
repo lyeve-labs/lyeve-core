@@ -70,4 +70,4 @@ lyeve-plugin-synthetic-monitoring = 3b321138b85e2ef2faee3623a50703358996c515
 lyeve-plugin-telemetry = 2d4a0a11017f957ca684fecfff79d3846e3833a6
 lyeve-plugin-usage = 667ab0e01e200fdecda8ab56fac4332eca5788f1
 lyeve-plugin-waf = af025e1331103ddb2efa7af2d2b9beb23eaff1cc
-lyeve-plugin-webhook = a9b54f70e4c83bd042a61d98255e9ec8de3a6f98
+lyeve-plugin-webhook = bcee9e1081734fc60e8b97fa00954a6682372870
