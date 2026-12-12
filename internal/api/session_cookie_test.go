@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
 
@@ -19,7 +20,6 @@ func TestJWTAuth_SessionCookieNameFollowsSecureSetting(t *testing.T) {
 	t.Parallel()
 
 	secret := "test-secret-at-least-32-bytes-long!"
-	tok := makeJWT(secret, uuid.New(), "cookie@test.com", []string{"admin"}, 3600)
 
 	for _, tc := range []struct {
 		name   string
@@ -34,6 +34,10 @@ func TestJWTAuth_SessionCookieNameFollowsSecureSetting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			// A parallel case waits for a free slot after the parent returns.
+			// A token signed in the parent can expire in that wait when the
+			// host sleeps, so each case signs its own just before the request.
+			tok := makeJWT(secret, uuid.New(), "cookie@test.com", []string{"admin"}, 3600)
 			r := httptest.NewRequest(http.MethodGet, "/api/admin/media", nil)
 			r.AddCookie(&http.Cookie{Name: tc.cookie, Value: tok})
 
@@ -42,7 +46,8 @@ func TestJWTAuth_SessionCookieNameFollowsSecureSetting(t *testing.T) {
 				authed = claimsFromCtx(r) != nil
 			})
 			jwtAuth([]string{secret}, tc.secure)(next).ServeHTTP(httptest.NewRecorder(), r)
-			assert.Equal(t, tc.authed, authed, "cookie %q with secure=%v", tc.cookie, tc.secure)
+			_, parseErr := auth.ParseMulti([]string{secret}, tok)
+			assert.Equal(t, tc.authed, authed, "cookie %q with secure=%v, parse error: %v", tc.cookie, tc.secure, parseErr)
 		})
 	}
 }
