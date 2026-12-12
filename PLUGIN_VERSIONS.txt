@@ -17,7 +17,7 @@
 #
 # Generated 2026-11-28T01:53:07Z from origin default branches.
 
-lyeve-libs = b56451eaf4b02d7fda9958938b9b92e18ffe9e8c
+lyeve-libs = 6ca58087c173f26eccd7bb5cc750e60f75f0b6ae
 lyeve-plugin-ab-testing = 2dac4a4ad6ff4e865416dac3275c5b12b2475121
 lyeve-plugin-ai = c14b16f03e2406c2556d738aa2570f4b30127bc8
 lyeve-plugin-analytics = 351150a3a7570d16259f8b93bf8f537234a93918
@@ -29,7 +29,7 @@ lyeve-plugin-bulk-import = 15f7915a7a9f84cafec3551e2ec9427c33c1e2a1
 lyeve-plugin-cache = a217b94b596446db4de6773feaba8e75c8d25a05
 lyeve-plugin-captcha = b2990c2b793d05b701d456173db5589889af6b8a
 lyeve-plugin-cluster = b78adcfe6ddab618847d4fc4419b2e31c26db83b
-lyeve-plugin-content = 1c03f3daa4180a2a2d42e830dd28d46fda96fbd5
+lyeve-plugin-content = de4480cb4df42edb2666d5282a430942c65acae0
 lyeve-plugin-cron = f85e6c255328296ce7c0411c3c0189be3c754c39
 lyeve-plugin-data-export = 1b80230d57b14dcef4ecbb447bea2d631ad9b55c
 lyeve-plugin-data-residency = 653804be9b8b098835c39b34d5786a59c94562c2
@@ -62,7 +62,7 @@ lyeve-plugin-recommendations = 0924714377f70d07a17907fbc3bd22830b1d9b68
 lyeve-plugin-request-capture = 53a8d2c78658fc5e990b41ca78c36e8482ad0879
 lyeve-plugin-review = 7eb13ed840842a6f6592b5a096d4a4c3d2649497
 lyeve-plugin-saml = 478229ca49fefc4f858a578bde341bd32c6a5d16
-lyeve-plugin-schema = 85525d4324b463a74b00ca1f2b5b4ea97fb67745
+lyeve-plugin-schema = 269a720d46bd80257e4e7118862628b13abb2dd3
 lyeve-plugin-scim = 10012280c6095fcbaab53ad9602dff195c4e184b
 lyeve-plugin-search = 62af1a715f62b938819f373f26e608495dfd9c06
 lyeve-plugin-storage = 526df8291638c55ecf958af070088c2778c5ef9c
@@ -70,4 +70,4 @@ lyeve-plugin-synthetic-monitoring = 3b321138b85e2ef2faee3623a50703358996c515
 lyeve-plugin-telemetry = 2d4a0a11017f957ca684fecfff79d3846e3833a6
 lyeve-plugin-usage = 667ab0e01e200fdecda8ab56fac4332eca5788f1
 lyeve-plugin-waf = af025e1331103ddb2efa7af2d2b9beb23eaff1cc
-lyeve-plugin-webhook = a9b54f70e4c83bd042a61d98255e9ec8de3a6f98
+lyeve-plugin-webhook = bcee9e1081734fc60e8b97fa00954a6682372870
