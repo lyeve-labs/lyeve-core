@@ -295,7 +295,7 @@ func TestLogin_LockoutTriggersAfterNFailures(t *testing.T) {
 		t.Errorf("6th attempt: status = %d, want %d: a lockout must look like any other rejection", rr.Code, http.StatusUnauthorized)
 	}
 
-	if got := recorder.failures[uid]; got != 5 {
+	if got := recorder.failures[credentialAttemptKey(users.byEmail["user@test.com"])]; got != 5 {
 		t.Errorf("recorded failures = %d, want 5", got)
 	}
 }

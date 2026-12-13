@@ -75,7 +75,7 @@ func TestLockout_AccountCeilingLocksAcrossNetworks(t *testing.T) {
 		for _, route := range passwordRoutes {
 			t.Run(backend+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
-				users, uid := oneUser(t)
+				users, _ := oneUser(t)
 				h := lockoutHandler(users, nil, backend)
 				for n := 0; n < accountAttemptCeiling; n++ {
 					addr := fmt.Sprintf("10.20.%d.%d:4000", n/250, n%250+1)
@@ -84,7 +84,7 @@ func TestLockout_AccountCeilingLocksAcrossNetworks(t *testing.T) {
 				fresh := "198.51.100.200:4000"
 				assert.Equal(t, http.StatusUnauthorized, signInFrom(h, route.path, route.call, fresh, "correct-horse-battery-staple"),
 					"the account is locked once every network together reaches the ceiling")
-				n, err := lockoutCount(h.lockoutChecker, networkAttemptKey(uid, requesterNet("198.51.100.200")))
+				n, err := lockoutCount(h.lockoutChecker, networkAttemptKey(credentialAttemptKey(users.byEmail["user@test.com"]), requesterNet("198.51.100.200")))
 				require.NoError(t, err)
 				assert.Zero(t, n, "an attempt the ceiling refused was never checked, so its network keeps no count of it")
 			})
