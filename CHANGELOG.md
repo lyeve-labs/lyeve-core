@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Through the content plugin release this engine pins, a save, publish or backfill of an entry no longer hands the engine a has_one, has_many or many_to_many value from the entry's body. With the many_to_many writes this release adds, such a value replaced the links the relationships route had set, or failed the save with a 422. The admin content create and update now refuse such a value with a 422 naming the field, and the relationships route writes those links.
 - An engine with `SECURE_COOKIE=true` whose TLS ends at a proxy serves the calls it makes to its own listener on a person's behalf, such as a plugin calling the engine's API, where it answered each with a redirect to HTTPS. Those calls arrive over plain HTTP, and their scheme claim is stripped whenever `TRUSTED_PROXIES` leaves out loopback. Such a call now passes on a mark only the running engine holds, and a request without that mark is still redirected.
 - Through the AI plugin release this engine pins, the console assistant's calls to the engine's own API also carry the HTTPS scheme of the person's request. With the fix above, those calls reach the engine behind any proxy setup, so the assistant reads the API description and runs operations on an engine whose TLS ends at a proxy.
+- Through the schema plugin release this engine pins, a content type save that would take its table past the database's column, index or row size limit is refused with 422 before any change. The database refused it with 503, and MySQL kept the first columns. The type names presets, export, import and migrate are refused, because their routes answer first, and a failed lookup of a content type answers 503 instead of 404.
+
+### Security
+
+- Through the search plugin release this engine pins, public search no longer serves a field marked private. It matched, quoted and indexed such a field under every public search rule, including the one a content type listed with no rule gets, where only the public delivery routes honored the mark.
+- Through the schema plugin release this engine pins, every content type write counts toward one per-tenant budget of 2,000 changes per 5 minutes, preset and bundle applies included, and answers 429 past it. A content type delete no longer reveals whether the same type name exists in another tenant, and both routes that apply queued schema changes write an audit row naming the caller.
 
 ## [0.66.0] - 2026-12-14
 
