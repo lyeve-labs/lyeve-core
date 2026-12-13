@@ -44,6 +44,14 @@ func oneUser(t *testing.T) (*fakeUserStore, uuid.UUID) {
 	}}, uid
 }
 
+// accountCounter is the key of the account-wide counter of oneUser's
+// account, which belongs to its current password.
+func accountCounter(users *fakeUserStore) uuid.UUID {
+	users.mu.RLock()
+	defer users.mu.RUnlock()
+	return credentialAttemptKey(users.byEmail["user@test.com"])
+}
+
 func failLogin(t *testing.T, h *AuthHandler) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/auth/login",
@@ -72,10 +80,10 @@ func splitFailuresLocks(t *testing.T, h1, h2 *AuthHandler, uid uuid.UUID) bool {
 
 func TestSharedLockout_TwoReplicasEnforceOneLimit(t *testing.T) {
 	t.Parallel()
-	users, uid := oneUser(t)
+	users, _ := oneUser(t)
 	h1, h2 := replicaPair(users, nil, auth.NewFlushProtectedBackend(auth.NewMemoryBackend()))
 
-	assert.True(t, splitFailuresLocks(t, h1, h2, uid),
+	assert.True(t, splitFailuresLocks(t, h1, h2, accountCounter(users)),
 		"failures on two replicas sharing a backend must add up to one limit")
 }
 
@@ -83,16 +91,16 @@ func TestSharedLockout_TwoReplicasEnforceOneLimit(t *testing.T) {
 // leaves the account open, which is the defect the shared backend removes.
 func TestInMemoryLockout_TwoReplicasCountSeparately(t *testing.T) {
 	t.Parallel()
-	users, uid := oneUser(t)
+	users, _ := oneUser(t)
 	h1, h2 := replicaPair(users, nil, nil)
 
-	assert.False(t, splitFailuresLocks(t, h1, h2, uid),
+	assert.False(t, splitFailuresLocks(t, h1, h2, accountCounter(users)),
 		"in-process lockouts count per replica, so the split sequence must not lock")
 }
 
 func TestSharedLockout_RestartKeepsLockout(t *testing.T) {
 	t.Parallel()
-	users, uid := oneUser(t)
+	users, _ := oneUser(t)
 	backend := auth.NewFlushProtectedBackend(auth.NewMemoryBackend())
 	before, _ := replicaPair(users, nil, backend)
 	for i := 0; i < before.MaxFailedAttempts; i++ {
@@ -101,7 +109,7 @@ func TestSharedLockout_RestartKeepsLockout(t *testing.T) {
 
 	after := NewAuthHandler(users, nil, nil, lockoutTestSecret, 3600, false)
 	after.WithSharedLockoutBackend(backend)
-	n, err := lockoutCount(after.lockoutChecker, uid)
+	n, err := lockoutCount(after.lockoutChecker, accountCounter(users))
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, n, after.MaxFailedAttempts, "a new process on the same backend must still see the lockout")
 }

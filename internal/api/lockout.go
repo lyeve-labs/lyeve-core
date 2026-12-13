@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 )
 
 // DefaultMaxFailedAttempts is the default max failed login attempts
@@ -155,6 +156,16 @@ func (l *InMemoryLockout) ResetFailedAttempts(userID uuid.UUID) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.entries, userID)
+}
+
+// credentialAttemptKey names the counter of the account's current password.
+// It is a name-based UUID of the account and its stored hash, so a new
+// password, from a reset or a change, starts counters of its own. Every
+// sign-in reads the account row, so this holds on every replica and in the
+// shared backend with nothing sent between them, and the windows spent on
+// the old password expire on their own.
+func credentialAttemptKey(u *domain.User) uuid.UUID {
+	return uuid.NewSHA1(u.ID, []byte(u.PasswordHash))
 }
 
 // networkAttemptKey names the counter of one account's password attempts

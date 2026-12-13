@@ -56,11 +56,8 @@ func TestLockout_BothLoginPathsRecordAFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			users := &fakeUserStore{
-				byEmail: map[string]*domain.User{
-					"user@test.com": {ID: uid, Email: "user@test.com", PasswordHash: hash},
-				},
-			}
+			user := &domain.User{ID: uid, Email: "user@test.com", PasswordHash: hash}
+			users := &fakeUserStore{byEmail: map[string]*domain.User{"user@test.com": user}}
 			lockout := &countingLockout{}
 			h := NewAuthHandler(users, nil, nil, "secret", 3600, false)
 			h.WithLockoutChecker(lockout)
@@ -72,9 +69,11 @@ func TestLockout_BothLoginPathsRecordAFailure(t *testing.T) {
 
 			tc.call(h, rr, req)
 
-			// One attempt is one reservation against the account from the
-			// requester's network and one against the account.
-			want := []uuid.UUID{networkAttemptKey(uid, requesterNet(clientIP(req))), uid}
+			// One attempt is one reservation against the account's password
+			// from the requester's network and one against the account's
+			// password from every network.
+			account := credentialAttemptKey(user)
+			want := []uuid.UUID{networkAttemptKey(account, requesterNet(clientIP(req))), account}
 			if len(lockout.recorded) != len(want) {
 				t.Fatalf("%s recorded %d failures, want %d: a path that checks the lockout must also feed it, or the control is absent while reporting as present",
 					tc.path, len(lockout.recorded), len(want))

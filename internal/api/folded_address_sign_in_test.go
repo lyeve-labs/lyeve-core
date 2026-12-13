@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 )
 
 // Wrong passwords for an address that a database collation compares as equal
@@ -56,7 +57,7 @@ func TestPasswordSignIn_DistinctAddressCountsNothingAgainstTheHolder(t *testing.
 						got := s.send(t, door, kind.on, asked, "not-the-password", "")
 						require.Equal(t, http.StatusUnauthorized, got.code, "%s: attempt %d", at, i)
 					}
-					count, err := lockoutCount(s.handler.lockoutChecker, id)
+					count, err := lockoutCount(s.handler.lockoutChecker, credentialAttemptKey(&domain.User{ID: id, PasswordHash: s.hash}))
 					require.NoError(t, err)
 					assert.Zero(t, count, "%s: failed attempts counted against the holder", at)
 
