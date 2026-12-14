@@ -252,3 +252,35 @@ func TestFirstPass_LeavesOutReferencesToOtherSchemas(t *testing.T) {
 	assert.Equal(t, []string{"title", "parent"}, names)
 	assert.Len(t, s.Fields, 4, "the bundle's own definition is left as it was")
 }
+
+// A bundle exported from a type that uses the field catalog imports with
+// every key it carries, because ParseBundle refuses a key it does not know.
+func TestParseBundle_ReadsTheFieldCatalogKeys(t *testing.T) {
+	b, err := ParseBundle([]byte(`
+schemas:
+  - name: article
+    format_version: 1
+    indexes:
+      - {fields: [kind, handle], unique: true}
+    fields:
+      - {name: title, field_type: text}
+      - {name: kind, field_type: text, options: [news, guide]}
+      - {name: handle, field_type: slug, source: title, read_only: true}
+      - name: steps
+        field_type: json
+        repeatable: true
+        fields:
+          - {name: label, field_type: text, required: true}
+`))
+	require.NoError(t, err)
+
+	sc := b.Schemas[0]
+	assert.Equal(t, 1, sc.FormatVersion)
+	assert.Equal(t, []domain.SchemaIndex{{Fields: []string{"kind", "handle"}, Unique: true}}, sc.Indexes)
+	assert.Equal(t, []string{"news", "guide"}, sc.Fields[1].Options)
+	assert.Equal(t, "title", sc.Fields[2].Source)
+	assert.True(t, sc.Fields[2].ReadOnly)
+	assert.True(t, sc.Fields[3].Repeatable)
+	require.Len(t, sc.Fields[3].Fields, 1)
+	assert.Equal(t, "label", sc.Fields[3].Fields[0].Name)
+}
