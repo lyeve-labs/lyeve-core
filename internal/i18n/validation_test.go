@@ -91,3 +91,33 @@ func TestLocalizeValidation_PrecisionIsRenderedInTheLocale(t *testing.T) {
 		})
 	}
 }
+
+// The field catalog's refusals read as sentences in the caller's locale, with
+// the field and the parameters the schema engine sends for each.
+func TestLocalizeValidation_FieldCatalogCodes(t *testing.T) {
+	for _, tc := range []struct {
+		e      core.SchemaValidationError
+		en, fr string
+	}{
+		{
+			core.SchemaValidationError{Field: "published_at", Code: "SCHEMA_VALIDATION_REQUIRED_IF", Rule: "required_if", Params: map[string]any{"other": "status", "values": "published, scheduled"}},
+			"The field published_at is required when status is one of: published, scheduled.",
+			"Le champ published_at est obligatoire lorsque status vaut l'une des valeurs suivantes : published, scheduled.",
+		},
+		{
+			core.SchemaValidationError{Field: "sku", Code: "SCHEMA_VALIDATION_READ_ONLY", Rule: "read_only"},
+			"The field sku cannot change once the entry exists.",
+			"Le champ sku ne peut plus changer une fois l'entrée créée.",
+		},
+		{
+			core.SchemaValidationError{Field: "handle", Code: "SCHEMA_VALIDATION_SLUG", Rule: "slug"},
+			"The field handle must hold lowercase letters and digits joined by single hyphens.",
+			"Le champ handle doit contenir des lettres minuscules et des chiffres reliés par des traits d'union simples.",
+		},
+	} {
+		en := LocalizeValidation(LocaleEN, []core.SchemaValidationError{tc.e})
+		require.Len(t, en, 1)
+		assert.Equal(t, tc.en, en[0].Message, tc.e.Code)
+		assert.Equal(t, tc.fr, LocalizeValidation(LocaleFR, []core.SchemaValidationError{tc.e})[0].Message, tc.e.Code)
+	}
+}

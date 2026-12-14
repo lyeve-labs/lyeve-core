@@ -295,6 +295,10 @@ var translations = map[Code]map[string]string{
 		"en": "The field {field} is required when {other} is present.",
 		"fr": "Le champ {field} est obligatoire lorsque {other} est présent.",
 	},
+	CodeSchemaValidationRequiredIf: {
+		"en": "The field {field} is required when {other} is one of: {values}.",
+		"fr": "Le champ {field} est obligatoire lorsque {other} vaut l'une des valeurs suivantes : {values}.",
+	},
 	CodeSchemaValidationLtField: {
 		"en": "The field {field} must be less than {other}.",
 		"fr": "Le champ {field} doit être inférieur à {other}.",
@@ -326,6 +330,14 @@ var translations = map[Code]map[string]string{
 	CodeSchemaValidationPrecision: {
 		"en": "The field {field} has a precision of {precision} and a scale of {scale}, so it cannot hold this value.",
 		"fr": "Le champ {field} a une précision de {precision} et une échelle de {scale} : il ne peut pas contenir cette valeur.",
+	},
+	CodeSchemaValidationReadOnly: {
+		"en": "The field {field} cannot change once the entry exists.",
+		"fr": "Le champ {field} ne peut plus changer une fois l'entrée créée.",
+	},
+	CodeSchemaValidationSlug: {
+		"en": "The field {field} must hold lowercase letters and digits joined by single hyphens.",
+		"fr": "Le champ {field} doit contenir des lettres minuscules et des chiffres reliés par des traits d'union simples.",
 	},
 }
 
