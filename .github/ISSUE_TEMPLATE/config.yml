@@ -3,6 +3,6 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/lyeve-labs/lyeve-core/security/advisories/new
     about: Report security issues privately through GitHub Security Advisories, never in a public issue.
-  - name: Question / discussion
-    url: https://github.com/lyeve-labs/lyeve-core/issues
-    about: For usage questions and open-ended discussion.
+  - name: Question or idea
+    url: https://github.com/lyeve-labs/lyeve-core/discussions
+    about: Ask a usage question or suggest a change in GitHub Discussions.
