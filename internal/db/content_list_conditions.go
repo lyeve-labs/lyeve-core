@@ -54,6 +54,7 @@ var (
 var listOperators = map[string][]string{
 	"uid":       textOperators,
 	"text":      textOperators,
+	"slug":      textOperators,
 	"rich_text": textOperators,
 	"email":     textOperators,
 	"url":       textOperators,
@@ -78,7 +79,7 @@ func ListOperatorAllowed(fieldType, op string) bool {
 // whose empty string reads as no value.
 func TextField(fieldType string) bool {
 	switch fieldType {
-	case "text", "rich_text", "email", "url":
+	case "text", "slug", "rich_text", "email", "url":
 		return true
 	}
 	return false
@@ -256,7 +257,7 @@ func blankExpr(engine string, f domain.SchemaField, col string) string {
 	switch f.FieldType {
 	case "json":
 		return "(" + col + " IS NULL OR " + emptyJSON(engine, col) + ")"
-	case "text", "rich_text", "email", "url", "media":
+	case "text", "slug", "rich_text", "email", "url", "media":
 	default:
 		return "(" + col + " IS NULL)"
 	}

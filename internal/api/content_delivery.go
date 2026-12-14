@@ -494,7 +494,7 @@ func cutOperator(key string) (string, string, bool) {
 // the types deliveryFilterValue reads.
 func deliveryFilterable(f core.SchemaField) bool {
 	switch f.FieldType {
-	case "text", "email", "url", "uid", "relation", "integer", "decimal", "boolean", "date", "datetime":
+	case "text", "slug", "email", "url", "uid", "relation", "integer", "decimal", "boolean", "date", "datetime":
 		return true
 	}
 	return false
@@ -503,11 +503,11 @@ func deliveryFilterable(f core.SchemaField) bool {
 // deliveryFilterValue reads v as a value of f, in the forms the content API
 // takes: a canonical UUID for an id or a relation, an integer, a decimal
 // within the field's precision and scale, true or false, a date written
-// 2006-01-02, and a datetime in any form a write accepts. Text, email and URL
-// fields take any value. A field of any other type is not filterable here.
+// 2006-01-02, and a datetime in any form a write accepts. Text, slug, email
+// and URL fields take any value. A field of any other type is not filterable here.
 func deliveryFilterValue(f core.SchemaField, v string) (any, bool) {
 	switch f.FieldType {
-	case "text", "email", "url":
+	case "text", "slug", "email", "url":
 		return v, true
 	case "uid", "relation":
 		id, err := uuid.Parse(v)
