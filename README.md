@@ -12,7 +12,7 @@ Enterprise plan adds more, as [pricing](https://lyeve.com/pricing/) shows.
 
 | | |
 |---|---|
-| **Status** | Stable |
+| **Status** | Pre-1.0. A minor release can change behavior, and its [CHANGELOG](CHANGELOG.md) entry says what to do before you upgrade |
 | **License** | MIT |
 | **Language** | Go, at the version `mise.toml` pins |
 | **Databases** | PostgreSQL, MySQL 8.0 (8.0.14 or later) and 8.4, SQL Server and Azure SQL |
@@ -20,6 +20,7 @@ Enterprise plan adds more, as [pricing](https://lyeve.com/pricing/) shows.
 | **Go module** | `github.com/lyeve-labs/lyeve-core` |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 | **Documentation** | [lyeve.com/docs](https://lyeve.com/docs/) |
+| **Questions** | [GitHub Discussions](https://github.com/lyeve-labs/lyeve-core/discussions) |
 
 ## How LyEve fits together
 
