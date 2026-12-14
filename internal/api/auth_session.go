@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -16,25 +17,29 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
 
 // Logout clears the session cookie and revokes the refresh token family.
 // POST /api/admin/auth/logout
-// Body: {"refresh_token": "..."} (optional, best-effort revocation)
+// Body: {"refresh_token": "..."} (optional, names the family to revoke)
+//
+// A revocation the store could not write answers 503 after the cookies are
+// cleared: the tokens still work, and the client has to know to retry.
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	// The refresh_token body names the session to end.
 	var body struct {
 		RefreshToken string `json:"refresh_token"`
 	}
-	_ = jsonpool.DecodeJSON(r.Body, &body) // best-effort. Revocation is fire-and-forget
+	_ = jsonpool.DecodeJSON(r.Body, &body) // the body is optional
 
+	var revokeErr error
 	// Only the caller's own token revokes its family: the store checks the
 	// token's hash and the family's owner, so naming a family is not enough.
 	if claims := claimsFromCtx(r); body.RefreshToken != "" && h.refreshTokenStore != nil && claims != nil {
-		// Fire-and-forget: the cookie is cleared regardless.
 		if err := h.refreshTokenStore.RevokeOwnFamily(r.Context(), body.RefreshToken, claims.UserID); err != nil {
-			slog.Warn("failed to revoke refresh token family on logout", "err", err)
+			revokeErr = fmt.Errorf("revoke refresh token family on logout: %w", err)
 		}
 	}
 
@@ -50,17 +55,18 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	h.clearCSRFCookie(w)
 
 	// Bump token_version to invalidate all outstanding access tokens.
-	// Fire-and-forget w.r.t. the response: the cookies are cleared
-	// regardless.
 	if claims := claimsFromCtx(r); claims != nil {
 		if uid, err := uuid.Parse(claims.UserID); err == nil {
 			if err := h.users.BumpTokenVersion(r.Context(), uid); err != nil {
-				slog.Warn("failed to bump token version on logout",
-					"err", err, "user_id", claims.UserID)
+				revokeErr = errors.Join(revokeErr, fmt.Errorf("bump token version on logout: %w", err))
 			}
 		}
 	}
 
+	if revokeErr != nil {
+		httpx.StoreError(w, r, revokeErr, "The session could not be ended. Try again.")
+		return
+	}
 	respond(w, http.StatusOK, map[string]string{"message": "logged out"})
 }
 

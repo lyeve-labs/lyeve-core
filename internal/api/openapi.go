@@ -259,7 +259,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 			Tags:      []string{"Admin / Auth"},
 			Summary:   "Logout (clear session cookie)",
 			Security:  bothAuth,
-			Responses: map[string]any{"200": ok200},
+			Responses: map[string]any{"200": ok200, "503": map[string]any{"description": "The session could not be revoked, so its tokens still work. Repeat the request"}},
 		},
 	}
 	paths["/api/admin/auth/mfa-verify"] = openAPIPath{

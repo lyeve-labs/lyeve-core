@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -41,7 +42,7 @@ func TestHealthProbes_IgnoreInjectionQuery(t *testing.T) {
 
 			for name, h := range map[string]http.HandlerFunc{
 				"health": healthHandlerFn(&fakeDB{engine: "postgres"}),
-				"ready":  readyHandlerFn(&fakeDB{engine: "postgres"}, func() int { return 5 }),
+				"ready":  readyHandlerFn(&fakeDB{engine: "postgres"}, func(context.Context) (int, error) { return 5, nil }),
 			} {
 				rr := httptest.NewRecorder()
 				h(rr, httptest.NewRequest(http.MethodGet, "/"+name+q, nil))

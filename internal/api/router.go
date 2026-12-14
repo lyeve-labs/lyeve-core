@@ -651,8 +651,11 @@ func applyBuiltinMiddleware(r *chi.Mux, cfg *config.Config, bodyOverrides map[st
 	// rate limiting comes from a plugin, keeping Redis a plugin concern.
 	if cfg.RateLimitRPS > 0 {
 		if cfg.RateLimitBackend == "redis" {
-			slog.Warn("rate_limiter: RATE_LIMIT_BACKEND=redis needs a plugin that supplies distributed rate limiting. " +
-				"Using the in-process limiter.")
+			// Info, because the plugin logs whether its shared limiter
+			// started, and a warning here would fire on every correct install.
+			slog.Info("rate_limiter: RATE_LIMIT_BACKEND=redis takes effect only through a plugin. " +
+				"The engine's per-address limiter counts in this process, beside any shared limit a plugin keeps in Redis. " +
+				"With no such plugin running, each replica counts alone.")
 		}
 		r.Use(apimw.RateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst))
 	}

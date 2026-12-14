@@ -1147,9 +1147,10 @@ func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uu
 			WHERE p.%s = $1 AND p.tenant_id = $2 AND t.tenant_id = $3%s`,
 			targetTable, pivotName, bCol, aCol, visible), id, tenantID, tenantID)
 	if qErr != nil {
-		slog.Warn("content: relation count query failed, pagination total defaults to 0", "table", pivotName, "err", qErr)
-	} else if err := row.Scan(&total); err != nil {
-		slog.Warn("content: relation count query failed, pagination total defaults to 0", "table", pivotName, "err", err)
+		return nil, 0, fmt.Errorf("list related %s->%s: count: %w", schemaName, f.RelationTo, qErr)
+	}
+	if err := row.Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("list related %s->%s: count: %w", schemaName, f.RelationTo, err)
 	}
 
 	// Dialect-aware pagination ($4=limit, $5=offset; $1 is the relation id,

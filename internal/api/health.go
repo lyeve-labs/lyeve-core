@@ -32,12 +32,13 @@ func healthHandlerFn(pool db.DB) http.HandlerFunc {
 // GET /api/admin/ready
 // GET /api/v1/ready
 //
-// cacheLen counts the schemas the engine has loaded. A deployment gate reads
-// schema_count, so it must be real: a 0 reads as "not ready yet".
+// cacheLen counts the schemas the caller's tenant holds, within the probe's
+// deadline. A deployment gate reads schema_count, so it must be real: a 0
+// reads as "not ready yet".
 // schemaEnginePresent is optional and variadic so the existing callers keep
 // compiling. Omitted, readiness says nothing about the schema engine. Given,
 // it reports whether this install can describe content types.
-func readyHandlerFn(pool db.DB, cacheLen func() int, schemaEnginePresent ...func() bool) http.HandlerFunc {
+func readyHandlerFn(pool db.DB, cacheLen func(context.Context) (int, error), schemaEnginePresent ...func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -51,11 +52,13 @@ func readyHandlerFn(pool db.DB, cacheLen func() int, schemaEnginePresent ...func
 			"status": "ready",
 			"db":     "ok",
 		}
-		// Absent rather than zero when nothing counts. Reporting 0 for a
-		// number no one collects is indistinguishable from a true zero, and
-		// this one is read by deployment gates.
+		// Absent rather than zero when nothing counts or the count failed.
+		// Reporting 0 for a number no one read is indistinguishable from a
+		// true zero, and this one is read by deployment gates.
 		if cacheLen != nil {
-			body["schema_count"] = cacheLen()
+			if n, err := cacheLen(ctx); err == nil {
+				body["schema_count"] = n
+			}
 		}
 
 		// An install with no schema engine still serves, so this stays a 200
@@ -74,18 +77,19 @@ func readyHandlerFn(pool db.DB, cacheLen func() int, schemaEnginePresent ...func
 	}
 }
 
-// schemaCount counts the definitions an install can serve, for the readiness
-// body. It counts through core.SchemaSource, so the router never reaches into
-// a plugin's cache.
+// schemaCount counts the definitions the caller's tenant can serve, for the
+// readiness body. It counts through core.SchemaSource, so the router never
+// reaches into a plugin's cache. The source reads the tenant from ctx, so the
+// count never totals another tenant's definitions.
 //
-// An install with no schema engine counts nothing, and readiness reports the
-// absence separately, so a zero here is never read as an outage.
-func schemaCount(src core.SchemaSource) func() int {
-	return func() int {
-		defs, err := src.List(context.Background())
+// An install with no schema engine fails the count, and readiness reports the
+// absence separately, so the missing field is never read as an outage.
+func schemaCount(src core.SchemaSource) func(context.Context) (int, error) {
+	return func(ctx context.Context) (int, error) {
+		defs, err := src.List(ctx)
 		if err != nil {
-			return 0
+			return 0, err
 		}
-		return len(defs)
+		return len(defs), nil
 	}
 }

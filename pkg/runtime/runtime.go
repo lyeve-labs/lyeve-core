@@ -38,7 +38,6 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/provider"
 	"github.com/lyeve-labs/lyeve-core/internal/runtimetune"
 	"github.com/lyeve-labs/lyeve-core/internal/storage"
-	"github.com/lyeve-labs/lyeve-core/internal/tracing"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -249,49 +248,11 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	}
 	// Tenant isolation is the TenancyConn middleware, which the router wires
 	// after TenantHeader when cfg.MultiTenant is set.
-	pool, err := db.ConnectWithOptions(context.Background(), cfg.DatabaseURL, poolOpts)
+	pool, err := openPool(cfg, opts.ServiceName, poolOpts, logger)
 	if err != nil {
-		logger.Error("failed to connect to database", "err", err)
-		return fmt.Errorf("db connect: %w", err)
+		return err
 	}
 	defer pool.Close()
-
-	// Slow query tracer
-	// Wraps the pool so every QueryRow/Query/Exec is timed. The tracer
-	// maintains a ring buffer of the latest slow queries per dialect,
-	// exposed via the pool health endpoint for operational visibility.
-	queryTracer := db.NewSlowQueryTracer(pool, 50)
-	pool = queryTracer // pool now implements DB with slow-query tracking
-
-	// Inject DB tracer so every QueryRow/Query/Exec/Begin gets an OTel span.
-	if cfg.OTLPEndpoint != "" {
-		if setter, ok := interface{}(pool).(interface{ SetDBTracer(*tracing.DBTracer) }); ok {
-			setter.SetDBTracer(tracing.NewDBTracer(opts.ServiceName))
-			logger.Info("db tracing enabled",
-				"service", opts.ServiceName,
-				"otlp_endpoint", cfg.OTLPEndpoint,
-			)
-		}
-	}
-
-	// Read replica
-	// Connect a separate read-only pool when DATABASE_REPLICA_URL is set.
-	// QuerierRO delegates reads (dashboard, schema listings) to this pool,
-	// reducing load on the primary. When unset, QuerierRO reads from the
-	// primary.
-	if cfg.DatabaseReplicaURL != "" {
-		if err := db.ConnectReplica(context.Background(), pool, cfg.DatabaseReplicaURL, cfg.DatabaseReplicaMaxConns); err != nil {
-			logger.Warn("read replica unavailable - falling back to primary for all reads",
-				"err", err,
-				"replica_url", db.RedactDSN(cfg.DatabaseReplicaURL),
-			)
-		} else {
-			logger.Info("read replica connected",
-				"replica_url", db.RedactDSN(cfg.DatabaseReplicaURL),
-				"max_conns", cfg.DatabaseReplicaMaxConns,
-			)
-		}
-	}
 
 	// Prepared statement cache
 	stmtCache := db.NewStmtCache(100)

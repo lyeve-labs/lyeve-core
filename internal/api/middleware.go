@@ -735,7 +735,17 @@ func trustedIssuerAuth(policies []auth.IssuerPolicy, users externalUsers, seats 
 				local, unavailable, seatErr := admitExternal(r.Context(), p, token, ext, users, seats)
 				if seatErr != nil {
 					// The caller is an issuer's user, not an operator of this
-					// install, so the refusal carries no link to buy one.
+					// install. Seats are counted across every tenant, so the
+					// refusal leaves out the limit, the count and any link to
+					// buy more seats.
+					if errors.As(seatErr, new(*core.AdminSeatCapError)) {
+						httpx.JSON(w, http.StatusPaymentRequired, map[string]any{
+							"error":       "cap_exceeded",
+							"cap":         core.CapAdminSeats,
+							"upgrade_url": "",
+						})
+						return
+					}
 					admitAdminSeat(w, r, seatErr, nil)
 					return
 				}
