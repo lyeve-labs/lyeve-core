@@ -150,14 +150,6 @@ func (l *InMemoryLockout) ReleaseAttempt(ctx context.Context, userID uuid.UUID, 
 	return nil
 }
 
-// ResetFailedAttempts clears the failure counter for the given user and
-// removes the entry from the map to reclaim memory.
-func (l *InMemoryLockout) ResetFailedAttempts(userID uuid.UUID) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.entries, userID)
-}
-
 // credentialAttemptKey names the counter of the account's current password.
 // It is a name-based UUID of the account and its stored hash, so a new
 // password, from a reset or a change, starts counters of its own. Every
