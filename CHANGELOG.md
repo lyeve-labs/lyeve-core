@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Through the AI plugin release this engine pins, the assistant route accepts the flow editor's state as context: the unsaved definition, the selected node and the problems the editor shows. With it the assistant drafts a flow or explains a node or a problem in one. A draft is offered and never saved, and the model reads a flow's contents as data, not instructions.
+
 ### Changed
 
 - A create, an update or a bulk create of a record whose data carries a many_to_many field writes those links with the record, in one transaction, and an update replaces the field's links as the relations route does. The field takes a list of ids or of records as populate returns them. It was dropped while the write still answered 201 or 200. A has_one or has_many field in the data is accepted when it equals what a read returns and changes nothing, and any other value answers 422 naming the field, where it was dropped too. A record read with or without populate and saved back unchanged keeps saving. The same holds for content a plugin writes through the engine.
