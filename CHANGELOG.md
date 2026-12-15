@@ -20,11 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An engine with `SECURE_COOKIE=true` whose TLS ends at a proxy serves the calls it makes to its own listener on a person's behalf, such as a plugin calling the engine's API, where it answered each with a redirect to HTTPS. Those calls arrive over plain HTTP, and their scheme claim is stripped whenever `TRUSTED_PROXIES` leaves out loopback. Such a call now passes on a mark only the running engine holds, and a request without that mark is still redirected.
 - Through the AI plugin release this engine pins, the console assistant's calls to the engine's own API also carry the HTTPS scheme of the person's request. With the fix above, those calls reach the engine behind any proxy setup, so the assistant reads the API description and runs operations on an engine whose TLS ends at a proxy.
 - Through the schema plugin release this engine pins, a content type save that would take its table past the database's column, index or row size limit is refused with 422 before any change. The database refused it with 503, and MySQL kept the first columns. The type names presets, export, import and migrate are refused, because their routes answer first, and a failed lookup of a content type answers 503 instead of 404.
+- Through the localization and access rules plugin releases this engine pins, the public translation resolve route serves visitors on an install with no license again. A read rule for the `@anonymous` role opens a content type to it, and writing that rule no longer needs the search license. Since 0.66.0 the route answered 404 for every entry without that license, and the rule could not be written. Public search still needs its license.
 
 ### Security
 
 - Through the search plugin release this engine pins, public search no longer serves a field marked private. It matched, quoted and indexed such a field under every public search rule, including the one a content type listed with no rule gets, where only the public delivery routes honored the mark.
 - Through the schema plugin release this engine pins, every content type write counts toward one per-tenant budget of 2,000 changes per 5 minutes, preset and bundle applies included, and answers 429 past it. A content type delete no longer reveals whether the same type name exists in another tenant, and both routes that apply queued schema changes write an audit row naming the caller.
+- Through the localization plugin release this engine pins, the public translation resolve route never serves a field marked private. It hid only the fields the `@anonymous` rule's mask named, so a rule with no mask served a private field that was also translated.
 
 ## [0.66.0] - 2026-12-14
 
