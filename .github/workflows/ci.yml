@@ -12,8 +12,12 @@ name: CI
 #
 # Triggers, and which dialects each one runs:
 #
-#   pull_request          postgres only. The fast lane, on the path a change
-#                         actually takes, so it has to stay near four minutes.
+#   pull_request          postgres only, into dev, main or a release branch.
+#                         The fast lane, on the path a change actually takes,
+#                         so it has to stay near four minutes. A fix adapted
+#                         for a release branch reaches it by a pull request,
+#                         which the release tooling merges only once its
+#                         checks passed.
 #   push to dev           none. The lints run. The suite does not. This is a
 #                         merge of a pull request the suite already answered,
 #                         so re-running it re-tests an answer we have. It is
@@ -36,7 +40,7 @@ on:
     # point where a green suite actually decides whether an image ships.
     branches: [dev]
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, 'release/**']
   # Called by release.yml on a version tag.
   workflow_call:
     inputs:
