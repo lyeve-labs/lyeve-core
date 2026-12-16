@@ -230,8 +230,9 @@ func NoSchemaEngine(src SchemaSource) bool {
 // VALIDATION_MIN_VALUE, VALIDATION_MAX_VALUE, VALIDATION_EMAIL,
 // VALIDATION_UUID, VALIDATION_URL, VALIDATION_UNKNOWN_FIELD,
 // VALIDATION_FIELD_TYPE, VALIDATION_RELATION_TARGET, and SCHEMA_VALIDATION_
-// followed by EMAIL, URL, REGEX, ENUM, MIN, MAX, REQUIRED_WITH, LT_FIELD,
-// GT_FIELD, LTE_FIELD, GTE_FIELD, RANGE, CUSTOM or CROSS_FIELD. A failure with
+// followed by EMAIL, URL, REGEX, ENUM, MIN, MAX, REQUIRED_WITH, REQUIRED_IF,
+// LT_FIELD, GT_FIELD, LTE_FIELD, GTE_FIELD, RANGE, CUSTOM, CROSS_FIELD,
+// PRECISION, READ_ONLY or SLUG. A failure with
 // any other code keeps the Message the engine wrote, so an engine with codes
 // of its own writes the sentence itself.
 //
