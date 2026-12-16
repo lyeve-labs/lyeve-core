@@ -1,0 +1,136 @@
+# LyEve, a self-hosted headless CMS in Go: the engine, LyEve Console and
+# a PostgreSQL database, with the console and both engine APIs on one public
+# address.
+#
+# Render asks for one value when you deploy: LYEVE_AUDIT_HMAC_KEY. Run
+# `openssl rand -hex 32` and paste the 64 characters it prints. Render
+# generates the other secrets.
+#
+# The engine and LyEve Console code are MIT licensed. The plugins in the
+# engine image ship under the LyEve Plugin EULA, and 34 of the 53 are free of
+# charge with no license key.
+
+services:
+  # The public entry point. It sends /api/admin to the engine's Admin API,
+  # the rest of /api and /.well-known to its Content API, and every other
+  # path to LyEve Console.
+  - type: web
+    name: lyeve
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./deploy/render/proxy/Dockerfile
+    dockerContext: ./deploy/render/proxy
+    healthCheckPath: /readyz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: ENGINE_HOST
+        fromService:
+          name: lyeve-engine
+          type: pserv
+          property: host
+      - key: CONSOLE_HOST
+        fromService:
+          name: lyeve-console
+          type: pserv
+          property: host
+
+  # The engine, from the published image (see engine/Dockerfile). The disk
+  # keeps its signing key, so a redeploy does not sign everyone out, and the
+  # media uploaded to it.
+  - type: pserv
+    name: lyeve-engine
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./deploy/render/engine/Dockerfile
+    dockerContext: ./deploy/render/engine
+    autoDeployTrigger: "off"
+    disk:
+      name: lyeve-state
+      mountPath: /var/lib/lyeve
+      sizeGB: 1
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: lyeve-db
+          property: connectionString
+      # Read by the database driver: refuse a connection without TLS.
+      - key: PGSSLMODE
+        value: require
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: LYEVE_CONSOLE_KEY
+        generateValue: true
+      - key: LYEVE_AUDIT_HMAC_KEY
+        sync: false
+      - key: RATE_LIMIT_RPS
+        value: "100"
+      - key: SECURE_COOKIE
+        value: "true"
+      - key: STORAGE_LOCAL_PATH
+        value: /var/lib/lyeve/uploads
+      - key: PORT
+        value: "3002"
+      - key: LYEVE_CONSOLE_URL
+        fromService:
+          name: lyeve
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: LYEVE_BASE_URL
+        fromService:
+          name: lyeve
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: CORS_ORIGINS
+        fromService:
+          name: lyeve
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+
+  # LyEve Console, from the published image (see console/Dockerfile). Its
+  # server reaches the engine through the public address, which routes both
+  # APIs.
+  - type: pserv
+    name: lyeve-console
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./deploy/render/console/Dockerfile
+    dockerContext: ./deploy/render/console
+    autoDeployTrigger: "off"
+    envVars:
+      - key: CORE_INTERNAL_URL
+        fromService:
+          name: lyeve
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: CORE_API_INTERNAL_URL
+        fromService:
+          name: lyeve
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: LYEVE_CONSOLE_KEY
+        fromService:
+          name: lyeve-engine
+          type: pserv
+          envVarKey: LYEVE_CONSOLE_KEY
+      - key: PROTOCOL_HEADER
+        value: x-forwarded-proto
+      - key: HOST_HEADER
+        value: x-forwarded-host
+      - key: ADDRESS_HEADER
+        value: X-Forwarded-For
+      - key: XFF_DEPTH
+        value: "1"
+      - key: PORT
+        value: "3002"
+
+databases:
+  - name: lyeve-db
+    plan: 0.1c-256mb
+    postgresMajorVersion: "16"
+    databaseName: lyeve
+    user: lyeve
+    ipAllowList: []
