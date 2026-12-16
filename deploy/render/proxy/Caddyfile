@@ -1,0 +1,50 @@
+{
+	auto_https off
+	servers {
+		# Render's load balancer reaches this service from its private network
+		# and appends the visitor to X-Forwarded-For. Reading that header from
+		# the right skips the private hops and lands on the visitor.
+		trusted_proxies static private_ranges 100.64.0.0/10
+		trusted_proxies_strict
+	}
+}
+
+(upstream) {
+	header_up X-Forwarded-Proto https
+	header_up X-Forwarded-For {client_ip}
+}
+
+(routes) {
+	@probes path /healthz /readyz /startup
+	handle @probes {
+		reverse_proxy {$ENGINE_HOST}:3002 {
+			import upstream
+		}
+	}
+	handle /api/admin/* {
+		reverse_proxy {$ENGINE_HOST}:3001 {
+			import upstream
+		}
+	}
+	handle /api/* {
+		reverse_proxy {$ENGINE_HOST}:3002 {
+			import upstream
+		}
+	}
+	handle /.well-known/* {
+		reverse_proxy {$ENGINE_HOST}:3002 {
+			import upstream
+		}
+	}
+	handle {
+		reverse_proxy {$CONSOLE_HOST}:3002 {
+			import upstream
+		}
+	}
+}
+
+# The public address of the deployment. LyEve Console and both engine
+# APIs share it.
+:{$PORT} {
+	import routes
+}
