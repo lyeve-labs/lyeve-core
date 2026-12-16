@@ -40,7 +40,7 @@ func Generate(t reflect.Type) map[string]any {
 	}
 	required := make([]string, 0)
 
-	walkStruct(t, schema["properties"].(map[string]any), &required)
+	walkStruct(t, schema["properties"].(map[string]any), &required, map[reflect.Type]bool{})
 
 	if len(required) > 0 {
 		schema["required"] = required
@@ -49,7 +49,12 @@ func Generate(t reflect.Type) map[string]any {
 	return schema
 }
 
-func walkStruct(t reflect.Type, props map[string]any, required *[]string) {
+// walkStruct adds t's fields to props. active holds the struct types the walk
+// is inside, so a type that contains itself, directly or through another
+// type, stops there instead of recursing until memory runs out.
+func walkStruct(t reflect.Type, props map[string]any, required *[]string, active map[reflect.Type]bool) {
+	active[t] = true
+	defer delete(active, t)
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 
@@ -59,8 +64,8 @@ func walkStruct(t reflect.Type, props map[string]any, required *[]string) {
 		// before IsExported avoids silently skipping embedded structs
 		// whose type name happens to start with a lowercase letter.
 		if f.Anonymous {
-			if f.Type.Kind() == reflect.Struct {
-				walkStruct(f.Type, props, required)
+			if f.Type.Kind() == reflect.Struct && !active[f.Type] {
+				walkStruct(f.Type, props, required, active)
 			}
 			continue
 		}
@@ -80,7 +85,7 @@ func walkStruct(t reflect.Type, props map[string]any, required *[]string) {
 			name = strings.ToLower(f.Name[:1]) + f.Name[1:]
 		}
 
-		prop := fieldSchema(f)
+		prop := fieldSchema(f, active)
 		if prop == nil {
 			continue
 		}
@@ -116,7 +121,7 @@ func parseJSONTag(tag string) (name string, opts jsonOpts) {
 	return
 }
 
-func fieldSchema(f reflect.StructField) map[string]any {
+func fieldSchema(f reflect.StructField, active map[reflect.Type]bool) map[string]any {
 	ft := f.Type
 	nullable := false
 	if ft.Kind() == reflect.Ptr {
@@ -131,7 +136,7 @@ func fieldSchema(f reflect.StructField) map[string]any {
 	}
 
 	if nullable {
-		elem := fieldSchemaForType(ft, f)
+		elem := fieldSchemaForType(ft, f, active)
 		if elem == nil {
 			return nil
 		}
@@ -143,10 +148,10 @@ func fieldSchema(f reflect.StructField) map[string]any {
 		}
 	}
 
-	return fieldSchemaForType(ft, f)
+	return fieldSchemaForType(ft, f, active)
 }
 
-func fieldSchemaForType(ft reflect.Type, f reflect.StructField) map[string]any {
+func fieldSchemaForType(ft reflect.Type, f reflect.StructField, active map[reflect.Type]bool) map[string]any {
 	// Detect uuid.UUID (which is type UUID [16]byte, so reflect.Kind is Array,
 	// not String) before the general kind switch so it gets {type:string,format:uuid}
 	// rather than falling into the default branch.
@@ -180,7 +185,7 @@ func fieldSchemaForType(ft reflect.Type, f reflect.StructField) map[string]any {
 		return map[string]any{"type": "boolean"}
 
 	case reflect.Slice:
-		elem := fieldSchemaForType(ft.Elem(), reflect.StructField{})
+		elem := fieldSchemaForType(ft.Elem(), reflect.StructField{}, active)
 		if elem == nil {
 			elem = map[string]any{}
 		}
@@ -190,7 +195,7 @@ func fieldSchemaForType(ft reflect.Type, f reflect.StructField) map[string]any {
 		}
 
 	case reflect.Struct:
-		return structSchema(ft)
+		return structSchema(ft, active)
 
 	case reflect.Interface:
 		// json.RawMessage, any and the like accept anything.
@@ -222,15 +227,21 @@ func stringSchema(ft reflect.Type, f reflect.StructField) map[string]any {
 	return s
 }
 
-func structSchema(ft reflect.Type) map[string]any {
+func structSchema(ft reflect.Type, active map[reflect.Type]bool) map[string]any {
 	// json.RawMessage is a []byte type, already handled above.
+
+	// The output inlines every type and has no definitions to point a $ref
+	// at, so a type the walk is already inside answers an open object.
+	if active[ft] {
+		return map[string]any{"type": "object"}
+	}
 
 	s := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{},
 	}
 	required := make([]string, 0)
-	walkStruct(ft, s["properties"].(map[string]any), &required)
+	walkStruct(ft, s["properties"].(map[string]any), &required, active)
 	if len(required) > 0 {
 		s["required"] = required
 	}
