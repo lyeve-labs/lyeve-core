@@ -253,6 +253,26 @@ func TestFirstPass_LeavesOutReferencesToOtherSchemas(t *testing.T) {
 	assert.Len(t, s.Fields, 4, "the bundle's own definition is left as it was")
 }
 
+// An index over a relation the first pass leaves out would name a field the
+// definition no longer has, so the first pass leaves the index out too.
+func TestFirstPass_LeavesOutIndexesOverARemovedField(t *testing.T) {
+	s := domain.Schema{
+		Name: "post",
+		Fields: []domain.SchemaField{
+			{Name: "handle", FieldType: "slug"},
+			{Name: "kind", FieldType: "text"},
+			relationField("author", "person", domain.RelBelongsTo),
+		},
+		Indexes: []domain.SchemaIndex{
+			{Fields: []string{"author", "handle"}, Unique: true},
+			{Fields: []string{"kind", "handle"}},
+		},
+	}
+	got := FirstPass(s)
+	assert.Equal(t, []domain.SchemaIndex{{Fields: []string{"kind", "handle"}}}, got.Indexes)
+	assert.Len(t, s.Indexes, 2, "the bundle's own definition is left as it was")
+}
+
 // A bundle exported from a type that uses the field catalog imports with
 // every key it carries, because ParseBundle refuses a key it does not know.
 func TestParseBundle_ReadsTheFieldCatalogKeys(t *testing.T) {
