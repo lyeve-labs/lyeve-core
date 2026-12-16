@@ -93,6 +93,8 @@ func TestInsertVersionStmt(t *testing.T) {
 	t.Run("mssql merges on no match", func(t *testing.T) {
 		sql, args := insertVersionStmt(table, "mssql", "001_initial")
 		assert.Contains(t, sql, "MERGE")
+		assert.Contains(t, sql, "WITH (HOLDLOCK)",
+			"without the range lock two claims of one version can both take the NOT MATCHED branch")
 		assert.Contains(t, sql, "WHEN NOT MATCHED THEN INSERT")
 		assert.Contains(t, sql, "@p1")
 		assert.Equal(t, []any{"001_initial"}, args)

@@ -96,39 +96,6 @@ func TestInMemoryLockout_Counts_WindowExpiry(t *testing.T) {
 	assert.Equal(t, 0, count, "should see 0 after window expired")
 }
 
-func TestInMemoryLockout_ResetFailedAttempts(t *testing.T) {
-	t.Parallel()
-
-	l := NewInMemoryLockout(5, 15*time.Minute)
-	uid := uuid.New()
-
-	for i := 0; i < 5; i++ {
-		_ = reserveErr(l.ReserveAttempt(context.Background(), uid, noLimit))
-	}
-
-	count, err := lockoutCount(l, uid)
-	require.NoError(t, err)
-	assert.Equal(t, 5, count, "should see 5 failures before reset")
-
-	l.ResetFailedAttempts(uid)
-
-	count, err = lockoutCount(l, uid)
-	require.NoError(t, err)
-	assert.Equal(t, 0, count, "should see 0 after reset")
-}
-
-// Resetting a user that was never tracked should not panic.
-func TestInMemoryLockout_ResetFailedAttempts_UnknownUser(t *testing.T) {
-	t.Parallel()
-
-	l := NewInMemoryLockout(5, 15*time.Minute)
-	uid := uuid.New()
-
-	assert.NotPanics(t, func() {
-		l.ResetFailedAttempts(uid)
-	})
-}
-
 func TestInMemoryLockout_PerUserIsolation(t *testing.T) {
 	t.Parallel()
 
@@ -204,29 +171,6 @@ func TestInMemoryLockout_ExpiredEntriesArePruned(t *testing.T) {
 	count, err = lockoutCount(l, uid)
 	require.NoError(t, err)
 	assert.Equal(t, 1, count, "fresh window after pruning should start at count 1")
-}
-
-// ResetFailedAttempts removes the entry from the map rather than zeroing.
-func TestInMemoryLockout_ResetDeletesEntry(t *testing.T) {
-	t.Parallel()
-
-	l := NewInMemoryLockout(5, 15*time.Minute)
-	uid := uuid.New()
-
-	for i := 0; i < 3; i++ {
-		_ = reserveErr(l.ReserveAttempt(context.Background(), uid, noLimit))
-	}
-
-	l.ResetFailedAttempts(uid)
-
-	count, err := lockoutCount(l, uid)
-	require.NoError(t, err)
-	assert.Equal(t, 0, count)
-
-	l.mu.Lock()
-	_, exists := l.entries[uid]
-	l.mu.Unlock()
-	assert.False(t, exists, "entry should be deleted after ResetFailedAttempts")
 }
 
 // Of many concurrent reservations exactly the limit are counted, so only

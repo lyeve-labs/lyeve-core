@@ -138,7 +138,7 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	// passwords cannot all read a count under the limit and all be checked.
 	// The public rate limiter bounds throughput, not attempts, so this count is
 	// what limits guessing on this endpoint.
-	lock, reserved, lerr := h.reservePasswordAttempt(r, user.ID)
+	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
 	if lerr != nil {
 		slog.Warn("lockout check failed in Token, failing closed", "err", lerr, "user_id", user.ID)
 		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DummyBcryptHash, body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded

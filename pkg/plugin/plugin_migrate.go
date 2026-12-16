@@ -381,7 +381,7 @@ func insertVersionStmt(tableName, dialect, version string) (string, []any) {
 			tableName, tableName,
 		), []any{version, version}
 	case "mssql":
-		return fmt.Sprintf("MERGE %s AS t USING (VALUES (@p1)) AS s(version) ON t.version = s.version WHEN NOT MATCHED THEN INSERT (version, completed) VALUES (s.version, 0);", tableName),
+		return fmt.Sprintf("MERGE %s WITH (HOLDLOCK) AS t USING (VALUES (@p1)) AS s(version) ON t.version = s.version WHEN NOT MATCHED THEN INSERT (version, completed) VALUES (s.version, 0);", tableName),
 			[]any{version}
 	default:
 		return fmt.Sprintf("INSERT INTO %s (version, completed) VALUES ($1, 0) ON CONFLICT (version) DO NOTHING", tableName),

@@ -83,6 +83,7 @@ func (s *DeviceLoginStore) one(ctx context.Context, what, where string, args ...
 // comes back as the driver's unique violation, which the caller retries with
 // fresh codes.
 func (s *DeviceLoginStore) Create(ctx context.Context, d *domain.DeviceLogin) error {
+	// lyeve:cross-tenant sys_device_logins a pending sign-in has no tenant until an admin approves it
 	if _, err := s.pool.Exec(ctx,
 		`INSERT INTO sys_device_logins (id, device_code_hash, user_code, client_name, requester_ip,
 			requester_net, status, poll_interval, created_at, expires_at)
@@ -97,6 +98,7 @@ func (s *DeviceLoginStore) Create(ctx context.Context, d *domain.DeviceLogin) er
 // CountPendingFrom returns how many unexpired pending requests the network
 // key (DeviceLogin.RequesterNet) has open.
 func (s *DeviceLoginStore) CountPendingFrom(ctx context.Context, net string, now time.Time) (int, error) {
+	// lyeve:cross-tenant sys_device_logins the cap on one network's pending sign-ins holds before any tenant exists
 	return s.count(ctx, "count pending device logins",
 		`SELECT COUNT(*) FROM sys_device_logins WHERE requester_net = $1 AND status = $2 AND expires_at > $3`,
 		net, domain.DeviceLoginPending, now.UTC())
@@ -105,6 +107,7 @@ func (s *DeviceLoginStore) CountPendingFrom(ctx context.Context, net string, now
 // CountPending returns how many unexpired pending requests the install holds
 // in all.
 func (s *DeviceLoginStore) CountPending(ctx context.Context, now time.Time) (int, error) {
+	// lyeve:cross-tenant sys_device_logins the cap on pending sign-ins is per install, and only the count is read
 	return s.count(ctx, "count pending device logins",
 		`SELECT COUNT(*) FROM sys_device_logins WHERE status = $1 AND expires_at > $2`,
 		domain.DeviceLoginPending, now.UTC())
@@ -156,6 +159,7 @@ func (s *DeviceLoginStore) Approve(ctx context.Context, id, userID uuid.UUID, te
 // Deny refuses the request. domain.ErrConflict when it was decided or expired
 // since it was read.
 func (s *DeviceLoginStore) Deny(ctx context.Context, id uuid.UUID, at time.Time) error {
+	// lyeve:cross-tenant sys_device_logins the id is the one the caller's secret user code found, and only an undecided request, which has no tenant yet, matches
 	res, err := s.pool.Exec(ctx,
 		`UPDATE sys_device_logins SET status = $1 WHERE id = $2 AND status = $3 AND expires_at > $4`,
 		domain.DeviceLoginDenied, id, domain.DeviceLoginPending, at.UTC())
@@ -169,6 +173,7 @@ func (s *DeviceLoginStore) Deny(ctx context.Context, id uuid.UUID, at time.Time)
 // notAfter, and reports whether it did. False means the device polled too
 // soon, and nothing was written.
 func (s *DeviceLoginStore) MarkPolled(ctx context.Context, id uuid.UUID, at, notAfter time.Time) (bool, error) {
+	// lyeve:cross-tenant sys_device_logins by the id the device code's hash resolved, which is the device's only credential
 	res, err := s.pool.Exec(ctx,
 		`UPDATE sys_device_logins SET last_polled_at = $1
 		 WHERE id = $2 AND (last_polled_at IS NULL OR last_polled_at <= $3)`,
@@ -186,6 +191,7 @@ func (s *DeviceLoginStore) MarkPolled(ctx context.Context, id uuid.UUID, at, not
 // SlowDown records a poll that came too soon: the poll time moves to at and
 // the interval grows by step seconds, to at most limit.
 func (s *DeviceLoginStore) SlowDown(ctx context.Context, id uuid.UUID, at time.Time, step, limit int) error {
+	// lyeve:cross-tenant sys_device_logins by the id the device code's hash resolved, which is the device's only credential
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE sys_device_logins SET last_polled_at = $1,
 			poll_interval = CASE WHEN poll_interval + $2 > $3 THEN $3 ELSE poll_interval + $2 END
@@ -200,6 +206,7 @@ func (s *DeviceLoginStore) SlowDown(ctx context.Context, id uuid.UUID, at time.T
 // domain.ErrConflict when it was not approved, including when another
 // exchange used it first.
 func (s *DeviceLoginStore) MarkUsed(ctx context.Context, id uuid.UUID) error {
+	// lyeve:cross-tenant sys_device_logins by the id the device code's hash resolved, and only one exchange can move an approved request to used
 	res, err := s.pool.Exec(ctx,
 		`UPDATE sys_device_logins SET status = $1 WHERE id = $2 AND status = $3`,
 		domain.DeviceLoginUsed, id, domain.DeviceLoginApproved)
@@ -213,6 +220,7 @@ func (s *DeviceLoginStore) MarkUsed(ctx context.Context, id uuid.UUID) error {
 // reports how many went.
 func (s *DeviceLoginStore) Prune(ctx context.Context, before time.Time, limit int) (int64, error) {
 	var q string
+	// lyeve:cross-tenant sys_device_logins retention sweep of every tenant's expired sign-ins, run on a timer and at each start with no request tenant
 	switch s.pool.Engine() {
 	case "mysql":
 		q = `DELETE FROM sys_device_logins WHERE expires_at < $1 ORDER BY expires_at LIMIT $2`

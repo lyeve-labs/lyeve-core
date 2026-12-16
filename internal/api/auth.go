@@ -193,9 +193,10 @@ func (h *AuthHandler) WithSharedLockoutBackend(backend core.CacheBackend) {
 // the step-up counter for a step-up, and one against the account from every
 // network.
 type passwordAttempt struct {
-	narrowKey uuid.UUID
-	narrow    Reservation
-	account   Reservation
+	narrowKey  uuid.UUID
+	narrow     Reservation
+	accountKey uuid.UUID
+	account    Reservation
 	// failures and limit are the count and the limit that refused the
 	// attempt, for the line that reports a lockout.
 	failures, limit int
@@ -211,8 +212,12 @@ type passwordAttempt struct {
 //
 // It reports false when either count is at its limit. An attempt the
 // ceiling refuses gives back its network attempt, which was never checked.
-func (h *AuthHandler) reservePasswordAttempt(r *http.Request, userID uuid.UUID) (passwordAttempt, bool, error) {
-	return h.reserveAttempt(r.Context(), userID, networkAttemptKey(userID, requesterNet(clientIP(r))))
+//
+// Both counts belong to the account's current password (see
+// credentialAttemptKey), so a reset lifts them.
+func (h *AuthHandler) reservePasswordAttempt(r *http.Request, u *domain.User) (passwordAttempt, bool, error) {
+	account := credentialAttemptKey(u)
+	return h.reserveAttempt(r.Context(), u.ID, account, networkAttemptKey(account, requesterNet(clientIP(r))))
 }
 
 // reserveStepUpAttempt counts one password step-up before the password is
@@ -221,12 +226,13 @@ func (h *AuthHandler) reservePasswordAttempt(r *http.Request, userID uuid.UUID) 
 // reaches a step-up, so an outsider cannot spend its count, and counting it
 // per network would let a stolen session guess five times from every network
 // it switched to.
-func (h *AuthHandler) reserveStepUpAttempt(ctx context.Context, userID uuid.UUID) (passwordAttempt, bool, error) {
-	return h.reserveAttempt(ctx, userID, stepUpAttemptKey(userID))
+func (h *AuthHandler) reserveStepUpAttempt(ctx context.Context, u *domain.User) (passwordAttempt, bool, error) {
+	account := credentialAttemptKey(u)
+	return h.reserveAttempt(ctx, u.ID, account, stepUpAttemptKey(account))
 }
 
-func (h *AuthHandler) reserveAttempt(ctx context.Context, userID, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
-	a := passwordAttempt{narrowKey: narrowKey}
+func (h *AuthHandler) reserveAttempt(ctx context.Context, userID, accountKey, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
+	a := passwordAttempt{narrowKey: narrowKey, accountKey: accountKey}
 	if h.lockoutChecker == nil {
 		return a, true, nil
 	}
@@ -237,7 +243,7 @@ func (h *AuthHandler) reserveAttempt(ctx context.Context, userID, narrowKey uuid
 		a.failures, a.limit = a.narrow.Count, h.MaxFailedAttempts
 		return a, false, err
 	}
-	a.account, ok, err = h.lockoutChecker.ReserveAttempt(ctx, userID, accountAttemptCeiling)
+	a.account, ok, err = h.lockoutChecker.ReserveAttempt(ctx, a.accountKey, accountAttemptCeiling)
 	if err != nil || !ok {
 		h.releaseReservation(ctx, userID, a.narrowKey, a.narrow)
 		a.failures, a.limit = a.account.Count, accountAttemptCeiling
@@ -254,7 +260,7 @@ func (h *AuthHandler) releasePasswordAttempt(ctx context.Context, userID uuid.UU
 		return
 	}
 	h.releaseReservation(ctx, userID, a.narrowKey, a.narrow)
-	h.releaseReservation(ctx, userID, userID, a.account)
+	h.releaseReservation(ctx, userID, a.accountKey, a.account)
 }
 
 func (h *AuthHandler) releaseReservation(ctx context.Context, userID, key uuid.UUID, r Reservation) {

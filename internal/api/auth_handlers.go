@@ -297,7 +297,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// same step that reads the count, so concurrent wrong passwords cannot all
 	// read a count under the limit and all be checked. A correct password
 	// gives back its own attempt below.
-	lock, reserved, lerr := h.reservePasswordAttempt(r, user.ID)
+	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
 	if lerr != nil {
 		slog.Warn("lockout check failed, failing closed", "err", lerr, "user_id", user.ID)
 		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DummyBcryptHash, body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
