@@ -337,7 +337,7 @@ var translations = map[Code]map[string]string{
 	},
 	CodeSchemaValidationSlug: {
 		"en": "The field {field} must hold lowercase letters and digits joined by single hyphens.",
-		"fr": "Le champ {field} doit contenir des lettres minuscules et des chiffres reliés par des traits d'union simples.",
+		"fr": "Le champ {field} doit contenir des lettres minuscules et des chiffres séparés par un seul trait d'union.",
 	},
 }
 

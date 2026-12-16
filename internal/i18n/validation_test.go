@@ -112,7 +112,7 @@ func TestLocalizeValidation_FieldCatalogCodes(t *testing.T) {
 		{
 			core.SchemaValidationError{Field: "handle", Code: "SCHEMA_VALIDATION_SLUG", Rule: "slug"},
 			"The field handle must hold lowercase letters and digits joined by single hyphens.",
-			"Le champ handle doit contenir des lettres minuscules et des chiffres reliés par des traits d'union simples.",
+			"Le champ handle doit contenir des lettres minuscules et des chiffres séparés par un seul trait d'union.",
 		},
 	} {
 		en := LocalizeValidation(LocaleEN, []core.SchemaValidationError{tc.e})
