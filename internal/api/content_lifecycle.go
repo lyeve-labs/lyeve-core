@@ -214,6 +214,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	restored = keepReadOnly(sc, restored, existing.Data)
 	if err := coerceEveryNumber(sc, restored); err != nil {
 		httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "the revision holds a number out of range")
 		return
@@ -238,6 +239,25 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	}
 	item.Data = mask(item.Data)
 	respond(w, http.StatusOK, item)
+}
+
+// keepReadOnly gives every read-only field of restored the entry's current
+// value, and leaves the field out where the entry holds none. A read-only
+// value is set once, so a restore keeps it. The rules read a restore as an
+// update and would refuse a revision taken before the value was set.
+func keepReadOnly(sc *core.Schema, restored, current map[string]any) map[string]any {
+	out := maps.Clone(restored)
+	for _, f := range sc.Fields {
+		if !f.ReadOnly {
+			continue
+		}
+		if v, ok := current[f.Name]; ok && v != nil {
+			out[f.Name] = v
+		} else {
+			delete(out, f.Name)
+		}
+	}
+	return out
 }
 
 // contentStreamHeartbeat is how often a change stream with nothing to send
