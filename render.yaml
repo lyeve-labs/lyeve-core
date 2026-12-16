@@ -37,8 +37,9 @@ services:
           property: host
 
   # The engine, from the published image (see engine/Dockerfile). The disk
-  # keeps its signing key, so a redeploy does not sign everyone out, and the
-  # media uploaded to it.
+  # keeps its signing key and the media uploaded to it. Refresh tokens live
+  # in memory, so after a redeploy each person signs in again once their
+  # access token expires.
   - type: pserv
     name: lyeve-engine
     runtime: docker
