@@ -157,16 +157,39 @@ func Dependencies(s domain.Schema) []string {
 // pass runs. A relation to the schema itself is kept, because its table is the
 // one being created. The second pass applies the full definition once every
 // table exists, which adds the relations as a change to an existing table.
+//
+// An index over a relation that is left out is left out with it, because it
+// would name a field the definition no longer has. The second pass adds it.
 func FirstPass(s domain.Schema) domain.Schema {
 	out := s
 	out.Fields = make([]domain.SchemaField, 0, len(s.Fields))
+	removed := map[string]struct{}{}
 	for _, f := range s.Fields {
 		if f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name {
+			removed[f.Name] = struct{}{}
 			continue
 		}
 		out.Fields = append(out.Fields, f)
 	}
+	if len(removed) == 0 || len(s.Indexes) == 0 {
+		return out
+	}
+	out.Indexes = make([]domain.SchemaIndex, 0, len(s.Indexes))
+	for _, idx := range s.Indexes {
+		if !indexNamesAny(idx, removed) {
+			out.Indexes = append(out.Indexes, idx)
+		}
+	}
 	return out
+}
+
+func indexNamesAny(idx domain.SchemaIndex, names map[string]struct{}) bool {
+	for _, f := range idx.Fields {
+		if _, ok := names[f]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Ordered returns the bundle's schemas arranged so that every schema follows

@@ -41,12 +41,28 @@ type Schema struct {
 	// CustomValidators registers user-defined validation functions by name.
 	// Custom rules in ValidationRule reference these names via rule="custom:<name>".
 	CustomValidators []CustomValidator `json:"custom_validators,omitempty"`
+
+	// Indexes are indexes over two or more fields, each built as the schema
+	// engine builds a field's own index. One marked Unique refuses a second
+	// entry holding the same values in all of its fields. It generates DDL.
+	Indexes []SchemaIndex `json:"indexes,omitempty"`
+
+	// FormatVersion names the version of this definition format a request
+	// was written for. Absent means the current one. It generates no DDL.
+	FormatVersion int `json:"format_version,omitempty"`
+}
+
+// SchemaIndex is an index a Schema declares over two or more of its fields,
+// in the order they are given.
+type SchemaIndex struct {
+	Fields []string `json:"fields"`
+	Unique bool     `json:"unique,omitempty"`
 }
 
 // SchemaField is one column or property within a Schema.
 type SchemaField struct {
 	Name      string `json:"name"`
-	FieldType string `json:"field_type"` // text, number, integer, decimal, boolean, datetime, json, relation, media, email, uid
+	FieldType string `json:"field_type"` // text, slug, number, integer, decimal, boolean, datetime, json, relation, media, email, uid
 	Required  bool   `json:"required"`
 	Unique    bool   `json:"unique"`
 	Indexed   bool   `json:"indexed"`
@@ -104,6 +120,30 @@ type SchemaField struct {
 	// NoAI keeps the field away from every AI provider: an assistant never
 	// reads its value and never fills it. It generates no DDL.
 	NoAI bool `json:"no_ai,omitempty"`
+
+	// Options are the values a text field may hold, so a client can offer
+	// them as a choice and a write holding any other value is refused. It
+	// generates no DDL.
+	Options []string `json:"options,omitempty"`
+
+	// Source names the text field a slug field is built from when a create
+	// leaves the slug empty. An update never rebuilds it, so an address
+	// built from the slug keeps working. It generates no DDL.
+	Source string `json:"source,omitempty"`
+
+	// ReadOnly fixes the field's value once the entry exists: a create may
+	// set it or take its default, and an update that changes it is refused.
+	// It generates no DDL.
+	ReadOnly bool `json:"read_only,omitempty"`
+
+	// Fields declares what a json field holds: an object with these fields,
+	// or with Repeatable a list of such objects. Every write is checked
+	// against them. The column stays json, so it generates no DDL.
+	Fields []SchemaField `json:"fields,omitempty"`
+
+	// Repeatable makes a json field with Fields hold a list of objects
+	// rather than one. It generates no DDL.
+	Repeatable bool `json:"repeatable,omitempty"`
 }
 
 // ValidationRule is a single field-level constraint.

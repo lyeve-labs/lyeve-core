@@ -763,6 +763,16 @@ func TestDelivery_FilterValueIsCheckedByType(t *testing.T) {
 	})
 }
 
+// A slug is text a server built, so delivery filters on it as it does on
+// text and takes the value as written.
+func TestDelivery_SlugFiltersAsText(t *testing.T) {
+	f := core.SchemaField{Name: "handle", FieldType: "slug", Source: "title"}
+	require.True(t, deliveryFilterable(f))
+	v, ok := deliveryFilterValue(f, "a-first-post")
+	require.True(t, ok)
+	assert.Equal(t, "a-first-post", v)
+}
+
 // An id in any spelling but the canonical one answers 404, so one entry has
 // one URL.
 func TestDelivery_NonCanonicalIDAnswersNotFound(t *testing.T) {
