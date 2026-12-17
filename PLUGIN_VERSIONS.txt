@@ -68,6 +68,6 @@ lyeve-plugin-search = 1679d7a8adcaac93b80c03982584b109c453078d
 lyeve-plugin-storage = fc068d81a024e6d6d4e6e40f3a80bd608ff607a7
 lyeve-plugin-synthetic-monitoring = 3b321138b85e2ef2faee3623a50703358996c515
 lyeve-plugin-telemetry = 2d4a0a11017f957ca684fecfff79d3846e3833a6
-lyeve-plugin-usage = 667ab0e01e200fdecda8ab56fac4332eca5788f1
+lyeve-plugin-usage = 3145e69abbd1f9abc389f8516fdb771f79feaed3
 lyeve-plugin-waf = 1614892ac01479918f94103a978c7c8eac3f986b
 lyeve-plugin-webhook = 1c83a90fac2b8056fa9f5f66cffb4f634d38c4fa
