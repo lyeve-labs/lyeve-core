@@ -117,6 +117,18 @@ func Run(ctx context.Context) error {
 	return RunWithOptions(ctx, Options{})
 }
 
+// maxRequestHeaderBytes caps the request line and headers on the engine's
+// listeners. Go's default is 1 MB, which lets a query string that size reach
+// every middleware and handler before any of them can refuse it. The largest
+// real requests measure well under it: a browser sending every console cookie
+// with a full remembered list view is 6.5 KB, a signed console call 1.9 KB,
+// an OIDC callback with a long code 2.3 KB, a signed SAML redirect 4.7 KB,
+// and a delivery list filtering four fields by 50 ids each 13.5 KB. The
+// delivery grammar's ceiling, four filters of 50 values at 255 characters, is
+// 57 KB, so 64 KiB leaves room for it too. Go reads 4 KiB past the cap before
+// it answers 431.
+const maxRequestHeaderBytes = 64 << 10
+
 // RunWithOptions executes the full LyEve CMS boot path:
 //
 //  1. Load config from the environment
@@ -1484,7 +1496,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		// a consequence of another setting, and caps the header block so a
 		// sender cannot spend the read budget on headers alone.
 		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		MaxHeaderBytes:    maxRequestHeaderBytes,
 		TLSConfig:         listenerTLS,
 	}
 	apiSrv := &http.Server{
@@ -1499,7 +1511,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		// a consequence of another setting, and caps the header block so a
 		// sender cannot spend the read budget on headers alone.
 		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		MaxHeaderBytes:    maxRequestHeaderBytes,
 		TLSConfig:         listenerTLS,
 	}
 
