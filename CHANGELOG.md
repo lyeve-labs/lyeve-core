@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - The bundled plugins move to releases that carry this week's security fixes. Among them, a GraphQL query whose fragments spread each other in a cycle no longer stops the engine, and a console role that may read a content type but not update it sees only published entries, never drafts or archived entries.
+- **Breaking:** through the search plugin release this engine pins, setting a public search rule whose field list or condition names a field the content type marks private is refused with 422, naming the field. A condition on such a field let an anonymous caller learn which entries hold the listed values. A rule stored before keeps its names and is filtered when applied, and a condition on a field turned private admits no entry until the rule changes.
 
 ### Added
 
@@ -28,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The Render Blueprint trusts Render's private network for the visitor address, so the engine counts each visitor on their own. Behind Render's proxy every visitor counted as the proxy, so one busy client could use up the per-address limits for everyone.
 - The engine refuses a request whose request line and headers pass 64 KiB with 431 Request Header Fields Too Large, where it read up to 1 MB. The limit holds on both APIs and in stateless mode, and no setting changes it. Real requests stay far below it.
 - The logging plugin is granted the event bus, so its alert rules count refused content writes. Its subscription received nothing, so an alert on refused writes never fired, and each start logged a denied capability.
+- Through the search plugin release this engine pins, a console search that names a content type asks the access rules about that type alone. Since 0.63.0 it asked about every type the tenant defines, so it slowed with each type a tenant added. A search that names no type, or asks for facets, still asks about every type.
 
 ## [0.67.0] - 2026-12-16
 
