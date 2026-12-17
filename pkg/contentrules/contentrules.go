@@ -52,6 +52,44 @@ func ValidatePatch(ctx context.Context, host core.Host, sc *core.Schema, patch, 
 	return i18n.LocalizeValidation(i18n.LocaleFromCtx(ctx), errs), nil
 }
 
+// CheckCreate answers what PrepareCreate answers, for a caller that only
+// checks a body and writes nothing, such as a dry run. The registered
+// engine's rules record nothing for it, so a refusal it finds is not counted
+// as a refused write. An engine whose rules offer no such check is asked
+// through PrepareCreate instead, and an engine that counts refused writes
+// then counts this one too.
+func CheckCreate(ctx context.Context, host core.Host, sc *core.Schema, data map[string]any) (map[string]any, []core.SchemaValidationError, error) {
+	rules := rulesOf(host)
+	check := rules.PrepareCreate
+	if c, ok := rules.(core.ContentRulesChecker); ok {
+		check = c.CheckCreate
+	}
+	data, errs, err := check(ctx, sc, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, i18n.LocalizeValidation(i18n.LocaleFromCtx(ctx), errs), nil
+}
+
+// CheckPatch answers what ValidatePatch answers, for a caller that only
+// checks a partial update and writes nothing. The registered engine's rules
+// record nothing for it, so a refusal it finds is not counted as a refused
+// write. An engine whose rules offer no such check is asked through
+// ValidatePatch instead, and an engine that counts refused writes then counts
+// this one too.
+func CheckPatch(ctx context.Context, host core.Host, sc *core.Schema, patch, current map[string]any) ([]core.SchemaValidationError, error) {
+	rules := rulesOf(host)
+	check := rules.ValidatePatch
+	if c, ok := rules.(core.ContentRulesChecker); ok {
+		check = c.CheckPatch
+	}
+	errs, err := check(ctx, sc, patch, current)
+	if err != nil {
+		return nil, err
+	}
+	return i18n.LocalizeValidation(i18n.LocaleFromCtx(ctx), errs), nil
+}
+
 // ShapeValues answers the values to store for a create or a partial update,
 // as the Content API's store shapes them before it writes: a rich_text field's
 // value comes back in the form the registered engine stores it. A writer that

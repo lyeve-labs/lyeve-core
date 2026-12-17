@@ -10,6 +10,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/i18n"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/plugintest"
 )
 
 // cannedRules answers every write with the same failures, and records what it
@@ -110,6 +111,15 @@ func TestContentRules_RefuseWithoutAnEngine(t *testing.T) {
 			errs, err = ValidatePatch(context.Background(), host, &core.Schema{}, map[string]any{"title": "x"}, nil)
 			assert.ErrorIs(t, err, core.ErrNoContentRules)
 			assert.Nil(t, errs)
+
+			data, errs, err = CheckCreate(context.Background(), host, &core.Schema{}, map[string]any{"title": "x"})
+			assert.ErrorIs(t, err, core.ErrNoContentRules)
+			assert.Nil(t, data)
+			assert.Nil(t, errs)
+
+			errs, err = CheckPatch(context.Background(), host, &core.Schema{}, map[string]any{"title": "x"}, nil)
+			assert.ErrorIs(t, err, core.ErrNoContentRules)
+			assert.Nil(t, errs)
 		})
 	}
 }
@@ -120,4 +130,89 @@ func TestPrepareCreate_EngineErrorRefusesTheWrite(t *testing.T) {
 	assert.ErrorIs(t, err, boom)
 	assert.Nil(t, data)
 	assert.Nil(t, errs)
+}
+
+// countingRules is a schema engine whose rules count every write they refuse,
+// and judge a check without counting it.
+type countingRules struct {
+	core.SchemaEngine
+	writes, checks int
+}
+
+func (c *countingRules) PrepareCreate(_ context.Context, _ *core.Schema, data map[string]any) (map[string]any, []core.SchemaValidationError, error) {
+	c.writes++
+	return data, required, nil
+}
+
+func (c *countingRules) ValidatePatch(context.Context, *core.Schema, map[string]any, map[string]any) ([]core.SchemaValidationError, error) {
+	c.writes++
+	return required, nil
+}
+
+func (c *countingRules) CheckCreate(_ context.Context, _ *core.Schema, data map[string]any) (map[string]any, []core.SchemaValidationError, error) {
+	c.checks++
+	return data, required, nil
+}
+
+func (c *countingRules) CheckPatch(context.Context, *core.Schema, map[string]any, map[string]any) ([]core.SchemaValidationError, error) {
+	c.checks++
+	return required, nil
+}
+
+// writeOnlyRules is a schema engine whose rules offer no check, so every
+// question reaches the methods that count.
+type writeOnlyRules struct {
+	core.SchemaEngine
+	writes int
+}
+
+func (w *writeOnlyRules) PrepareCreate(_ context.Context, _ *core.Schema, data map[string]any) (map[string]any, []core.SchemaValidationError, error) {
+	w.writes++
+	return data, required, nil
+}
+
+func (w *writeOnlyRules) ValidatePatch(context.Context, *core.Schema, map[string]any, map[string]any) ([]core.SchemaValidationError, error) {
+	w.writes++
+	return required, nil
+}
+
+func checksBoth(t *testing.T, host core.Host) {
+	t.Helper()
+	data, errs, err := CheckCreate(context.Background(), host, &core.Schema{}, map[string]any{"title": ""})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"title": ""}, data)
+	require.Len(t, errs, 1)
+	assert.Equal(t, "The field title is required.", errs[0].Message)
+
+	errs, err = CheckPatch(context.Background(), host, &core.Schema{}, map[string]any{"title": ""}, nil)
+	require.NoError(t, err)
+	require.Len(t, errs, 1)
+	assert.Equal(t, "The field title is required.", errs[0].Message)
+}
+
+func TestCheck_IsNotCountedAsAWrite(t *testing.T) {
+	rules := &countingRules{}
+	checksBoth(t, rulesHost{rules: rules})
+	assert.Equal(t, 0, rules.writes)
+	assert.Equal(t, 2, rules.checks)
+}
+
+// Rules that offer no check still answer, through the methods a write uses.
+func TestCheck_FallsBackToTheWriteRules(t *testing.T) {
+	rules := &writeOnlyRules{}
+	checksBoth(t, rulesHost{rules: rules})
+	assert.Equal(t, 2, rules.writes)
+}
+
+// A plugin reads the rules through its scoped host, which reaches the engine
+// another plugin registered. The check has to arrive at that engine rather
+// than fall back on the way.
+func TestCheck_ReachesTheRegisteredEngineThroughAPluginHost(t *testing.T) {
+	base := plugintest.NewHost(t, nil)
+	engine := &countingRules{}
+	require.NoError(t, core.NewScopedHost(base, "owner", core.CapSchema).RegisterSchemaEngine(engine))
+
+	checksBoth(t, core.NewScopedHost(base, "reader", 0))
+	assert.Equal(t, 0, engine.writes)
+	assert.Equal(t, 2, engine.checks)
 }
