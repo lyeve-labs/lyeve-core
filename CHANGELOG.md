@@ -6,8 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- The bundled plugins move to releases that carry this week's security fixes. Among them, a GraphQL query whose fragments spread each other in a cycle no longer stops the engine, and a console role that may read a content type but not update it sees only published entries, never drafts or archived entries.
+
+### Added
+
+- A content type definition takes the field catalog keys. `options` lists the values a text field may hold, a `slug` field builds its value from the field its `source` names, `read_only` fixes a value once the entry exists, `fields` and `repeatable` declare the shape of a json field, `indexes` declares an index over two or more fields, and `format_version` names the definition format. Through the schema plugin release this engine pins, every write enforces them. A definition that names none of them reads and versions as before, and a configuration bundle that carries them now imports instead of being refused for an unknown key.
+- The content list and delivery routes filter on a slug field with the text operators.
+- A write refused by a `required_if`, read-only or slug rule reads as a sentence in the caller's locale, where it read as a bare code.
+- A Render Blueprint at the repository root deploys the engine, LyEve Console and a Render Postgres database behind one HTTPS address.
+
 ### Fixed
 
+- Restoring a revision keeps the current value of each read-only field. A revision taken before the value was set used to be refused for blanking it.
+- A value too large for an index entry answers 422 on PostgreSQL and SQL Server, where it answered 503 and invited a retry that could never succeed.
+- Importing content types that refer to each other in a cycle no longer fails on an index over a relation the first pass leaves out.
 - In production the engine refuses to start when LYEVE_AUDIT_HMAC_KEY is 64 characters that are not hexadecimal, such as a base64 key, as the production checklist says. Such a key used to pass the length check, and the audit log's hash chain then ran on a key of zeros. The refusal does not print the key.
 - Device sign-in can no longer be shut for the whole install by one caller. Each IPv6 /48 now holds at most 50 open requests beside the 10 each address or /64 holds, and past the install's ceiling of 1000 a network with no open request still starts one, where every caller was answered 503. Concurrent requests from one network no longer pass its limit together. Migration 014 adds the column the /48 limit counts by.
 - The outbound address guard refuses Azure's platform host, 168.63.129.16, and the IETF protocol assignments range, 192.0.0.0/24.
