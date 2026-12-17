@@ -49,10 +49,15 @@ const (
 	// as polling too fast.
 	deviceLoginPollSlack = 500 * time.Millisecond
 	// deviceLoginPendingPerAddress bounds the requests one address, or one
-	// IPv6 /64, can hold open, and deviceLoginPendingMax the install's total,
-	// so anonymous callers cannot fill the table from many addresses either.
+	// IPv6 /64, can hold open, and deviceLoginPendingPerBlock the requests one
+	// IPv6 /48 can, so the holder of a /48 cannot open ten in each of its /64s.
+	// The table is bounded by these, the TTL and the prune.
 	deviceLoginPendingPerAddress = 10
-	deviceLoginPendingMax        = 1000
+	deviceLoginPendingPerBlock   = 50
+	// deviceLoginPendingMax is the install's ceiling. Past it, a network that
+	// already holds an open request is refused, and one that holds none still
+	// starts one, so callers filling the table cannot shut out anyone else.
+	deviceLoginPendingMax = 1000
 	// deviceLoginPruneEvery is how often expired rows are cleared in the
 	// background, so an idle install does not keep them.
 	deviceLoginPruneEvery = 10 * time.Minute
@@ -149,30 +154,11 @@ func (h *deviceLoginHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	net := requesterNet(ip)
-	open, err := h.store.CountPendingFrom(ctx, net, now)
-	if err != nil {
-		httpx.StoreError(w, r, err, "Could not start the sign-in.")
-		return
-	}
-	if open >= deviceLoginPendingPerAddress {
-		httpx.ErrorReq(w, r, http.StatusTooManyRequests, "Too many sign-ins from this address are waiting for approval. Approve, deny or let them expire first.")
-		return
-	}
-	all, err := h.store.CountPending(ctx, now)
-	if err != nil {
-		httpx.StoreError(w, r, err, "Could not start the sign-in.")
-		return
-	}
-	if all >= deviceLoginPendingMax {
-		slog.WarnContext(logging.WithoutTenant(ctx), "device login refused: the install holds its limit of open requests", "open", all, "limit", deviceLoginPendingMax)
-		w.Header().Set("Retry-After", "60")
-		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "Too many sign-ins are waiting for approval. Try again in a few minutes.")
-		return
-	}
+	caps := db.DeviceLoginCaps{PerNet: deviceLoginPendingPerAddress, PerBlock: deviceLoginPendingPerBlock, Install: deviceLoginPendingMax}
 
-	// A taken code is a unique violation. Three draws in a row colliding
-	// means something other than chance, and the caller hears an outage.
+	// A taken code is a unique violation, which rolls the capped insert back
+	// whole. Three draws in a row colliding means something other than
+	// chance, and the caller hears an outage.
 	var started deviceLoginStarted
 	for attempt := 0; ; attempt++ {
 		deviceCode, userCode, err := newDeviceCodes()
@@ -186,13 +172,15 @@ func (h *deviceLoginHandler) Start(w http.ResponseWriter, r *http.Request) {
 			UserCode:       userCode,
 			ClientName:     name,
 			RequesterIP:    ip,
-			RequesterNet:   net,
+			RequesterNet:   requesterNet(ip),
+			RequesterBlock: requesterBlock(ip),
 			PollInterval:   deviceLoginInterval,
 			CreatedAt:      now,
 			ExpiresAt:      now.Add(deviceLoginTTL),
 		}
-		err = h.store.Create(ctx, row)
-		if err == nil {
+		err = h.store.CreateWithinCaps(ctx, row, caps)
+		switch {
+		case err == nil:
 			display := displayUserCode(userCode)
 			started = deviceLoginStarted{
 				DeviceCode:              deviceCode,
@@ -202,13 +190,25 @@ func (h *deviceLoginHandler) Start(w http.ResponseWriter, r *http.Request) {
 				ExpiresIn:               int(deviceLoginTTL / time.Second),
 				Interval:                deviceLoginInterval,
 			}
-			break
-		}
-		if httpx.StoreStatusFor(err) != http.StatusConflict || attempt == 2 {
+		case errors.Is(err, db.ErrDeviceLoginNetFull):
+			httpx.ErrorReq(w, r, http.StatusTooManyRequests, "Too many sign-ins from this address are waiting for approval. Approve, deny or let them expire first.")
+			return
+		case errors.Is(err, db.ErrDeviceLoginBlockFull):
+			httpx.ErrorReq(w, r, http.StatusTooManyRequests, "Too many sign-ins from this network are waiting for approval. Approve, deny or let them expire first.")
+			return
+		case errors.Is(err, db.ErrDeviceLoginInstallFull):
+			slog.WarnContext(logging.WithoutTenant(ctx), "device login refused: the install is past its ceiling of open requests", "limit", deviceLoginPendingMax)
+			w.Header().Set("Retry-After", "60")
+			httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "Too many sign-ins are waiting for approval. Try again in a few minutes.")
+			return
+		case httpx.StoreStatusFor(err) == http.StatusConflict && attempt < 2:
+			continue
+		default:
 			slog.WarnContext(logging.WithoutTenant(ctx), "device login create failed", "err", err, "attempt", attempt+1)
 			httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "Could not start the sign-in.")
 			return
 		}
+		break
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, started)
@@ -764,6 +764,17 @@ func normalizeUserCode(in string) (string, bool) {
 // routinely handed the whole prefix and could otherwise open requests from
 // as many addresses as it likes.
 func requesterNet(ip string) string {
+	return requesterPrefix(ip, 64)
+}
+
+// requesterBlock is the key the wider cap counts an address under: the
+// address itself for IPv4, and its /48 for IPv6, the size a provider
+// commonly hands one site.
+func requesterBlock(ip string) string {
+	return requesterPrefix(ip, 48)
+}
+
+func requesterPrefix(ip string, bits int) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
 		return ip
@@ -772,7 +783,7 @@ func requesterNet(ip string) string {
 	if addr.Is4() {
 		return addr.String()
 	}
-	prefix, err := addr.Prefix(64)
+	prefix, err := addr.Prefix(bits)
 	if err != nil {
 		return ip
 	}

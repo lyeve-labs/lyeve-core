@@ -25,7 +25,7 @@ type DeviceLoginStore struct{ pool DB }
 // NewDeviceLoginStore constructs a DeviceLoginStore backed by the given pool.
 func NewDeviceLoginStore(pool DB) *DeviceLoginStore { return &DeviceLoginStore{pool: pool} }
 
-const deviceLoginCols = `SELECT id, device_code_hash, user_code, client_name, requester_ip, requester_net, status,
+const deviceLoginCols = `SELECT id, device_code_hash, user_code, client_name, requester_ip, requester_net, requester_block, status,
 	user_id, tenant_id, token_version, poll_interval, created_at, expires_at, approved_at, last_polled_at
 	FROM sys_device_logins`
 
@@ -38,7 +38,7 @@ func (s *DeviceLoginStore) scan(row interface{ Scan(dest ...any) error }) (*doma
 		tv     sql.NullInt64
 	)
 	if err := row.Scan(scanUUID(engine, &d.ID), &d.DeviceCodeHash, &d.UserCode, &d.ClientName,
-		&d.RequesterIP, &d.RequesterNet, &d.Status, scanNullUUID(engine, &user), &tenant, &tv, &d.PollInterval,
+		&d.RequesterIP, &d.RequesterNet, &d.RequesterBlock, &d.Status, scanNullUUID(engine, &user), &tenant, &tv, &d.PollInterval,
 		&d.CreatedAt, &d.ExpiresAt, &d.ApprovedAt, &d.LastPolledAt); err != nil {
 		return nil, err
 	}
@@ -86,13 +86,68 @@ func (s *DeviceLoginStore) Create(ctx context.Context, d *domain.DeviceLogin) er
 	// lyeve:cross-tenant sys_device_logins a pending sign-in has no tenant until an admin approves it
 	if _, err := s.pool.Exec(ctx,
 		`INSERT INTO sys_device_logins (id, device_code_hash, user_code, client_name, requester_ip,
-			requester_net, status, poll_interval, created_at, expires_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			requester_net, requester_block, status, poll_interval, created_at, expires_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		d.ID, d.DeviceCodeHash, d.UserCode, d.ClientName, d.RequesterIP,
-		d.RequesterNet, domain.DeviceLoginPending, d.PollInterval, d.CreatedAt.UTC(), d.ExpiresAt.UTC()); err != nil {
+		d.RequesterNet, d.RequesterBlock, domain.DeviceLoginPending, d.PollInterval, d.CreatedAt.UTC(), d.ExpiresAt.UTC()); err != nil {
 		return fmt.Errorf("create device login: %w", err)
 	}
 	return nil
+}
+
+// DeviceLoginCaps are the open-request limits CreateWithinCaps holds.
+type DeviceLoginCaps struct {
+	// PerNet bounds one RequesterNet, and PerBlock one RequesterBlock.
+	PerNet   int
+	PerBlock int
+	// Install is a soft ceiling: past it, a network that already holds an
+	// open request is refused, and one that holds none still starts one.
+	Install int
+}
+
+// The refusals CreateWithinCaps answers, one per cap.
+var (
+	ErrDeviceLoginNetFull     = errors.New("device login: the network holds its limit of open requests")
+	ErrDeviceLoginBlockFull   = errors.New("device login: the wider network holds its limit of open requests")
+	ErrDeviceLoginInstallFull = errors.New("device login: the install is past its ceiling and the network already waits")
+)
+
+// CreateWithinCaps inserts d unless one of caps refuses it. The counts and the
+// insert run under a write lock named for d.RequesterBlock, which holds every
+// network inside it too, so concurrent requests from one network cannot all
+// pass a count taken before any of them inserted. The install count is read
+// under that lock as well, but requests from other blocks run beside it, so
+// the ceiling can be passed by as many blocks as start at once.
+func (s *DeviceLoginStore) CreateWithinCaps(ctx context.Context, d *domain.DeviceLogin, caps DeviceLoginCaps) error {
+	return SerializeWrite(ctx, s.pool, "device_login:"+d.RequesterBlock, func(ctx context.Context) error {
+		open, err := s.CountPendingFrom(ctx, d.RequesterNet, d.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if open >= caps.PerNet {
+			return ErrDeviceLoginNetFull
+		}
+		// lyeve:cross-tenant sys_device_logins the cap on one wider network's pending sign-ins holds before any tenant exists
+		inBlock, err := s.count(ctx, "count pending device logins",
+			`SELECT COUNT(*) FROM sys_device_logins WHERE requester_block = $1 AND status = $2 AND expires_at > $3`,
+			d.RequesterBlock, domain.DeviceLoginPending, d.CreatedAt.UTC())
+		if err != nil {
+			return err
+		}
+		if inBlock >= caps.PerBlock {
+			return ErrDeviceLoginBlockFull
+		}
+		if open > 0 {
+			all, err := s.CountPending(ctx, d.CreatedAt)
+			if err != nil {
+				return err
+			}
+			if all >= caps.Install {
+				return ErrDeviceLoginInstallFull
+			}
+		}
+		return s.Create(ctx, d)
+	})
 }
 
 // CountPendingFrom returns how many unexpired pending requests the network
