@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 
@@ -31,5 +32,29 @@ func TestCapPolicy_GoroutineEngineReachesItsSettingsTable(t *testing.T) {
 	sh := core.NewScopedHost(inner, "goroutine-engine", plugin.CapPolicy("goroutine-engine"))
 	if sh.MigrationDB() != inner.db {
 		t.Error("goroutine-engine's scoped host withholds the migration handle")
+	}
+}
+
+// The logging plugin counts refused content writes on every tenant to feed
+// its event alert rules. Without the hooks grant its scoped host hands it a
+// bus that accepts the subscription and delivers nothing, so an alert on
+// refused writes never fires.
+func TestCapPolicy_LoggingReceivesRefusedWrites(t *testing.T) {
+	plugin.SetCapPolicy(capPolicy)
+
+	inner := mockhost.New(t)
+	sh := core.NewScopedHost(inner.Host(), "logging", plugin.CapPolicy("logging"))
+	received := 0
+	sh.Hooks().Subscribe("*", core.EventType("content.validation_refused"), func(context.Context, core.Event) error {
+		received++
+		return nil
+	})
+
+	ev := core.Event{Type: core.EventType("content.validation_refused"), Schema: "articles", TenantID: "acme"}
+	if err := inner.Hooks().Publish(context.Background(), ev); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if received != 1 {
+		t.Errorf("logging's subscription received %d refused writes, want 1", received)
 	}
 }
