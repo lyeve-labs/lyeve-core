@@ -913,6 +913,38 @@ func TestValidateProduction_AuditHMACKey_Valid(t *testing.T) {
 	}
 }
 
+func TestValidateProduction_AuditHMACKey_MustDecodeAsHex(t *testing.T) {
+	cfg := func(key string) *Config {
+		return &Config{
+			Environment:   "production",
+			DatabaseURL:   "postgres://myapp:***@db.internal/mydb?sslmode=require",
+			JWTSecret:     "a-very-long-secret-key-that-is-secure",
+			EncryptionKey: "separate-encryption-key-value-sk32",
+			SecureCookie:  true,
+			CORSOrigins:   []string{"https://app.example.com"},
+			RateLimitRPS:  100,
+			AuditHMACKey:  key,
+		}
+	}
+	// What openssl rand -base64 48 prints: 64 characters, 48 bytes.
+	base64Key := "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2"
+	if len(base64Key) != 64 {
+		t.Fatalf("fixture is %d characters, want 64", len(base64Key))
+	}
+	err := cfg(base64Key).ValidateProduction()
+	if err == nil || !contains(err.Error(), "LYEVE_AUDIT_HMAC_KEY") {
+		t.Fatalf("a 64-character base64 key passed: %v", err)
+	}
+	if contains(err.Error(), base64Key) {
+		t.Errorf("the error prints the key: %s", err)
+	}
+
+	err = cfg("0123456789ABCDEFabcdef0123456789abcdef0123456789abcdef0123456789").ValidateProduction()
+	if err != nil && contains(err.Error(), "LYEVE_AUDIT_HMAC_KEY") {
+		t.Errorf("a valid hex key was refused: %v", err)
+	}
+}
+
 // Production fail-closed: rate limiter disabled
 
 func TestValidateProduction_RateLimitRPS_Unset(t *testing.T) {
