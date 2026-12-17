@@ -62,6 +62,20 @@ func TestValidateURL_RejectsIMDS(t *testing.T) {
 	require.Contains(t, err.Error(), "169.254")
 }
 
+func TestValidateURL_RejectsCloudHostAddresses(t *testing.T) {
+	defer withResolver(mockResolver(nil))()
+	for _, u := range []string{
+		"http://168.63.129.16/machine?comp=goalstate",
+		"http://192.0.0.192/latest/meta-data/",
+		"http://192.0.0.1/",
+		"http://[::ffff:168.63.129.16]/",
+	} {
+		err := ValidateURL(context.Background(), u)
+		require.Error(t, err, u)
+		require.Contains(t, err.Error(), "blocked", u)
+	}
+}
+
 func TestValidateURL_RejectsLocalhost(t *testing.T) {
 	defer withResolver(mockResolver(map[string][]net.IPAddr{
 		"localhost": {ipAddr("127.0.0.1")},
