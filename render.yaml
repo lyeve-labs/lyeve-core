@@ -69,6 +69,14 @@ services:
         sync: false
       - key: RATE_LIMIT_RPS
         value: "100"
+      # The proxy reaches the engine over Render's private network and writes
+      # the visitor into X-Forwarded-For. Trusting that network makes the
+      # engine count each visitor on their own, so one busy client cannot use
+      # up the limit for everyone. Render publishes no range for it. Its
+      # internal addresses fall in 10.0.0.0/8, and the proxy also trusts
+      # 100.64.0.0/10 for Render's own hops.
+      - key: TRUSTED_PROXIES
+        value: 10.0.0.0/8,100.64.0.0/10
       - key: SECURE_COOKIE
         value: "true"
       - key: STORAGE_LOCAL_PATH
