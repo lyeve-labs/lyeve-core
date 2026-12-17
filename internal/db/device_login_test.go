@@ -5,7 +5,9 @@ package db_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,6 +216,67 @@ func TestDeviceLoginStore_PollingAndPrune(t *testing.T) {
 			assert.NoError(t, err, "a request expired under an hour ago was pruned")
 			_, err = store.GetByUserCode(ctx, "HJKMNPQR")
 			assert.NoError(t, err, "a live request was pruned")
+		})
+	}
+}
+
+func TestDeviceLoginStore_CreateWithinCaps(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	for _, d := range deviceLoginDialects {
+		t.Run(d.name, func(t *testing.T) {
+			if !testdb.ShouldTest(d.name) {
+				t.Skipf("CI_DIALECT != %s", d.name)
+			}
+			ctx := context.Background()
+			store := db.NewDeviceLoginStore(d.pool(t))
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			caps := db.DeviceLoginCaps{PerNet: 3, PerBlock: 5, Install: 6}
+			row := func(n int, net, block string) *domain.DeviceLogin {
+				r := newDeviceLogin(fmt.Sprintf("C%07d", n), net, now)
+				r.RequesterBlock = block
+				return r
+			}
+
+			// Concurrent starts from one network pass its cap together
+			// only if the count and the insert are apart.
+			const starts = 12
+			var wg sync.WaitGroup
+			errs := make([]error, starts)
+			for i := 0; i < starts; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					errs[i] = store.CreateWithinCaps(ctx, row(i, "2001:db8:1:1::/64", "2001:db8:1::/48"), caps)
+				}(i)
+			}
+			wg.Wait()
+			created := 0
+			for _, err := range errs {
+				if err == nil {
+					created++
+					continue
+				}
+				assert.ErrorIs(t, err, db.ErrDeviceLoginNetFull)
+			}
+			assert.Equal(t, caps.PerNet, created)
+
+			// The /48 holds five across its /64s.
+			require.NoError(t, store.CreateWithinCaps(ctx, row(100, "2001:db8:1:2::/64", "2001:db8:1::/48"), caps))
+			require.NoError(t, store.CreateWithinCaps(ctx, row(101, "2001:db8:1:2::/64", "2001:db8:1::/48"), caps))
+			err := store.CreateWithinCaps(ctx, row(102, "2001:db8:1:3::/64", "2001:db8:1::/48"), caps)
+			assert.ErrorIs(t, err, db.ErrDeviceLoginBlockFull)
+
+			// Past the install's ceiling a new network still starts one, and
+			// a network that already waits is refused.
+			require.NoError(t, store.CreateWithinCaps(ctx, row(200, "203.0.113.9", "203.0.113.9"), caps))
+			require.NoError(t, store.CreateWithinCaps(ctx, row(201, "203.0.113.10", "203.0.113.10"), caps))
+			err = store.CreateWithinCaps(ctx, row(202, "203.0.113.10", "203.0.113.10"), caps)
+			assert.ErrorIs(t, err, db.ErrDeviceLoginInstallFull)
+			all, err := store.CountPending(ctx, now)
+			require.NoError(t, err)
+			assert.Equal(t, 7, all)
 		})
 	}
 }
