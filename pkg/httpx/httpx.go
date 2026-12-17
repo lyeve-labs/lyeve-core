@@ -484,6 +484,7 @@ func callerErrorStatus(err error) (int, bool) {
 		case 245, // conversion failed
 			515,  // cannot insert NULL
 			547,  // foreign key or check constraint violated
+			1946, // index entry exceeds the nonclustered key's byte limit
 			2628, // string or binary data would be truncated
 			8114, // error converting data type
 			8115, // arithmetic overflow on conversion
@@ -502,7 +503,8 @@ func sqlStateStatus(state string) (int, bool) {
 		return http.StatusConflict, true
 	case "23502", // not_null_violation
 		"23503", // foreign_key_violation
-		"23514": // check_violation
+		"23514", // check_violation
+		"54000": // program_limit_exceeded: the value is too large for an index entry or a row
 		return http.StatusUnprocessableEntity, true
 	}
 	// Class 22 is "data exception": the value does not fit the column's type,
