@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Device sign-in can no longer be shut for the whole install by one caller. Each IPv6 /48 now holds at most 50 open requests beside the 10 each address or /64 holds, and past the install's ceiling of 1000 a network with no open request still starts one, where every caller was answered 503. Concurrent requests from one network no longer pass its limit together. Migration 014 adds the column the /48 limit counts by.
 - The outbound address guard refuses Azure's platform host, 168.63.129.16, and the IETF protocol assignments range, 192.0.0.0/24.
 - The Render Blueprint trusts Render's private network for the visitor address, so the engine counts each visitor on their own. Behind Render's proxy every visitor counted as the proxy, so one busy client could use up the per-address limits for everyone.
+- The engine refuses a request whose request line and headers pass 64 KiB with 431 Request Header Fields Too Large, where it read up to 1 MB. The limit holds on both APIs and in stateless mode, and no setting changes it. Real requests stay far below it.
 - The logging plugin is granted the event bus, so its alert rules count refused content writes. Its subscription received nothing, so an alert on refused writes never fired, and each start logged a denied capability.
 
 ## [0.67.0] - 2026-12-16
