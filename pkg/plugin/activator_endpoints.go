@@ -34,18 +34,18 @@ func (a *Activator) runningNames() []string {
 }
 
 // CustomRoute returns the first running plugin's handler for a request no
-// registered route matched, or nil.
-func (a *Activator) CustomRoute(r *http.Request) http.Handler {
+// registered route matched, with the tenant that plugin names, or nil.
+func (a *Activator) CustomRoute(r *http.Request) (http.Handler, string) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	for _, name := range a.runningNames() {
 		if p, ok := a.active[name].plugin.(core.CustomRouteProvider); ok {
-			if h := p.CustomRoute(r); h != nil {
-				return h
+			if h, tenant := p.CustomRoute(r); h != nil {
+				return h, tenant
 			}
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 // DocumentedEndpoints gathers the caller's tenant's endpoints from every

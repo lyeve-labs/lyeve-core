@@ -68,14 +68,16 @@ func (f *fakeTenantLimits) refused() []string {
 	return append([]string(nil), f.refusals...)
 }
 
-// flowPaths answers the paths a flow claimed, outside and inside /api/v1.
-type flowPaths map[string]bool
+// flowPaths answers the paths a flow claimed, outside and inside /api/v1,
+// each in the tenant that claimed it.
+type flowPaths map[string]string
 
-func (p flowPaths) CustomRoute(r *http.Request) http.Handler {
-	if !p[r.URL.Path] {
-		return nil
+func (p flowPaths) CustomRoute(r *http.Request) (http.Handler, string) {
+	tenant, ok := p[r.URL.Path]
+	if !ok {
+		return nil, ""
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }), tenant
 }
 
 // tenantLimitRig is one database with an account in each tenant, an API key
@@ -140,7 +142,7 @@ func (rig *tenantLimitRig) routers(t *testing.T, limits *fakeTenantLimits) (admi
 		WithLifetime(testLifetime(t)),
 		WithHealthProbes(NewProbeRegistry()),
 		WithPluginRoutes(routes),
-		WithCustomRoutes(flowPaths{"/hooks/flow": true, "/api/v1/flow-hook": true}),
+		WithCustomRoutes(flowPaths{"/hooks/flow": limitedTenant, "/api/v1/flow-hook": limitedTenant}),
 		WithPreAuthMiddleware(hostRouting),
 		WithAPIKeyAuth(keyAuth),
 		WithTenantValidator(func(_ context.Context, slug string) bool { return roster[slug] }),
@@ -285,6 +287,8 @@ func TestTenantRateLimit_TheTenantsOwnLimitDecides(t *testing.T) {
 			{"content", contentCall},
 			{"content", rlCall{"api key", http.MethodGet, "/api/v1/rl-probe/items", []func(*http.Request){header("X-API-Key", "key-tenant-a")}}},
 			{"content", rlCall{"rostered host", http.MethodGet, "/api/v1/rl-probe/public", []func(*http.Request){func(r *http.Request) { r.Host = tenantLimitHost }}}},
+			{"content", rlCall{"custom path", http.MethodGet, "/hooks/flow", nil}},
+			{"content", rlCall{"custom path under /api/v1", http.MethodGet, "/api/v1/flow-hook", nil}},
 		} {
 			t.Run(tc.c.name, func(t *testing.T) {
 				limits := newFakeTenantLimits(own)
@@ -314,8 +318,6 @@ func TestTenantRateLimit_UntenantedRequestsSpendTheGlobalLimit(t *testing.T) {
 			{"content", rlCall{"content preflight", http.MethodOptions, "/api/v1/rl-probe/items", []func(*http.Request){preflight}}},
 			{"content", rlCall{"content admin token", http.MethodGet, "/api/v1/rl-probe/items", []func(*http.Request){guess}}},
 			{"content", untenanted("/.well-known/jwks.json")},
-			{"content", untenanted("/hooks/flow")},
-			{"content", untenanted("/api/v1/flow-hook")},
 			{"content", rlCall{"content 404", http.MethodGet, "/nope", nil}},
 			{"content", rlCall{"content tenant with no limit", http.MethodGet, "/api/v1/rl-probe/items", []func(*http.Request){bearer(rig.sessions[otherTenant])}}},
 			{"content", rlCall{"content tenant with its limit off", http.MethodGet, "/api/v1/rl-probe/items", []func(*http.Request){bearer(rig.sessions[disabledTenant])}}},
