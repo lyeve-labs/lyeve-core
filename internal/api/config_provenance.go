@@ -116,7 +116,10 @@ type configSaveRequest struct {
 // environment sets, or one pinned by the configuration file without the
 // !overridable tag, is refused and named in the response: storing it would
 // leave the operator looking at a saved value the engine never reads.
-func configSaveHandler(store *db.PluginConfigStore, reloader PluginConfigReloader) http.HandlerFunc {
+//
+// Each save is audited with the stored settings before and after it, as the
+// store reads them, so a credential appears as the mask.
+func configSaveHandler(store *db.PluginConfigStore, reloader PluginConfigReloader, host core.Host) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "configuration store unavailable")
@@ -161,7 +164,8 @@ func configSaveHandler(store *db.PluginConfigStore, reloader PluginConfigReloade
 		// Merged onto what is already stored rather than replacing it: a save
 		// carries the fields one screen edited, and a concurrent save of other
 		// keys must survive it.
-		if _, err := store.Merge(r.Context(), config.CoreSettingsOwner, accepted, actorID(r)); err != nil {
+		prior, err := store.Merge(r.Context(), config.CoreSettingsOwner, accepted, actorID(r))
+		if err != nil {
 			if errors.Is(err, db.ErrNoSealer) {
 				httpx.ErrorReq(w, r, http.StatusPreconditionFailed,
 					"cannot store a credential without an encryption key: set ENCRYPTION_KEY")
@@ -171,6 +175,7 @@ func configSaveHandler(store *db.PluginConfigStore, reloader PluginConfigReloade
 			return
 		}
 		applyStoredConfig(r.Context(), store, reloader)
+		auditConfigWrite(r, host, "config.update", config.CoreSettingsOwner, prior, storedConfig(r, store, config.CoreSettingsOwner))
 
 		// Report where each saved key now resolves from. A key that still reads
 		// from a higher layer would otherwise look applied.

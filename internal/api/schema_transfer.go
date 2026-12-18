@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/schemaimport"
@@ -162,7 +165,9 @@ func schemaImportHandler(host core.Host) http.HandlerFunc {
 			return
 		}
 
+		before := storedDefinitions(r, eng, bundle)
 		plan, err := schemaimport.ApplyBundle(r.Context(), eng, bundle)
+		auditSchemaImport(r, host, eng, bundle, before)
 		if refusedDefinition(w, r, err) {
 			return
 		}
@@ -185,6 +190,42 @@ func schemaImportHandler(host core.Host) http.HandlerFunc {
 		out.Applied = true
 		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, out)
+	}
+}
+
+// storedDefinitions reads the stored definition of every schema in the
+// bundle, nil for one the engine does not hold.
+func storedDefinitions(r *http.Request, eng schemaimport.Engine, bundle *schemaimport.Bundle) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(bundle.Schemas))
+	for _, s := range bundle.Schemas {
+		def, err := eng.Get(r.Context(), s.Name)
+		if err != nil {
+			def = nil
+		}
+		out[s.Name] = def
+	}
+	return out
+}
+
+// auditSchemaImport records each schema the import changed, with its
+// definition before and after, as a schema save is recorded. It reads every
+// definition again, so a schema applied before a later one failed is
+// recorded too, because its DDL ran.
+func auditSchemaImport(r *http.Request, host core.Host, eng schemaimport.Engine, bundle *schemaimport.Bundle, before map[string]json.RawMessage) {
+	after := storedDefinitions(r, eng, bundle)
+	for _, s := range bundle.Schemas {
+		prev, next := before[s.Name], after[s.Name]
+		if bytes.Equal(prev, next) {
+			continue
+		}
+		var b, a any
+		if prev != nil {
+			b = prev
+		}
+		if next != nil {
+			a = next
+		}
+		compliance.RecordAuditWithState(r.Context(), host, "schema.import", "schema", s.Name, clientIP(r), r.UserAgent(), b, a)
 	}
 }
 

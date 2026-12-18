@@ -13,6 +13,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
+	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
@@ -61,7 +62,8 @@ func pluginConfigHandler(store *db.PluginConfigStore) http.HandlerFunc {
 // pluginConfigSaveHandler replaces a plugin's stored configuration.
 // PUT /api/admin/plugins/{name}/config
 // Body: a JSON object of configuration keys.
-func pluginConfigSaveHandler(store *db.PluginConfigStore, provider PluginSchemaProvider, reloader PluginConfigReloader) http.HandlerFunc {
+// Audited with the stored configuration before and after, credentials masked.
+func pluginConfigSaveHandler(store *db.PluginConfigStore, provider PluginSchemaProvider, reloader PluginConfigReloader, host core.Host) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := chi.URLParam(r, "name")
 		if name == "" {
@@ -112,6 +114,7 @@ func pluginConfigSaveHandler(store *db.PluginConfigStore, provider PluginSchemaP
 			return
 		}
 
+		before := storedConfig(r, store, name)
 		if err := store.Set(r.Context(), name, cfg, actorID(r)); err != nil {
 			if errors.Is(err, db.ErrNoSealer) {
 				httpx.ErrorReq(w, r, http.StatusPreconditionFailed,
@@ -127,6 +130,7 @@ func pluginConfigSaveHandler(store *db.PluginConfigStore, provider PluginSchemaP
 		// credentials in the clear, and the stored form is what the next reader
 		// will see.
 		saved, err := store.Get(r.Context(), name)
+		auditConfigWrite(r, host, "plugin.config.update", name, before, saved)
 		if err != nil {
 			httpx.StoreError(w, r, err, "failed to save plugin configuration")
 			return
@@ -153,7 +157,8 @@ func undeclaredKeys(schema, cfg map[string]any) []string {
 // pluginConfigResetHandler drops a plugin's stored configuration, returning it
 // to the defaults declared by its schema.
 // POST /api/admin/plugins/{name}/config/reset
-func pluginConfigResetHandler(store *db.PluginConfigStore, provider PluginSchemaProvider, reloader PluginConfigReloader) http.HandlerFunc {
+// Audited with the stored configuration it dropped, credentials masked.
+func pluginConfigResetHandler(store *db.PluginConfigStore, provider PluginSchemaProvider, reloader PluginConfigReloader, host core.Host) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := chi.URLParam(r, "name")
 		if name == "" {
@@ -164,14 +169,43 @@ func pluginConfigResetHandler(store *db.PluginConfigStore, provider PluginSchema
 			httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "plugin configuration store unavailable")
 			return
 		}
+		before := storedConfig(r, store, name)
 		if err := store.Delete(r.Context(), name); err != nil {
 			httpx.StoreError(w, r, err, "failed to reset plugin configuration")
 			return
 		}
 		applyStoredConfig(r.Context(), store, reloader)
+		auditConfigWrite(r, host, "plugin.config.reset", name, before, nil)
 		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, schemaDefaults(provider, name))
 	}
+}
+
+// storedConfig is a stored configuration as an audit entry records it: the
+// store's masked read, so a credential is the mask. A configuration never
+// saved, or one the store cannot read, is nil.
+func storedConfig(r *http.Request, store *db.PluginConfigStore, name string) map[string]any {
+	cfg, err := store.Get(r.Context(), name)
+	if err != nil {
+		return nil
+	}
+	return cfg
+}
+
+// auditConfigWrite records a stored configuration's change, filed under the
+// tenant whose row it is, as an account change is.
+func auditConfigWrite(r *http.Request, host core.Host, action, name string, before, after map[string]any) {
+	if host == nil {
+		return
+	}
+	var b, a any
+	if before != nil {
+		b = before
+	}
+	if after != nil {
+		a = after
+	}
+	compliance.RecordAuditWithState(r.Context(), host, action, "plugin_config", name, clientIP(r), r.UserAgent(), b, a)
 }
 
 // schemaDefaults extracts the default value of every property a plugin's config
