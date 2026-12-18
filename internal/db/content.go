@@ -196,8 +196,11 @@ func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 	return h
 }
 
-// Invalidation is what one write changed: the rows of Schema in Tenant, or,
-// with Every set, anything, for a write whose rows the store cannot name.
+// Invalidation is what one write changed: the rows of Schema in Tenant, every
+// type's rows in Tenant when Schema is empty, or, with Every set, anything,
+// for a write whose rows the store cannot name. A list can filter through
+// another type's rows and links, so any write reaches every list of its
+// tenant.
 type Invalidation struct {
 	Schema string
 	Tenant string
@@ -217,16 +220,32 @@ func (s *ContentStore) OnInvalidate(fn func(ctx context.Context, inv Invalidatio
 // commits: until then a reader still gets the old row from the database, and
 // a flush before the commit would let it cache that row past it.
 func (s *ContentStore) invalidateSchema(ctx context.Context, schemaName string, id uuid.UUID) {
-	afterCommit(ctx, func(ctx context.Context) { s.flushSchema(ctx, schemaName, id) })
+	afterCommit(ctx, func(ctx context.Context) { s.flushSchema(ctx, schemaName, id, false) })
 }
 
-func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uuid.UUID) {
+// invalidateTenant is invalidateSchema for a write that changed rows of other
+// types too, as a delete does through the foreign keys pointing at its row:
+// every cached item of the tenant goes, here and on the other replicas.
+func (s *ContentStore) invalidateTenant(ctx context.Context, schemaName string, id uuid.UUID) {
+	afterCommit(ctx, func(ctx context.Context) { s.flushSchema(ctx, schemaName, id, true) })
+}
+
+func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uuid.UUID, wholeTenant bool) {
+	tenantID := tenant.ID(ctx)
 	if s.onInvalidate != nil && (s.itemCache != nil || s.listCache != nil) {
-		s.onInvalidate(ctx, Invalidation{Schema: schemaName, Tenant: tenant.ID(ctx)})
+		inv := Invalidation{Schema: schemaName, Tenant: tenantID}
+		if wholeTenant {
+			inv.Schema = ""
+		}
+		s.onInvalidate(ctx, inv)
 	}
 	s.gen.Add(1)
 	if s.itemCache != nil {
-		_ = s.itemCache.Delete(ctx, cacheItemKey(tenant.ID(ctx), schemaName, id)) // err suppressed: cache is best-effort
+		if wholeTenant {
+			deleteMatching(ctx, s.itemCache, func(key string) bool { return strings.HasPrefix(key, tenantID+":") })
+		} else {
+			_ = s.itemCache.Delete(ctx, cacheItemKey(tenantID, schemaName, id)) // err suppressed: cache is best-effort
+		}
 	}
 	if s.listCache != nil {
 		// Flush all list keys for this schema prefix: simplest correct strategy.
@@ -272,15 +291,20 @@ func (s *ContentStore) FlushCaches(ctx context.Context) {
 	}
 }
 
-// FlushTenantSchema drops the cached items and lists of one schema in one
-// tenant, after another replica wrote rows there. Every other tenant's and
-// schema's entries stay. A cache that cannot delete by key is flushed whole.
+// FlushTenantSchema drops what another replica's write in one tenant changed:
+// the cached items of schemaName, or of every type when it is empty, and
+// every cached list of the tenant, since a list can filter through another
+// type. Every other tenant's entries stay. A cache that cannot delete by key
+// is flushed whole.
 func (s *ContentStore) FlushTenantSchema(ctx context.Context, tenantID, schemaName string) {
 	s.gen.Add(1)
-	prefix := tenantID + ":" + schemaName + ":"
-	match := func(key string) bool { return strings.HasPrefix(key, prefix) }
-	deleteMatching(ctx, s.itemCache, match)
-	deleteMatching(ctx, s.listCache, match)
+	tenantPrefix := tenantID + ":"
+	itemPrefix := tenantPrefix
+	if schemaName != "" {
+		itemPrefix += schemaName + ":"
+	}
+	deleteMatching(ctx, s.itemCache, func(key string) bool { return strings.HasPrefix(key, itemPrefix) })
+	deleteMatching(ctx, s.listCache, func(key string) bool { return strings.HasPrefix(key, tenantPrefix) })
 }
 
 // deleteMatching removes the entries of c whose key match accepts.
@@ -1281,7 +1305,9 @@ func (s *ContentStore) Delete(ctx context.Context, schemaName string, id uuid.UU
 	if n == 0 {
 		return domain.ErrNotFound
 	}
-	s.invalidateSchema(ctx, schemaName, id)
+	// The foreign keys pointing at the row delete or clear rows of other
+	// types, so every cached item of the tenant goes.
+	s.invalidateTenant(ctx, schemaName, id)
 	return nil
 }
 

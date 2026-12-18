@@ -47,24 +47,34 @@ func flushMessage(t *testing.T, keys ...string) cluster.Message {
 	return cluster.Message{Topic: topicContentFlush, Payload: b}
 }
 
-func held(items *cache.MemoryCache[string, *domain.Content], lists *cache.MemoryCache[string, []*domain.Content]) []string {
+// held answers the keys still cached in c.
+func held[V any](c *cache.MemoryCache[string, V]) []string {
 	var out []string
 	for _, k := range cachedKeys {
-		_, item := items.Get(context.Background(), k)
-		_, list := lists.Get(context.Background(), k)
-		if item && list {
+		if _, ok := c.Get(context.Background(), k); ok {
 			out = append(out, k)
 		}
 	}
 	return out
 }
 
-// A write on another replica drops only the tenant and schema it names, and
-// every other tenant's and schema's entries stay cached here.
-func TestReplicaSync_ContentFlushDropsOnlyTheNamedTenantAndSchema(t *testing.T) {
+// A write on another replica drops the items of the tenant and schema it
+// names and every list of that tenant, since a list can filter through
+// another type. Every other tenant's entries stay cached here.
+func TestReplicaSync_ContentFlushDropsOnlyTheNamedTenant(t *testing.T) {
 	r, items, lists := contentFlushFixture(t)
 	r.flushContent(context.Background(), flushMessage(t, contentFlushKey(db.Invalidation{Tenant: "t1", Schema: "posts"})))
-	assert.Equal(t, cachedKeys[2:], held(items, lists))
+	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3], cachedKeys[4], cachedKeys[5]}, held(items))
+	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3]}, held(lists))
+}
+
+// A write that changed several types of one tenant, such as a delete, drops
+// every item and list of that tenant.
+func TestReplicaSync_ContentFlushOfATenantDropsItsEveryType(t *testing.T) {
+	r, items, lists := contentFlushFixture(t)
+	r.flushContent(context.Background(), flushMessage(t, contentFlushKey(db.Invalidation{Tenant: "t1"})))
+	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3]}, held(items))
+	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3]}, held(lists))
 }
 
 // A message that names no tenant and schema, which an earlier release sends
@@ -80,7 +90,8 @@ func TestReplicaSync_ContentFlushWithoutAScopeDropsEverything(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, items, lists := contentFlushFixture(t)
 			r.flushContent(context.Background(), msg)
-			assert.Empty(t, held(items, lists))
+			assert.Empty(t, held(items))
+			assert.Empty(t, held(lists))
 		})
 	}
 }

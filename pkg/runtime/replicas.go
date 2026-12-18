@@ -96,8 +96,8 @@ func (r *replicaSync) wireContent(cs *db.ContentStore) {
 const contentFlushAll = "*"
 
 // contentFlushKey is the key a write marks for the other replicas: the tenant
-// and the schema it wrote, or contentFlushAll for a write whose rows the
-// store cannot name.
+// and the schema it wrote, the tenant alone for a write that changed several
+// types, or contentFlushAll for a write whose rows the store cannot name.
 func contentFlushKey(inv db.Invalidation) string {
 	if inv.Every {
 		return contentFlushAll
@@ -105,10 +105,11 @@ func contentFlushKey(inv db.Invalidation) string {
 	return inv.Tenant + ":" + inv.Schema
 }
 
-// flushContent drops what another replica's writes changed: each tenant and
-// schema the message names. A key that names none, which is also what a
-// replica of an earlier release sends, and a message that cannot be read
-// drop every cache.
+// flushContent drops what another replica's writes changed: for each tenant
+// the message names, that schema's items, or every item when it names no
+// schema, and the tenant's lists. A key that names no tenant, such as
+// contentFlushAll or the bare schema a replica of an earlier release sends,
+// and a message that cannot be read drop every cache.
 func (r *replicaSync) flushContent(ctx context.Context, m cluster.Message) {
 	cur := r.content.Load()
 	if cur == nil {
