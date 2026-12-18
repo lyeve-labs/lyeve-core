@@ -93,14 +93,14 @@ func (s *seatRouter) createUser(t *testing.T, email string, roles ...string) *ht
 	rolesJSON, err := json.Marshal(roles)
 	require.NoError(t, err)
 	return s.do(t, http.MethodPost, "/api/admin/users",
-		fmt.Sprintf(`{"email":%q,"password":"CorrectHorseBatteryStaple1!","roles":%s}`, email, rolesJSON))
+		fmt.Sprintf(`{"email":%q,"password":"CorrectHorseBatteryStaple1!","roles":%s,"current_password":"CorrectHorseBatteryStaple1!"}`, email, rolesJSON))
 }
 
 func (s *seatRouter) setRoles(t *testing.T, id string, roles ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	rolesJSON, err := json.Marshal(roles)
 	require.NoError(t, err)
-	return s.do(t, http.MethodPut, "/api/admin/users/"+id+"/roles", fmt.Sprintf(`{"roles":%s}`, rolesJSON))
+	return s.do(t, http.MethodPut, "/api/admin/users/"+id+"/roles", fmt.Sprintf(`{"roles":%s,"current_password":"CorrectHorseBatteryStaple1!"}`, rolesJSON))
 }
 
 // requireSeatRefusal checks the seat refusal carries no link, which is what

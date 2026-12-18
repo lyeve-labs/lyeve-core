@@ -72,6 +72,7 @@ func newPasskeyReset(t *testing.T, store *db.UserStore, hash string) *passkeyRes
 	require.NoError(t, err)
 	revoker := &passkeyRevokerFake{stored: 2}
 	h := NewUsersHandler(store)
+	h.stepUp = confirmedCaller{}
 	h.passkeys = revoker
 	return &passkeyReset{store: store, user: user, h: h, revoker: revoker}
 }

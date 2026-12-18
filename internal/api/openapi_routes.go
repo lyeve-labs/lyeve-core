@@ -468,7 +468,8 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 	// them, not here.
 	set("/api/admin/users/{id}/roles", "put", requiringRoles(&openAPIOperation{
 		Tags: []string{"Admin / Users"}, Summary: "Set a user's roles", Security: both,
-		Parameters: []openAPIParameter{id}, RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "object", "example": map[string]any{"roles": []string{"editor"}}}}}},
+		Description: "Granting super_admin to an account that lacks it is confirmed from a signed-in session with the caller's mfa_code, when their account has an authenticator app, or else current_password.",
+		Parameters:  []openAPIParameter{id}, RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "object", "example": map[string]any{"roles": []string{"editor"}}}}}},
 		Responses: map[string]any{"200": ok200, "401": err401, "403": err403, "404": err404},
 	}, super...))
 	set("/api/admin/users/{id}/state", "put", requiringRoles(&openAPIOperation{
@@ -478,9 +479,9 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 	}, super...))
 	set("/api/admin/users/{id}/password", "put", requiringRoles(&openAPIOperation{
 		Tags: []string{"Admin / Users"}, Summary: "Set a user's password; every session the account held ends", Security: both,
-		Description: "remove_passkeys defaults to true, which removes the account's passkeys before the password changes when a running plugin supplies passkey removal. When they cannot be removed the answer is 503 and the password is not changed.",
-		Parameters:  []openAPIParameter{id}, RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "object", "example": map[string]any{"password": "a-new-password-of-twelve", "remove_passkeys": true}}}}},
-		Responses: map[string]any{"200": ok200, "401": err401, "403": err403, "404": err404, "409": map[string]any{"description": "The account signs in through a trusted issuer and has no password"}, "422": map[string]any{"description": "Password policy not met"}, "503": map[string]any{"description": "The passkeys could not be removed, so the password was not changed"}},
+		Description: "remove_passkeys defaults to true, which removes the account's passkeys before the password changes when a running plugin supplies passkey removal. When they cannot be removed the answer is 503 and the password is not changed. The caller confirms the change from a signed-in session with mfa_code, when their account has an authenticator app, or else current_password, and a missing or wrong answer is 403.",
+		Parameters:  []openAPIParameter{id}, RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "object", "example": map[string]any{"password": "a-new-password-of-twelve", "remove_passkeys": true, "current_password": "the-callers-own-password"}}}}},
+		Responses: map[string]any{"200": ok200, "401": err401, "403": err403, "404": err404, "429": map[string]any{"description": "Too many wrong answers to the confirmation"}, "409": map[string]any{"description": "The account signs in through a trusted issuer and has no password"}, "422": map[string]any{"description": "Password policy not met"}, "503": map[string]any{"description": "The passkeys could not be removed, so the password was not changed"}},
 	}, super...))
 	set("/api/admin/users/{id}", "delete", requiringRoles(&openAPIOperation{
 		Tags: []string{"Admin / Users"}, Summary: "Delete a user", Security: both,
