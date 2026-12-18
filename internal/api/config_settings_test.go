@@ -39,7 +39,7 @@ func saveSettings(t *testing.T, store *db.PluginConfigStore, body string) (*http
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(body))
 	req = req.WithContext(core.WithTenantID(req.Context(), "default"))
-	configSaveHandler(store, nil).ServeHTTP(rec, req)
+	configSaveHandler(store, nil, nil).ServeHTTP(rec, req)
 
 	var out configSaveResponse
 	if rec.Body.Len() > 0 {
@@ -269,7 +269,7 @@ func TestPluginConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("name", "example")
 		req = req.WithContext(context.WithValue(core.WithTenantID(req.Context(), "default"), chi.RouteCtxKey, rctx))
-		pluginConfigSaveHandler(store, schemas, nil).ServeHTTP(rec, req)
+		pluginConfigSaveHandler(store, schemas, nil, nil).ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -307,7 +307,7 @@ func TestPluginConfigSave_RefusesAKeyThePluginDoesNotDeclare(t *testing.T) {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("name", "example")
 		req = req.WithContext(context.WithValue(core.WithTenantID(req.Context(), "default"), chi.RouteCtxKey, rctx))
-		pluginConfigSaveHandler(store, schemas, nil).ServeHTTP(rec, req)
+		pluginConfigSaveHandler(store, schemas, nil, nil).ServeHTTP(rec, req)
 		return rec
 	}
 
