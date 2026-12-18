@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 
 	"golang.org/x/crypto/argon2"
@@ -45,12 +46,31 @@ const OAuthOnlyMarker = "!OAUTH_ONLY!"
 const ExternalIssuerMarker = "!EXTERNAL_ISSUER!"
 
 // DummyBcryptHash is a fixed bcrypt hash at the cost real bcrypt hashes use.
-// A login for an email with no account compares the password against it, so
-// the handler runs bcrypt.CompareHashAndPassword whether the email exists or
-// not, and response time does not reveal which emails are registered. The
-// result is always discarded, so the plaintext behind the hash does not
-// matter.
+// DecoyHash returns it when passwords hash with bcrypt. The result of a
+// compare against it is always discarded, so the plaintext behind the hash
+// does not matter.
 const DummyBcryptHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+
+// DecoyHash returns the hash a sign-in compares the password against when it
+// has no stored hash to check: an unknown address, an account with no
+// password or a locked-out account. It is a hash of the configured algorithm
+// at the parameters real hashes are written with, so the decoy compare costs
+// what a known account's wrong password costs, and response time does not
+// reveal which addresses have an account. Anything but argon2id is bcrypt, as
+// in HashPassword.
+func DecoyHash(algo string) string {
+	if algo == "argon2id" {
+		return argon2idDecoy()
+	}
+	return DummyBcryptHash
+}
+
+// argon2idDecoy is built on first use, which NewAuthHandler makes happen at
+// start, so no sign-in pays for building it. A fixed salt is enough because
+// the compare's result is discarded.
+var argon2idDecoy = sync.OnceValue(func() string {
+	return encodeArgon2id("decoy", make([]byte, argonSaltLen))
+})
 
 // VerifyPassword checks that password matches the stored hash.
 // The algorithm is auto-detected from the hash prefix:
@@ -59,9 +79,9 @@ const DummyBcryptHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL1
 //
 // An account with no password is always refused: an empty hash (SAML and
 // SCIM accounts), OAuthOnlyMarker and ExternalIssuerMarker. The refusal still
-// runs one bcrypt compare against DummyBcryptHash, so it costs what an unknown
+// runs one compare against DecoyHash(algo), so it costs what an unknown
 // address costs and its timing does not reveal that the account exists.
-func VerifyPassword(_, hash, password string) error {
+func VerifyPassword(algo, hash, password string) error {
 	var refused error
 	switch hash {
 	case "":
@@ -72,9 +92,15 @@ func VerifyPassword(_, hash, password string) error {
 		refused = errors.New("account belongs to a trusted issuer: no password authentication")
 	}
 	if refused != nil {
-		_ = bcrypt.CompareHashAndPassword([]byte(DummyBcryptHash), []byte(password)) // timing only, the result is discarded
+		_ = compareHash(DecoyHash(algo), password) // timing only, the result is discarded
 		return refused
 	}
+	return compareHash(hash, password)
+}
+
+// compareHash checks password against hash, reading the algorithm from the
+// hash's prefix.
+func compareHash(hash, password string) error {
 	if strings.HasPrefix(hash, "$argon2id$") {
 		return verifyArgon2id(hash, password)
 	}
@@ -99,6 +125,12 @@ func hashArgon2id(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("argon2id salt: %w", err)
 	}
+	return encodeArgon2id(password, salt), nil
+}
+
+// encodeArgon2id hashes password with salt at the package's argon2id
+// parameters and returns the PHC-format string.
+func encodeArgon2id(password string, salt []byte) string {
 	h := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	enc := base64.RawStdEncoding
 	return fmt.Sprintf(
@@ -106,7 +138,7 @@ func hashArgon2id(password string) (string, error) {
 		argon2.Version, argonMemory, argonTime, argonThreads,
 		enc.EncodeToString(salt),
 		enc.EncodeToString(h),
-	), nil
+	)
 }
 
 // verifyArgon2id parses a PHC hash string and verifies password.

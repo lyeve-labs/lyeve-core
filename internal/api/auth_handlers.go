@@ -222,8 +222,9 @@ func hasControlChars(s string) bool {
 // Login authenticates a user and issues a JWT via cookie + response body.
 //
 // Security properties:
-//   - Enumeration resistance: unknown emails receive a dummy bcrypt comparison
-//     against a constant hash, producing identical timing and error messages.
+//   - Enumeration resistance: unknown emails receive a compare against a
+//     decoy hash of the configured algorithm, producing identical timing and
+//     error messages.
 //   - Account lockout: after MaxFailedAttempts failures against one account
 //     from one network, or accountAttemptCeiling from every network together,
 //     the account answers as a wrong password does (tracked by the
@@ -259,7 +260,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// NUL in a text parameter outright, so the lookup is skipped and the
 	// request gets the dummy compare and the answer any unknown email gets.
 	if hasControlChars(body.Email) {
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DummyBcryptHash, body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
+		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
 		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
 		return
 	}
@@ -267,11 +268,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	user, err := h.passwordAccount(r.Context(), body.Email, body.Tenant)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			// Enumeration prevention: unknown email -> dummy bcrypt compare.
-			// Always runs bcrypt.CompareHashAndPassword against a constant
-			// hash so the timing is identical to a known-email+wrong-password
-			// path. The error message is the same generic text.
-			_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DummyBcryptHash, body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
+			// Enumeration prevention: unknown email -> decoy compare. It runs
+			// the configured algorithm against a decoy hash so the timing is
+			// identical to a known-email+wrong-password path. The error
+			// message is the same generic text.
+			_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
 			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
 			return
 		}
@@ -300,7 +301,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
 	if lerr != nil {
 		slog.Warn("lockout check failed, failing closed", "err", lerr, "user_id", user.ID)
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DummyBcryptHash, body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
+		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
 		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
 		return
 	}
@@ -317,7 +318,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			"max_attempts", lock.limit,
 			"window", h.LockoutWindow,
 			"note", h.lockoutScopeNote())
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DummyBcryptHash, body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
+		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
 		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
 		return
 	}

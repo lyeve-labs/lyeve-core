@@ -99,6 +99,7 @@ func NewAuthHandler(users userStore, mfaStore security.MFAStore, pool db.DB, jwt
 	if len(passwordHashAlgo) > 0 && passwordHashAlgo[0] != "" {
 		algo = passwordHashAlgo[0]
 	}
+	_ = auth.DecoyHash(algo) // built here, at start, so no sign-in pays for building it
 	maxFailedAttempts, lockoutWindow := lockoutPolicy()
 	var windows core.ProviderWindowProvider
 	if pool != nil {
