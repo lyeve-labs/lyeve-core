@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
 
@@ -155,4 +158,80 @@ func TestCheckStepUp_OnlyTheRequestTenantsAccount(t *testing.T) {
 	homeless, _ := rg.userIn("", "user")
 	assert.NoError(t, checker.CheckStepUp(stepUpRequest(homeless), core.StepUpPassword, tokenTestPassword))
 	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequestIn("other-tenant", homeless), core.StepUpPassword, tokenTestPassword), core.ErrStepUpUnavailable)
+}
+
+// A super admin acting in another tenant through the tenant override is
+// checked against its own account, homed in the tenant its session names. A
+// wrong answer counts against that account's lockout. An account of another
+// tenant that is not a super admin is still refused, and so is a super admin
+// whose session names a tenant other than its home.
+func TestCheckStepUp_SuperAdminUnderTheTenantOverride(t *testing.T) {
+	host := &stepUpHost{}
+	rg := newTokenRig(t, WithScalingHost(host))
+	checker := host.wired(t)
+	admin, _ := rg.userIn("default", "super_admin")
+	inAcme := func(f ...func(*core.AuthClaims)) *http.Request {
+		r := stepUpRequestIn("acme", admin, f...)
+		core.GetClaims(r.Context()).TenantID = "default"
+		return r
+	}
+
+	assert.NoError(t, checker.CheckStepUp(inAcme(), core.StepUpPassword, tokenTestPassword))
+	for i := range 5 {
+		assert.ErrorIs(t, checker.CheckStepUp(inAcme(), core.StepUpPassword, "wrong"), core.ErrStepUpRefused, "attempt %d", i)
+	}
+	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(admin), core.StepUpPassword, tokenTestPassword), core.ErrStepUpLocked,
+		"the wrong answers given in acme lock the account in its home tenant")
+
+	forged, _ := rg.userIn("default", "super_admin")
+	r := stepUpRequestIn("acme", forged)
+	assert.ErrorIs(t, checker.CheckStepUp(r, core.StepUpPassword, tokenTestPassword), core.ErrStepUpUnavailable,
+		"a session naming a tenant other than the super admin's home")
+
+	for _, role := range []string{"admin", "user"} {
+		other, _ := rg.userIn("globex", role)
+		r := stepUpRequestIn("acme", other, func(c *core.AuthClaims) { c.Roles = []string{"super_admin"} })
+		core.GetClaims(r.Context()).TenantID = "globex"
+		assert.ErrorIs(t, checker.CheckStepUp(r, core.StepUpPassword, tokenTestPassword), core.ErrStepUpUnavailable,
+			"a %s of globex claiming the super admin role in acme", role)
+	}
+}
+
+// Through the admin router, a super admin's session with the tenant override
+// passes a plugin's step-up and the write goes ahead in the override's tenant.
+func TestCheckStepUp_TenantOverrideThroughTheRouter(t *testing.T) {
+	host := &stepUpHost{}
+	create := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Password string `json:"password"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		err := host.wired(t).CheckStepUp(r, core.StepUpPassword, in.Password)
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"tenant_id": core.TenantIDFromCtx(r.Context())})
+		case errors.Is(err, core.ErrStepUpLocked):
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	})
+	routes := []plugin.PluginRoutes{{Name: "test-plugin", Routes: []plugin.RouteDecl{
+		{Method: http.MethodPost, Pattern: "/api/admin/test-plugin/keys", Group: plugin.GroupAdmin, Handler: create},
+	}}}
+	rg := newTokenRig(t, WithScalingHost(host), WithPluginRoutes(routes))
+	_, session := rg.userIn("default", "super_admin")
+	post := func(password string) *httptest.ResponseRecorder {
+		return rg.do(tokenCall{method: http.MethodPost, path: "/api/admin/test-plugin/keys", bearer: session,
+			header: map[string]string{"X-Tenant-ID": "acme"}, body: map[string]any{"password": password}})
+	}
+
+	rec := post(tokenTestPassword)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"tenant_id":"acme"}`, rec.Body.String())
+	for i := range 5 {
+		assert.Equal(t, http.StatusForbidden, post("wrong").Code, "attempt %d", i)
+	}
+	assert.Equal(t, http.StatusTooManyRequests, post(tokenTestPassword).Code, "the super admin's own lockout")
 }

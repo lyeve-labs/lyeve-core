@@ -87,8 +87,11 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 // The account has to belong to the tenant the request resolved to, because a
 // plugin can set the session claims on its own request and would otherwise
 // spend the lockouts of an account in any tenant. An account with no home
-// tenant acts in the default tenant, and a super admin with none acts in
-// every tenant.
+// tenant acts in the default tenant. A super admin acts in every tenant
+// through the tenant override, so its account is checked in the tenant its
+// session names, which has to be its home tenant or none. The request's
+// tenant stays the target of the write. The role is read from the stored
+// account, never from the claims.
 func (h *AuthHandler) stepUpAccount(r *http.Request) (*domain.User, error) {
 	claims := core.GetClaims(r.Context())
 	if claims == nil || claims.IsAPIKey || claims.APIKeyID != "" || claims.AdminTokenID != "" {
@@ -108,7 +111,8 @@ func (h *AuthHandler) stepUpAccount(r *http.Request) (*domain.User, error) {
 	tenant := core.TenantIDFromCtx(r.Context())
 	switch {
 	case u.TenantID == tenant:
-	case u.TenantID == "" && (tenant == core.DefaultTenantSlug || hasRole(u.Roles, "super_admin")):
+	case u.TenantID == "" && tenant == core.DefaultTenantSlug:
+	case hasRole(u.Roles, "super_admin") && (u.TenantID == "" || u.TenantID == claims.TenantID):
 	default:
 		return nil, core.ErrStepUpUnavailable
 	}
