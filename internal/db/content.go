@@ -42,7 +42,7 @@ type ContentStore struct {
 	// since its query read a row the flush was meant to drop.
 	gen atomic.Uint64
 
-	onInvalidate func(ctx context.Context, schemaName string) // nullable
+	onInvalidate func(ctx context.Context, inv Invalidation) // nullable
 
 	// shaper turns every write's values into the ones stored. Nil is
 	// core.AbsentContentValueShaper, which refuses a document value.
@@ -196,11 +196,19 @@ func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 	return h
 }
 
+// Invalidation is what one write changed: the rows of Schema in Tenant, or,
+// with Every set, anything, for a write whose rows the store cannot name.
+type Invalidation struct {
+	Schema string
+	Tenant string
+	Every  bool
+}
+
 // OnInvalidate registers fn to run after a write invalidates this store's
-// caches, with the schema written. The runtime uses it to tell the other
-// replicas, whose in-memory caches this write cannot reach. Call it before the
-// store serves traffic.
-func (s *ContentStore) OnInvalidate(fn func(ctx context.Context, schemaName string)) {
+// caches, with what the write changed. The runtime uses it to tell the other
+// replicas, whose in-memory caches this write cannot reach. Call it before
+// the store serves traffic.
+func (s *ContentStore) OnInvalidate(fn func(ctx context.Context, inv Invalidation)) {
 	s.onInvalidate = fn
 }
 
@@ -214,7 +222,7 @@ func (s *ContentStore) invalidateSchema(ctx context.Context, schemaName string, 
 
 func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uuid.UUID) {
 	if s.onInvalidate != nil && (s.itemCache != nil || s.listCache != nil) {
-		s.onInvalidate(ctx, schemaName)
+		s.onInvalidate(ctx, Invalidation{Schema: schemaName, Tenant: tenant.ID(ctx)})
 	}
 	s.gen.Add(1)
 	if s.itemCache != nil {
@@ -264,13 +272,38 @@ func (s *ContentStore) FlushCaches(ctx context.Context) {
 	}
 }
 
+// FlushTenantSchema drops the cached items and lists of one schema in one
+// tenant, after another replica wrote rows there. Every other tenant's and
+// schema's entries stay. A cache that cannot delete by key is flushed whole.
+func (s *ContentStore) FlushTenantSchema(ctx context.Context, tenantID, schemaName string) {
+	s.gen.Add(1)
+	prefix := tenantID + ":" + schemaName + ":"
+	match := func(key string) bool { return strings.HasPrefix(key, prefix) }
+	deleteMatching(ctx, s.itemCache, match)
+	deleteMatching(ctx, s.listCache, match)
+}
+
+// deleteMatching removes the entries of c whose key match accepts.
+func deleteMatching[V any](ctx context.Context, c cache.Cache[string, V], match func(string) bool) {
+	if c == nil {
+		return
+	}
+	if d, ok := c.(interface {
+		DeleteFunc(context.Context, func(string) bool) int
+	}); ok {
+		d.DeleteFunc(ctx, match)
+		return
+	}
+	_ = c.Flush(ctx) // err suppressed: cache is best-effort
+}
+
 // FlushWritten drops every cached item and list after a write the store did
 // not make, such as a batch a plugin inserted with its own SQL, and tells the
 // other replicas as the store's own writes do. The written ids are unknown,
 // so every cached item goes along with the lists.
 func (s *ContentStore) FlushWritten(ctx context.Context, schemaName string) {
 	if s.onInvalidate != nil && (s.itemCache != nil || s.listCache != nil) {
-		s.onInvalidate(ctx, schemaName)
+		s.onInvalidate(ctx, Invalidation{Schema: schemaName, Every: true})
 	}
 	s.FlushCaches(ctx)
 }
