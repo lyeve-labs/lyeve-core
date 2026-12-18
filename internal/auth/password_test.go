@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"encoding/base64"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +70,60 @@ func TestVerifyPassword_RefusedHashesCostOneBcrypt(t *testing.T) {
 		}
 		if float64(refused) < 0.5*float64(unknown) {
 			t.Errorf("hash %q is refused in %v, an unknown address costs %v", hash, refused, unknown)
+		}
+	}
+}
+
+// A sign-in with no stored hash to check compares against DecoyHash, so the
+// decoy has to cost what a real hash of the configured algorithm costs. For
+// argon2id the cost is the version, memory, passes, lanes and key length in
+// the hash, so each has to match a hash HashPassword writes. A bcrypt decoy
+// under argon2id costs twice as much as a known account's compare, which
+// names the accounts that exist.
+func TestDecoyHash_UsesTheAlgorithmAndParametersRealHashesUse(t *testing.T) {
+	// $argon2id$v=19$m=65536,t=1,p=4$<salt>$<key> splits into six fields.
+	shape := func(hash string) (params string, saltLen, keyLen int) {
+		f := strings.Split(hash, "$")
+		if len(f) != 6 || f[1] != "argon2id" {
+			t.Fatalf("not an argon2id hash: %q", hash)
+		}
+		salt, err := base64.RawStdEncoding.DecodeString(f[4])
+		if err != nil {
+			t.Fatalf("salt of %q: %v", hash, err)
+		}
+		key, err := base64.RawStdEncoding.DecodeString(f[5])
+		if err != nil {
+			t.Fatalf("key of %q: %v", hash, err)
+		}
+		return f[2] + "$" + f[3], len(salt), len(key)
+	}
+	real, err := HashPassword("argon2id", "any-password-at-all")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	decoy := DecoyHash("argon2id")
+	wantParams, wantSalt, wantKey := shape(real)
+	gotParams, gotSalt, gotKey := shape(decoy)
+	if gotParams != wantParams || gotSalt != wantSalt || gotKey != wantKey {
+		t.Errorf("argon2id decoy %s with a %d-byte salt and %d-byte key, real hashes %s with %d and %d",
+			gotParams, gotSalt, gotKey, wantParams, wantSalt, wantKey)
+	}
+	if DecoyHash("argon2id") != decoy {
+		t.Error("the argon2id decoy changed between calls: it is built once")
+	}
+
+	for _, algo := range []string{"bcrypt", ""} {
+		real, err := HashPassword(algo, "any-password-at-all")
+		if err != nil {
+			t.Fatalf("HashPassword(%q): %v", algo, err)
+		}
+		realCost, err := bcrypt.Cost([]byte(real))
+		if err != nil {
+			t.Fatalf("cost of a real %q hash: %v", algo, err)
+		}
+		cost, err := bcrypt.Cost([]byte(DecoyHash(algo)))
+		if err != nil || cost != realCost {
+			t.Errorf("algo %q: decoy cost %d (%v), real hashes cost %d", algo, cost, err, realCost)
 		}
 	}
 }
