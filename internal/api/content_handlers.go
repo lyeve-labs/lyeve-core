@@ -452,6 +452,7 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: limit")
 		return
 	}
+	limit = clampLimit(limit, contentListMinLimit, contentListMaxLimit)
 	sort, ok := parseListSort(r)
 	if !ok {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: sort")
