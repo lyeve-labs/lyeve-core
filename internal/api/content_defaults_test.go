@@ -191,6 +191,17 @@ var contentDefaultSchemas = map[string][]string{
 			 "validation": [{"rule": "enum", "params": {"values": ["open", "closed"]}}]}
 		]
 	}`},
+	// A field an entry sets once and keeps.
+	"codes": {`{
+		"name": "codes",
+		"display_name": "Codes",
+		"with_created_at": true,
+		"with_updated_at": true,
+		"fields": [
+			{"name": "title", "field_type": "text", "required": true},
+			{"name": "sku", "field_type": "text", "read_only": true}
+		]
+	}`},
 	"surveys": {`{
 		"name": "surveys",
 		"display_name": "Surveys",

@@ -1,15 +1,18 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -276,6 +279,27 @@ webhooks:
 	t.Run("the goroutine engine boots at its defaults", func(t *testing.T) {
 		assert.Equal(t, map[string]any{"pool": 100, "async_hooks": false, "lifecycle": false}, relay.scaling,
 			"a 100-worker pool, hooks in order and plugins warmed and stopped one at a time until a plugin changes them")
+	})
+	t.Run("a header block past the cap is refused with 431", func(t *testing.T) {
+		// Go reads 4 KiB past MaxHeaderBytes before it refuses, so the largest
+		// block served is the cap plus that allowance.
+		served := maxRequestHeaderBytes + 4<<10
+		send := func(size int) int {
+			t.Helper()
+			head := "GET /api/v1/" + relayName + "/public HTTP/1.1\r\nHost: " + addr + "\r\nConnection: close\r\nX-Pad: "
+			tail := "\r\n\r\n"
+			conn, err := net.Dial("tcp", addr)
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			_, err = io.WriteString(conn, head+strings.Repeat("a", size-len(head)-len(tail))+tail)
+			require.NoError(t, err)
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		assert.Equal(t, http.StatusOK, send(served))
+		assert.Equal(t, http.StatusRequestHeaderFieldsTooLarge, send(served+1))
 	})
 	t.Run("there is no login", func(t *testing.T) {
 		code, _ := get("/api/admin/auth/me", operatorKey)

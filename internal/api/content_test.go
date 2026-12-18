@@ -61,6 +61,7 @@ func TestHTTPStatus(t *testing.T) {
 		{"ErrBadRequest wrapped", fmt.Errorf("%w: unknown filter key %q", domain.ErrBadRequest, "bogus"), http.StatusBadRequest},
 		{"pg 42P01 relation missing", pgRelationMissing, http.StatusNotFound},
 		{"pg 42P01 wrapped", fmt.Errorf("store: %w", pgRelationMissing), http.StatusNotFound},
+		{"pg 54000 index entry too large", fmt.Errorf("insert: %w", &pgconn.PgError{Code: "54000"}), http.StatusUnprocessableEntity},
 		{"generic error", errors.New("boom"), http.StatusServiceUnavailable},
 	}
 	for _, tt := range tests {

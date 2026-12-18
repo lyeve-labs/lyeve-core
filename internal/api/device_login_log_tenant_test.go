@@ -148,10 +148,11 @@ func TestDeviceLogin_StartLinesAboutTheInstallCarryNoTenant(t *testing.T) {
 			NOW(), NOW() + INTERVAL '10 minutes'
 		FROM generate_series(1, $1) g`, deviceLoginPendingMax)
 	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rg.startOnHooli(), "a network with nothing open starts past the ceiling")
 	lines()
 	assert.Equal(t, http.StatusServiceUnavailable, rg.startOnHooli())
 	got = lines()
-	line = requireLine(t, got, "device login refused: the install holds its limit of open requests")
+	line = requireLine(t, got, "device login refused: the install is past its ceiling of open requests")
 	assert.NotContains(t, line.attrs, "tenant_id")
 	assertNoLineNames(t, got, "hooli", "install at its limit")
 	_, err = rg.pool.Exec(ctx, `DELETE FROM sys_device_logins`)

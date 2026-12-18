@@ -222,6 +222,40 @@ func TestApplyBundle_AppliesCyclicSchemasTwice(t *testing.T) {
 	}
 }
 
+func TestApplyBundle_SecondPassCarriesAnIndexOverARelation(t *testing.T) {
+	// The first pass leaves the index out with the relation it names, and the
+	// second pass adds both.
+	index := domain.SchemaIndex{Fields: []string{"author", "handle"}, Unique: true}
+	eng := newFakeEngine()
+	_, err := ApplyBundle(context.Background(), eng, &Bundle{Schemas: []domain.Schema{
+		{
+			Name: "post",
+			Fields: []domain.SchemaField{
+				{Name: "handle", FieldType: "slug"},
+				relationField("author", "person", domain.RelBelongsTo),
+			},
+			Indexes: []domain.SchemaIndex{index},
+		},
+		{Name: "person", Fields: []domain.SchemaField{relationField("pinned", "post", domain.RelBelongsTo)}},
+	}})
+	require.NoError(t, err)
+
+	var first, last *domain.Schema
+	for i := range eng.defs {
+		if eng.defs[i].Name != "post" {
+			continue
+		}
+		if first == nil {
+			first = &eng.defs[i]
+		}
+		last = &eng.defs[i]
+	}
+	require.NotNil(t, first)
+	require.NotSame(t, first, last, "post is applied twice")
+	assert.Empty(t, first.Indexes, "the first pass names no field it left out")
+	assert.Equal(t, []domain.SchemaIndex{index}, last.Indexes)
+}
+
 func TestApplyBundle_ReportsTheSchemaThatFailed(t *testing.T) {
 	eng := newFakeEngine()
 	eng.failOn = "article"

@@ -230,8 +230,9 @@ func NoSchemaEngine(src SchemaSource) bool {
 // VALIDATION_MIN_VALUE, VALIDATION_MAX_VALUE, VALIDATION_EMAIL,
 // VALIDATION_UUID, VALIDATION_URL, VALIDATION_UNKNOWN_FIELD,
 // VALIDATION_FIELD_TYPE, VALIDATION_RELATION_TARGET, and SCHEMA_VALIDATION_
-// followed by EMAIL, URL, REGEX, ENUM, MIN, MAX, REQUIRED_WITH, LT_FIELD,
-// GT_FIELD, LTE_FIELD, GTE_FIELD, RANGE, CUSTOM or CROSS_FIELD. A failure with
+// followed by EMAIL, URL, REGEX, ENUM, MIN, MAX, REQUIRED_WITH, REQUIRED_IF,
+// LT_FIELD, GT_FIELD, LTE_FIELD, GTE_FIELD, RANGE, CUSTOM, CROSS_FIELD,
+// PRECISION, READ_ONLY or SLUG. A failure with
 // any other code keeps the Message the engine wrote, so an engine with codes
 // of its own writes the sentence itself.
 //
@@ -253,6 +254,23 @@ type ContentRules interface {
 	// when patch names one of its targets. No defaults are filled, because a
 	// field an update leaves out keeps what is stored.
 	ValidatePatch(ctx context.Context, sc *Schema, patch, current map[string]any) ([]SchemaValidationError, error)
+}
+
+// ContentRulesChecker is implemented by rules that can judge a write without
+// recording a refusal. Rules may count each write they refuse, and a caller
+// that only asks whether a body would pass writes nothing, so its question is
+// not a refused write. It is optional and separate from ContentRules: a
+// caller asserts it on the rules it holds, and asks PrepareCreate or
+// ValidatePatch when the rules do not implement it.
+type ContentRulesChecker interface {
+	// CheckCreate answers what PrepareCreate answers for the same
+	// arguments: the data with its defaults filled, and the failures. It
+	// records nothing, so a refusal it finds is not counted.
+	CheckCreate(ctx context.Context, sc *Schema, data map[string]any) (map[string]any, []SchemaValidationError, error)
+
+	// CheckPatch answers what ValidatePatch answers for the same arguments.
+	// It records nothing, so a refusal it finds is not counted.
+	CheckPatch(ctx context.Context, sc *Schema, patch, current map[string]any) ([]SchemaValidationError, error)
 }
 
 // ContentRulesProvider is implemented by the engine host and forwarded by
@@ -317,6 +335,27 @@ func (l lazyContentRules) PrepareCreate(ctx context.Context, sc *Schema, data ma
 
 func (l lazyContentRules) ValidatePatch(ctx context.Context, sc *Schema, patch, current map[string]any) ([]SchemaValidationError, error) {
 	return l.now().ValidatePatch(ctx, sc, patch, current)
+}
+
+// CheckCreate forwards to the resolved rules' check, so a caller that asserts
+// ContentRulesChecker on the lazy rules reaches the registered engine's. Rules
+// that offer no check are asked through PrepareCreate.
+func (l lazyContentRules) CheckCreate(ctx context.Context, sc *Schema, data map[string]any) (map[string]any, []SchemaValidationError, error) {
+	r := l.now()
+	if c, ok := r.(ContentRulesChecker); ok {
+		return c.CheckCreate(ctx, sc, data)
+	}
+	return r.PrepareCreate(ctx, sc, data)
+}
+
+// CheckPatch forwards to the resolved rules' check, and asks ValidatePatch
+// when they offer none.
+func (l lazyContentRules) CheckPatch(ctx context.Context, sc *Schema, patch, current map[string]any) ([]SchemaValidationError, error) {
+	r := l.now()
+	if c, ok := r.(ContentRulesChecker); ok {
+		return c.CheckPatch(ctx, sc, patch, current)
+	}
+	return r.ValidatePatch(ctx, sc, patch, current)
 }
 
 // SchemaSourceOf reads definitions from a SchemaEngine by decoding what Get

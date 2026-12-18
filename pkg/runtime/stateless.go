@@ -179,7 +179,7 @@ func runStateless(ctx context.Context, cfg *config.Config, opts Options, blog *b
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		MaxHeaderBytes:    maxRequestHeaderBytes,
 		TLSConfig:         listenerTLS,
 	}
 	return serveUntilDone(ctx, "stateless mode", []*http.Server{srv}, logger)

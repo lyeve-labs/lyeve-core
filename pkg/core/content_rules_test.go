@@ -81,3 +81,45 @@ func TestScopedHost_ContentRulesForwardsOrRefuses(t *testing.T) {
 	refuses(t, NewScopedHost(rulesHost{}, "reader", 0).ContentRules())
 	refuses(t, NewScopedHost(struct{ Host }{}, "reader", 0).ContentRules())
 }
+
+// checkingEngine supplies content rules that judge a write without counting it.
+type checkingEngine struct {
+	rulesEngine
+	checks int
+}
+
+func (c *checkingEngine) CheckCreate(_ context.Context, _ *Schema, data map[string]any) (map[string]any, []SchemaValidationError, error) {
+	c.checks++
+	return data, nil, nil
+}
+
+func (c *checkingEngine) CheckPatch(context.Context, *Schema, map[string]any, map[string]any) ([]SchemaValidationError, error) {
+	c.checks++
+	return nil, nil
+}
+
+func checkBoth(t *testing.T, r ContentRules) error {
+	t.Helper()
+	c, ok := r.(ContentRulesChecker)
+	require.True(t, ok, "the lazy rules hide the check of the rules they resolve to")
+	if _, _, err := c.CheckCreate(context.Background(), &Schema{}, map[string]any{}); err != nil {
+		return err
+	}
+	_, err := c.CheckPatch(context.Background(), &Schema{}, map[string]any{}, nil)
+	return err
+}
+
+// A caller holding the lazy rules reaches the check of the rules they resolve
+// to, and the write methods only when those rules offer no check.
+func TestLazyContentRules_ForwardsTheCheck(t *testing.T) {
+	checking := &checkingEngine{}
+	require.NoError(t, checkBoth(t, LazyContentRules(func() ContentRules { return checking })))
+	assert.Equal(t, 2, checking.checks)
+	assert.Equal(t, 0, checking.calls)
+
+	writeOnly := &rulesEngine{}
+	require.NoError(t, checkBoth(t, LazyContentRules(func() ContentRules { return writeOnly })))
+	assert.Equal(t, 2, writeOnly.calls)
+
+	assert.ErrorIs(t, checkBoth(t, LazyContentRules(nil)), ErrNoContentRules)
+}

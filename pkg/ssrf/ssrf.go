@@ -33,7 +33,8 @@ import (
 
 // blockedCIDRs is the canonical list of IP ranges the SSRF guard blocks, each
 // with the class a refusal names in the log. These cover: RFC 1918 private,
-// the shared address space, loopback, link-local (AWS/cloud IMDS), IPv6
+// the shared address space, loopback, link-local (AWS/cloud IMDS), Azure's
+// platform host, the IETF protocol assignments, IPv6
 // loopback/unspecified/ULA/link-local, the IPv4-compatible and SIIT forms
 // that carry an IPv4 address, multicast (v4 and v6), reserved,
 // "this network", and the local-use NAT64 range. Every IPv4 range has an IPv6
@@ -47,19 +48,21 @@ var blockedCIDRs = []struct{ cidr, class string }{
 	// (Alibaba Cloud's 100.100.100.200) live here, and so do Tailscale
 	// addresses, which an install allows with AddAllowlist.
 	{"100.64.0.0/10", "shared address space"},
-	{"127.0.0.0/8", "loopback"},            // Loopback
-	{"169.254.0.0/16", "link-local"},       // Link-local (AWS IMDS, Azure IMDS, GCP metadata)
-	{"0.0.0.0/8", "this network"},          // "This network" (defense in depth)
-	{"224.0.0.0/4", "multicast"},           // Multicast (defense in depth)
-	{"240.0.0.0/4", "reserved"},            // Reserved / Class E (defense in depth)
-	{"::1/128", "loopback"},                // IPv6 loopback
-	{"::/128", "unspecified"},              // IPv6 unspecified: reaches the local host like 0.0.0.0
-	{"::/96", "IPv4-compatible"},           // RFC 4291 deprecated IPv4-compatible form, after :: and ::1 so those keep their class
-	{"::ffff:0:0:0/96", "IPv4-translated"}, // SIIT form, which Is4In6 does not unmap
-	{"fc00::/7", "unique local"},           // IPv6 unique local
-	{"fe80::/10", "link-local"},            // IPv6 link-local
-	{"ff00::/8", "multicast"},              // IPv6 multicast (defense in depth)
-	{"64:ff9b:1::/48", "local-use NAT64"},  // RFC 8215: a translator here reaches private IPv4, and nothing public sits in it
+	{"127.0.0.0/8", "loopback"},              // Loopback
+	{"169.254.0.0/16", "link-local"},         // Link-local (AWS IMDS, Azure IMDS, GCP metadata)
+	{"168.63.129.16/32", "cloud host"},       // Azure's platform host, reachable from every Azure VM
+	{"192.0.0.0/24", "protocol assignments"}, // RFC 6890 IETF protocol assignments, where some clouds place metadata
+	{"0.0.0.0/8", "this network"},            // "This network" (defense in depth)
+	{"224.0.0.0/4", "multicast"},             // Multicast (defense in depth)
+	{"240.0.0.0/4", "reserved"},              // Reserved / Class E (defense in depth)
+	{"::1/128", "loopback"},                  // IPv6 loopback
+	{"::/128", "unspecified"},                // IPv6 unspecified: reaches the local host like 0.0.0.0
+	{"::/96", "IPv4-compatible"},             // RFC 4291 deprecated IPv4-compatible form, after :: and ::1 so those keep their class
+	{"::ffff:0:0:0/96", "IPv4-translated"},   // SIIT form, which Is4In6 does not unmap
+	{"fc00::/7", "unique local"},             // IPv6 unique local
+	{"fe80::/10", "link-local"},              // IPv6 link-local
+	{"ff00::/8", "multicast"},                // IPv6 multicast (defense in depth)
+	{"64:ff9b:1::/48", "local-use NAT64"},    // RFC 8215: a translator here reaches private IPv4, and nothing public sits in it
 }
 
 // blockedRange is one parsed entry of blockedCIDRs.
