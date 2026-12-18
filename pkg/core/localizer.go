@@ -41,7 +41,7 @@ type ContentLocalizer interface {
 // fails the whole page, as a Localize error fails its entry.
 type BatchContentLocalizer interface {
 	ContentLocalizer
-	LocalizeAll(ctx context.Context, schema, locale string, entryIDs []string, data []map[string]any) ([]map[string]any, []string, error)
+	LocalizeAll(ctx context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, error)
 }
 
 // ContentLocalizerRegistrar is implemented by the engine host. The plugin

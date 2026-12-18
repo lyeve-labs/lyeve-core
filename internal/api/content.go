@@ -155,7 +155,7 @@ func (h *ContentHandler) localizeAll(w http.ResponseWriter, r *http.Request, loc
 		ids[i] = item.ID.String()
 		data[i] = item.Data
 	}
-	out, resolved, err := batch.LocalizeAll(r.Context(), schemaName, locale, ids, data)
+	out, resolved, err := batch.LocalizeAll(r.Context(), schemaName, ids, locale, data)
 	if err == nil && (len(out) != len(items) || len(resolved) != len(items)) {
 		err = fmt.Errorf("localizer answered %d entries and %d locales for %d", len(out), len(resolved), len(items))
 	}

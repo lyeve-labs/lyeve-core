@@ -20,7 +20,7 @@ type batchLocalizer struct {
 	short bool
 }
 
-func (b *batchLocalizer) LocalizeAll(ctx context.Context, schema, locale string, entryIDs []string, data []map[string]any) ([]map[string]any, []string, error) {
+func (b *batchLocalizer) LocalizeAll(ctx context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, error) {
 	b.pages = append(b.pages, len(entryIDs))
 	out := make([]map[string]any, 0, len(data))
 	resolved := make([]string, 0, len(data))
