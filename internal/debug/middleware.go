@@ -13,12 +13,11 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
-// AdminGate checks whether the request has admin-level auth (JWT with
-// admin or super_admin role, or API key with admin scope).
+// AdminGate decides whether the caller may read a debug report.
 type AdminGate func(r *http.Request) bool
 
 // Handler returns HTTP middleware that activates debug mode when both
-// X-Debug: true header is present AND the admin gate returns true.
+// X-Debug: true header is present AND the gate returns true.
 //
 // When debug is active:
 //   - A Tracer is injected into the request context
@@ -26,11 +25,11 @@ type AdminGate func(r *http.Request) bool
 //   - The normal response body is replaced with a JSON debug Report
 //   - Response headers from the downstream handler are captured in the report
 //
-// When debug is inactive (missing header or non-admin), the middleware
-// is a no-op pass-through.
+// When debug is inactive (missing header or a caller the gate refuses), the
+// middleware is a no-op pass-through.
 //
 // Position: after JWT auth + requireAuth, ideally on admin-only routes.
-// For non-admin callers, the header is silently ignored (no error).
+// For a caller the gate refuses, the header is silently ignored (no error).
 func Handler(enabled bool, adminGate AdminGate) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,19 +71,14 @@ func Handler(enabled bool, adminGate AdminGate) func(http.Handler) http.Handler 
 	}
 }
 
-// AdminFromClaims builds an AdminGate that checks for admin or super_admin
-// roles in the JWT claims or core.AuthClaims stored on context.
-func AdminFromClaims() AdminGate {
+// SuperAdminFromClaims builds an AdminGate that passes a super admin only,
+// read from the core.AuthClaims stored on context. A report carries every
+// query, driver error and stack the request touched, which are the install's
+// rather than one tenant's, so a tenant admin is refused.
+func SuperAdminFromClaims() AdminGate {
 	return func(r *http.Request) bool {
-		// Try core.AuthClaims first (external API key path).
-		if ac := core.GetClaims(r.Context()); ac != nil {
-			for _, role := range ac.Roles {
-				if role == "admin" || role == "super_admin" {
-					return true
-				}
-			}
-		}
-		return false
+		ac := core.GetClaims(r.Context())
+		return ac != nil && ac.HasRole(core.RoleSuperAdmin)
 	}
 }
 

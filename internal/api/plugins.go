@@ -33,7 +33,7 @@ type PluginConfigReloader interface {
 
 // pluginsStatusHandler returns the plugin activation status report.
 // GET /api/admin/plugins/status
-// Auth: admin or super_admin.
+// Auth: admin or super_admin. A tenant admin gets the tenant admin view.
 func pluginsStatusHandler(provider PluginStatusProvider) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -43,8 +43,36 @@ func pluginsStatusHandler(provider PluginStatusProvider) http.HandlerFunc {
 			_ = jsonpool.WriteJSON(w, plugin.PluginStatusReport{}) // err suppressed: response write to client
 			return
 		}
-		_ = jsonpool.WriteJSON(w, provider.Status()) // err suppressed: response write to client
+		report := provider.Status()
+		if !callerHasRole(r, core.RoleSuperAdmin) {
+			_ = jsonpool.WriteJSON(w, tenantAdminPluginStatus(report)) // err suppressed: response write to client
+			return
+		}
+		_ = jsonpool.WriteJSON(w, report) // err suppressed: response write to client
 	}
+}
+
+// tenantPluginStatusReport is the status report as a tenant admin reads it.
+// It leaves out what belongs to the install rather than the tenant: the
+// license's entitled list and the set the environment requests.
+type tenantPluginStatusReport struct {
+	Compiled []string              `json:"compiled"`
+	Plugins  []plugin.PluginStatus `json:"plugins"`
+}
+
+// tenantAdminPluginStatus narrows the report for a tenant admin. Each row
+// also loses its version, whether the environment requested it, and its raw
+// start error, which can carry driver text and a host address. A row keeps
+// its phase, its reason and its link, which say why a screen is missing.
+func tenantAdminPluginStatus(report plugin.PluginStatusReport) tenantPluginStatusReport {
+	rows := make([]plugin.PluginStatus, len(report.Plugins))
+	for i, s := range report.Plugins {
+		s.Requested = false
+		s.Version = ""
+		s.LastError = ""
+		rows[i] = s
+	}
+	return tenantPluginStatusReport{Compiled: report.Compiled, Plugins: rows}
 }
 
 // runningPluginsBody is which plugins serve the caller's tenant. It carries

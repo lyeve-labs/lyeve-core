@@ -94,3 +94,60 @@ func TestPluginsStatusSpec_DescribesTheManifest(t *testing.T) {
 		assert.Contains(t, op.Description, string(c))
 	}
 }
+
+// A tenant admin reads which plugins run and why the others do not, but
+// never the license's entitled list, the requested set from the environment,
+// a version or a plugin's raw start error. A super admin reads all of it.
+func TestPluginsStatus_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
+	status := stubPluginStatusProvider{report: plugin.PluginStatusReport{
+		Compiled:  []string{"broken", "search"},
+		Entitled:  []string{"broken", "search", "unlisted-feature"},
+		Requested: []string{"broken", "search"},
+		Plugins: []plugin.PluginStatus{
+			{Name: "broken", Compiled: true, Entitled: true, Requested: true, Phase: plugin.PhaseFailed,
+				Version: "1.4.2", LastError: "dial tcp 10.0.0.5:5432: connection refused"},
+			{Name: "search", Compiled: true, Entitled: true, Requested: true, Active: true, Phase: plugin.PhaseRunning, Version: "2.0.1"},
+		},
+	}}
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+		WithLifetime(testLifetime(t)), WithPluginStatus(status))
+	require.NoError(t, err)
+
+	read := func(t *testing.T, role string) (map[string]json.RawMessage, []map[string]json.RawMessage) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/plugins/status", nil)
+		req.Header.Set("Authorization", "Bearer "+sessionBearer(t, role))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		var rows []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(body["plugins"], &rows))
+		require.Len(t, rows, 2)
+		return body, rows
+	}
+
+	t.Run("admin", func(t *testing.T) {
+		body, rows := read(t, "admin")
+		assert.JSONEq(t, `["broken","search"]`, string(body["compiled"]))
+		assert.NotContains(t, body, "entitled")
+		assert.NotContains(t, body, "requested")
+		for _, row := range rows {
+			assert.NotContains(t, row, "version")
+			assert.NotContains(t, row, "last_error")
+			assert.JSONEq(t, `false`, string(row["requested"]))
+			assert.JSONEq(t, `true`, string(row["entitled"]), "the row says whether the plugin is enabled")
+		}
+		assert.JSONEq(t, `"failed"`, string(rows[0]["phase"]))
+	})
+
+	t.Run("super_admin", func(t *testing.T) {
+		body, rows := read(t, "super_admin")
+		assert.JSONEq(t, `["broken","search","unlisted-feature"]`, string(body["entitled"]))
+		assert.JSONEq(t, `["broken","search"]`, string(body["requested"]))
+		assert.JSONEq(t, `"1.4.2"`, string(rows[0]["version"]))
+		assert.JSONEq(t, `"dial tcp 10.0.0.5:5432: connection refused"`, string(rows[0]["last_error"]))
+		assert.JSONEq(t, `true`, string(rows[0]["requested"]))
+	})
+}

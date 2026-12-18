@@ -367,9 +367,9 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// API key scope enforcement: gates X-API-Key requests by their
 			// scopes. JWT requests pass through. Mirrors the API router.
 			r.Use(apimw.RequireScoped)
-			// Debug mode: when X-Debug: true header is present and caller
-			// has admin role, response is replaced with timing breakdown.
-			r.Use(debug.Handler(cfg.DebugTracer, debug.AdminFromClaims()))
+			// Debug mode: when X-Debug: true header is present and the caller
+			// is a super admin, response is replaced with timing breakdown.
+			r.Use(debug.Handler(cfg.DebugTracer, debug.SuperAdminFromClaims()))
 
 			r.Get("/auth/me", authHandler.Me)
 			r.Get("/auth/memberships", authHandler.Memberships)

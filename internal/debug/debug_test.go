@@ -183,7 +183,7 @@ func TestIsDebugActive(t *testing.T) {
 // Middleware tests
 
 func TestMiddleware_NoDebugHeader(t *testing.T) {
-	handler := debug.Handler(true, debug.AdminFromClaims())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := debug.Handler(true, debug.SuperAdminFromClaims())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"ok":true}`))
 	}))
@@ -201,7 +201,7 @@ func TestMiddleware_NoDebugHeader(t *testing.T) {
 }
 
 func TestMiddleware_DebugHeader_NonAdmin(t *testing.T) {
-	handler := debug.Handler(true, debug.AdminFromClaims())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := debug.Handler(true, debug.SuperAdminFromClaims())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"ok":true}`))
 	}))
@@ -338,8 +338,8 @@ func TestMiddleware_UnencodableReportAnswersTheErrorEnvelope(t *testing.T) {
 
 // Admin gate tests
 
-func TestAdminFromClaims_AdminRole(t *testing.T) {
-	// Simulate admin claims.
+func TestSuperAdminFromClaims_AdminRole(t *testing.T) {
+	// A tenant admin reads only their tenant, and a report is the install's.
 	ctx := context.WithValue(context.Background(), core.ClaimsKey, &core.AuthClaims{
 		Roles: []string{"admin"},
 	})
@@ -347,13 +347,13 @@ func TestAdminFromClaims_AdminRole(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
 	req = req.WithContext(ctx)
 
-	gate := debug.AdminFromClaims()
-	if !gate(req) {
-		t.Error("admin role should pass the gate")
+	gate := debug.SuperAdminFromClaims()
+	if gate(req) {
+		t.Error("admin role should NOT pass the gate")
 	}
 }
 
-func TestAdminFromClaims_SuperAdminRole(t *testing.T) {
+func TestSuperAdminFromClaims_SuperAdminRole(t *testing.T) {
 	ctx := context.WithValue(context.Background(), core.ClaimsKey, &core.AuthClaims{
 		Roles: []string{"super_admin"},
 	})
@@ -361,13 +361,13 @@ func TestAdminFromClaims_SuperAdminRole(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
 	req = req.WithContext(ctx)
 
-	gate := debug.AdminFromClaims()
+	gate := debug.SuperAdminFromClaims()
 	if !gate(req) {
 		t.Error("super_admin role should pass the gate")
 	}
 }
 
-func TestAdminFromClaims_EditorRole(t *testing.T) {
+func TestSuperAdminFromClaims_EditorRole(t *testing.T) {
 	ctx := context.WithValue(context.Background(), core.ClaimsKey, &core.AuthClaims{
 		Roles: []string{"editor"},
 	})
@@ -375,18 +375,18 @@ func TestAdminFromClaims_EditorRole(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
 	req = req.WithContext(ctx)
 
-	gate := debug.AdminFromClaims()
+	gate := debug.SuperAdminFromClaims()
 	if gate(req) {
-		t.Error("editor role should NOT pass the admin gate")
+		t.Error("editor role should NOT pass the gate")
 	}
 }
 
-func TestAdminFromClaims_NoClaims(t *testing.T) {
+func TestSuperAdminFromClaims_NoClaims(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
 
-	gate := debug.AdminFromClaims()
+	gate := debug.SuperAdminFromClaims()
 	if gate(req) {
-		t.Error("no claims should NOT pass the admin gate")
+		t.Error("no claims should NOT pass the gate")
 	}
 }
 
