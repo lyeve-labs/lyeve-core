@@ -1,10 +1,10 @@
 // Package db QueryCache caches serialized JSON results of read-heavy queries keyed by
 // (dialect, normalized SQL, args hash). Intended for read-mostly data where
-// TTL-based staleness is acceptable. Thread-safe under one mutex, where every
-// read and write is constant or logarithmic in the entry count. Expired
-// entries leave on read and before each insert (no background goroutine).
-// Bounded via LRU eviction on insert. Per-dialect namespaces keep dialect
-// caches independent.
+// TTL-based staleness is acceptable. Thread-safe: a hit takes only the read
+// lock and marks its entry used with an atomic, and every write is constant
+// or logarithmic in the entry count. Expired entries leave on read and before
+// each insert (no background goroutine). Bounded via second-chance LRU
+// eviction on insert. Per-dialect namespaces keep dialect caches independent.
 package db
 
 import (
@@ -16,6 +16,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,9 +33,9 @@ type CachedResult struct {
 // QueryCache is a TTL-based cache for read query results.
 // Keyed by dialect + SQL + args hash, stores serialized JSON.
 type QueryCache struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	entries    map[string]*cacheEntry
-	used       *list.List  // every entry, the most recently used at the front
+	used       *list.List  // every entry, the most recently inserted or moved at the front
 	expiry     expiryQueue // every entry, the soonest to expire first
 	maxSize    int
 	defaultTTL time.Duration
@@ -52,7 +53,8 @@ type cacheEntry struct {
 	data      []byte
 	createdAt time.Time
 	expiresAt time.Time
-	hitCount  int64
+	hitCount  atomic.Int64
+	read      atomic.Bool // read since it last reached the back of used
 	use       *list.Element
 	queued    int // index in expiry
 }
@@ -147,24 +149,32 @@ func encodeHex(v uint64) string {
 }
 
 // Get retrieves a cached result. Returns nil and false if not found or expired.
+// A hit holds only the read lock: it marks the entry read, and an eviction
+// gives a read entry a second chance rather than moving it here.
 func (c *QueryCache) Get(key string) (*CachedResult, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
 	entry, ok := c.entries[key]
 	if !ok {
+		c.mu.RUnlock()
 		return nil, false
 	}
 	if c.clock().After(entry.expiresAt) {
-		c.removeLocked(entry)
+		c.mu.RUnlock()
+		c.mu.Lock()
+		if e, ok := c.entries[key]; ok && c.clock().After(e.expiresAt) {
+			c.removeLocked(e)
+		}
+		c.mu.Unlock()
 		return nil, false
 	}
-	entry.hitCount++
-	c.used.MoveToFront(entry.use)
+	hits := entry.hitCount.Add(1)
+	entry.read.Store(true)
+	c.mu.RUnlock()
 	return &CachedResult{
 		Data:      entry.data,
 		CachedAt:  entry.createdAt,
 		ExpiresAt: entry.expiresAt,
-		HitCount:  entry.hitCount,
+		HitCount:  hits,
 		CacheKey:  key,
 	}, true
 }
@@ -186,7 +196,7 @@ func (c *QueryCache) SetWithTTL(key string, data []byte, ttl time.Duration) {
 	}
 	c.purgeExpiredLocked(now)
 	for len(c.entries) >= c.maxSize {
-		c.removeLocked(c.used.Back().Value.(*cacheEntry))
+		c.evictLocked()
 	}
 
 	e := &cacheEntry{
@@ -239,11 +249,11 @@ func (c *QueryCache) Clear() {
 
 // Stats returns cache statistics for observability.
 func (c *QueryCache) Stats() QueryCacheStats {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	var totalHits int64
 	for _, e := range c.entries {
-		totalHits += e.hitCount
+		totalHits += e.hitCount.Load()
 	}
 	return QueryCacheStats{
 		Size:      len(c.entries),
@@ -265,6 +275,22 @@ func (c *QueryCache) removeLocked(e *cacheEntry) {
 	delete(c.entries, e.key)
 	c.used.Remove(e.use)
 	heap.Remove(&c.expiry, e.queued)
+}
+
+// evictLocked drops the entry used least recently. An entry read since it
+// last reached the back is moved to the front once instead, so each pass
+// clears a mark or evicts, and a full cache evicts in amortized constant
+// time. Must be called with c.mu held.
+func (c *QueryCache) evictLocked() {
+	for {
+		e := c.used.Back().Value.(*cacheEntry)
+		if e.read.Swap(false) {
+			c.used.MoveToFront(e.use)
+			continue
+		}
+		c.removeLocked(e)
+		return
+	}
 }
 
 // purgeExpiredLocked drops every entry expired at now, soonest first.

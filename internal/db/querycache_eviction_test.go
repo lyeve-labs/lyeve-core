@@ -72,3 +72,23 @@ func BenchmarkQueryCache_FillAtCapacity(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkQueryCache_GetParallel reads warm keys from every goroutine, the
+// shape of a plugin cache serving hits.
+func BenchmarkQueryCache_GetParallel(b *testing.B) {
+	const size = 1000
+	c := NewQueryCache(size, time.Minute)
+	keys := make([]string, size)
+	for i := range keys {
+		keys[i] = BuildCacheKey("bench", "postgres", "t", "SELECT 1", []any{i})
+		c.Set(keys[i], []byte("v"))
+	}
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := 0
+		for pb.Next() {
+			c.Get(keys[i%size])
+			i++
+		}
+	})
+}
