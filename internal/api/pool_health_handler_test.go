@@ -89,3 +89,54 @@ func TestPoolHealthHandler_UnencodableSnapshotAnswersTheErrorEnvelope(t *testing
 		"request_id": "req-unencodable-snapshot",
 	}, body)
 }
+
+// A tenant admin reads the pool's counts and whether it is healthy, but never
+// another tenant's slug, the driver's ping text or the install's slow SQL. A
+// super admin reads all of it.
+func TestPoolHealth_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
+	provider := fakePoolHealthProvider{snap: observability.PoolHealthSnapshot{
+		Engine:       "postgres",
+		Healthy:      false,
+		OpenConns:    5,
+		InUse:        2,
+		MaxOpenConns: 20,
+		Errors:       []string{"ping failed: dial tcp 10.0.0.5:5432: connection refused"},
+		PerTenant:    map[string]observability.TenantPool{"other-tenant": {ConfiguredPoolSize: 8}},
+		SlowQueries: &observability.SlowQuerySnapshot{
+			TopByMaxDuration: []observability.SlowQueryRecordSnapshot{{NormalizedSQL: "SELECT * FROM other_tenant_orders WHERE id = ?", Dialect: "postgres", Count: 3}},
+			TrackedShapes:    1,
+		},
+	}}
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+		WithLifetime(testLifetime(t)), WithPoolHealthProvider(provider))
+	require.NoError(t, err)
+
+	read := func(t *testing.T, role string) map[string]json.RawMessage {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/pool/health", nil)
+		req.Header.Set("Authorization", "Bearer "+sessionBearer(t, role))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		return body
+	}
+
+	t.Run("admin", func(t *testing.T) {
+		body := read(t, "admin")
+		assert.JSONEq(t, `false`, string(body["healthy"]))
+		assert.JSONEq(t, `5`, string(body["open_connections"]))
+		assert.JSONEq(t, `20`, string(body["max_open_connections"]))
+		assert.NotContains(t, body, "per_tenant")
+		assert.NotContains(t, body, "errors")
+		assert.NotContains(t, body, "slow_queries")
+	})
+
+	t.Run("super_admin", func(t *testing.T) {
+		body := read(t, "super_admin")
+		assert.Contains(t, string(body["per_tenant"]), "other-tenant")
+		assert.Contains(t, string(body["errors"]), "connection refused")
+		assert.Contains(t, string(body["slow_queries"]), "other_tenant_orders")
+	})
+}
