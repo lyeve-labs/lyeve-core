@@ -624,6 +624,27 @@ func (s *UserStore) EnsureExternalUser(ctx context.Context, id uuid.UUID, provid
 	return u, nil
 }
 
+// CurrentExternalUser returns a trusted issuer's account when a request needs
+// no write to it: the account exists in tenantID, still carries passwordHash,
+// holds exactly roles and was seen within providerSeenRefresh. Any other case
+// answers nil, and the caller runs EnsureExternalUser, which creates the
+// account, rewrites its roles or reports the conflict. A request from an
+// account that is already current then costs one read and no transaction.
+func (s *UserStore) CurrentExternalUser(ctx context.Context, id uuid.UUID, passwordHash string, roles []string, tenantID string) (*domain.User, error) {
+	u, err := s.GetByID(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("current external user: %w", err)
+	}
+	if u.TenantID != tenantID || u.PasswordHash != passwordHash || !sameRoles(u.Roles, roles) ||
+		u.ProviderSeenAt == nil || time.Since(*u.ProviderSeenAt) >= providerSeenRefresh {
+		return nil, nil
+	}
+	return u, nil
+}
+
 // providerSeenRefresh bounds how often a trusted issuer's requests stamp
 // provider_seen_at. Every request through the issuer is a sign-in, and a
 // write per request would cost far more than a window counted in days can
