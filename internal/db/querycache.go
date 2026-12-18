@@ -1,18 +1,21 @@
 // Package db QueryCache caches serialized JSON results of read-heavy queries keyed by
 // (dialect, normalized SQL, args hash). Intended for read-mostly data where
-// TTL-based staleness is acceptable. Thread-safe: sync.RWMutex with atomic
-// hit counters. Lazy expiration (no background goroutine). Bounded via LRU
-// eviction on insert. Per-dialect namespaces keep dialect caches independent.
+// TTL-based staleness is acceptable. Thread-safe under one mutex, where every
+// read and write is constant or logarithmic in the entry count. Expired
+// entries leave on read and before each insert (no background goroutine).
+// Bounded via LRU eviction on insert. Per-dialect namespaces keep dialect
+// caches independent.
 package db
 
 import (
+	"container/heap"
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -29,8 +32,10 @@ type CachedResult struct {
 // QueryCache is a TTL-based cache for read query results.
 // Keyed by dialect + SQL + args hash, stores serialized JSON.
 type QueryCache struct {
-	mu         sync.RWMutex
+	mu         sync.Mutex
 	entries    map[string]*cacheEntry
+	used       *list.List  // every entry, the most recently used at the front
+	expiry     expiryQueue // every entry, the soonest to expire first
 	maxSize    int
 	defaultTTL time.Duration
 	clock      func() time.Time // injectable for tests
@@ -43,10 +48,36 @@ type QueryCache struct {
 }
 
 type cacheEntry struct {
+	key       string
 	data      []byte
 	createdAt time.Time
 	expiresAt time.Time
 	hitCount  int64
+	use       *list.Element
+	queued    int // index in expiry
+}
+
+// expiryQueue is a min-heap of entries by expiresAt.
+type expiryQueue []*cacheEntry
+
+func (q expiryQueue) Len() int           { return len(q) }
+func (q expiryQueue) Less(i, j int) bool { return q[i].expiresAt.Before(q[j].expiresAt) }
+func (q expiryQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].queued = i
+	q[j].queued = j
+}
+func (q *expiryQueue) Push(x any) {
+	e := x.(*cacheEntry)
+	e.queued = len(*q)
+	*q = append(*q, e)
+}
+func (q *expiryQueue) Pop() any {
+	old := *q
+	e := old[len(old)-1]
+	old[len(old)-1] = nil
+	*q = old[:len(old)-1]
+	return e
 }
 
 // NewQueryCache creates a bounded TTL cache for query results.
@@ -58,6 +89,7 @@ func NewQueryCache(maxSize int, defaultTTL time.Duration) *QueryCache {
 	}
 	return &QueryCache{
 		entries:    make(map[string]*cacheEntry),
+		used:       list.New(),
 		maxSize:    maxSize,
 		defaultTTL: defaultTTL,
 		clock:      time.Now,
@@ -116,30 +148,23 @@ func encodeHex(v uint64) string {
 
 // Get retrieves a cached result. Returns nil and false if not found or expired.
 func (c *QueryCache) Get(key string) (*CachedResult, bool) {
-	c.mu.RLock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if !ok {
-		c.mu.RUnlock()
 		return nil, false
 	}
-	now := c.clock()
-	if now.After(entry.expiresAt) {
-		c.mu.RUnlock()
-		// Expired: evict lazily under write lock.
-		c.mu.Lock()
-		if entry, ok := c.entries[key]; ok && c.clock().After(entry.expiresAt) {
-			delete(c.entries, key)
-		}
-		c.mu.Unlock()
+	if c.clock().After(entry.expiresAt) {
+		c.removeLocked(entry)
 		return nil, false
 	}
-	hits := atomic.AddInt64(&entry.hitCount, 1)
-	c.mu.RUnlock()
+	entry.hitCount++
+	c.used.MoveToFront(entry.use)
 	return &CachedResult{
 		Data:      entry.data,
 		CachedAt:  entry.createdAt,
 		ExpiresAt: entry.expiresAt,
-		HitCount:  hits,
+		HitCount:  entry.hitCount,
 		CacheKey:  key,
 	}, true
 }
@@ -149,22 +174,30 @@ func (c *QueryCache) Set(key string, data []byte) {
 	c.SetWithTTL(key, data, c.defaultTTL)
 }
 
-// SetWithTTL stores a value with a specific TTL.
+// SetWithTTL stores a value with a specific TTL. Expired entries leave first,
+// and a full cache then evicts the entry used least recently.
 func (c *QueryCache) SetWithTTL(key string, data []byte, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := c.clock()
-	// Evict oldest if at capacity.
+	if old, ok := c.entries[key]; ok {
+		c.removeLocked(old)
+	}
+	c.purgeExpiredLocked(now)
 	for len(c.entries) >= c.maxSize {
-		c.evictOldestLocked()
+		c.removeLocked(c.used.Back().Value.(*cacheEntry))
 	}
 
-	c.entries[key] = &cacheEntry{
+	e := &cacheEntry{
+		key:       key,
 		data:      data,
 		createdAt: now,
 		expiresAt: now.Add(ttl),
 	}
+	e.use = c.used.PushFront(e)
+	heap.Push(&c.expiry, e)
+	c.entries[key] = e
 }
 
 // Invalidate removes entries matching the given pattern prefix.
@@ -175,9 +208,9 @@ func (c *QueryCache) Invalidate(prefix string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	count := 0
-	for key := range c.entries {
+	for key, e := range c.entries {
 		if len(key) >= len(prefix) && key[:len(prefix)] == prefix {
-			delete(c.entries, key)
+			c.removeLocked(e)
 			count++
 		}
 	}
@@ -188,9 +221,9 @@ func (c *QueryCache) Invalidate(prefix string) int {
 func (c *QueryCache) InvalidateExact(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, ok := c.entries[key]
+	e, ok := c.entries[key]
 	if ok {
-		delete(c.entries, key)
+		c.removeLocked(e)
 	}
 	return ok
 }
@@ -200,15 +233,17 @@ func (c *QueryCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries = make(map[string]*cacheEntry)
+	c.used.Init()
+	c.expiry = nil
 }
 
 // Stats returns cache statistics for observability.
 func (c *QueryCache) Stats() QueryCacheStats {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var totalHits int64
 	for _, e := range c.entries {
-		totalHits += atomic.LoadInt64(&e.hitCount)
+		totalHits += e.hitCount
 	}
 	return QueryCacheStats{
 		Size:      len(c.entries),
@@ -224,37 +259,30 @@ type QueryCacheStats struct {
 	TotalHits int64 `json:"total_hits"`
 }
 
-// evictOldestLocked removes the entry with the earliest createdAt.
+// removeLocked drops e from the map, the use order and the expiry queue.
 // Must be called with c.mu held.
-func (c *QueryCache) evictOldestLocked() {
-	var oldestKey string
-	var oldestTime time.Time
-	first := true
-	for k, e := range c.entries {
-		if first || e.createdAt.Before(oldestTime) {
-			oldestKey = k
-			oldestTime = e.createdAt
-			first = false
-		}
-	}
-	if oldestKey != "" {
-		delete(c.entries, oldestKey)
-	}
+func (c *QueryCache) removeLocked(e *cacheEntry) {
+	delete(c.entries, e.key)
+	c.used.Remove(e.use)
+	heap.Remove(&c.expiry, e.queued)
 }
 
-// PurgeExpired removes all expired entries. Called periodically or manually.
+// purgeExpiredLocked drops every entry expired at now, soonest first.
+// Must be called with c.mu held.
+func (c *QueryCache) purgeExpiredLocked(now time.Time) int {
+	count := 0
+	for len(c.expiry) > 0 && now.After(c.expiry[0].expiresAt) {
+		c.removeLocked(c.expiry[0])
+		count++
+	}
+	return count
+}
+
+// PurgeExpired removes all expired entries.
 func (c *QueryCache) PurgeExpired() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.clock()
-	count := 0
-	for key, e := range c.entries {
-		if now.After(e.expiresAt) {
-			delete(c.entries, key)
-			count++
-		}
-	}
-	return count
+	return c.purgeExpiredLocked(c.clock())
 }
 
 // cacheFlight is one in-flight fill for a single key. Concurrent callers that
