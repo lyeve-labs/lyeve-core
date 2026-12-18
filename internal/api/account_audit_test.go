@@ -39,6 +39,7 @@ func TestUsersHandler_AccountChangesAreAudited(t *testing.T) {
 
 	pool := testdb.Postgres(t)
 	h := NewUsersHandler(db.NewUserStore(pool))
+	h.stepUp = confirmedCaller{}
 	h.host = auditOnlyHost{}
 	h.passkeys = &passkeyRevokerFake{}
 
