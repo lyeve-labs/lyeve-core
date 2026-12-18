@@ -262,6 +262,10 @@ func (s *ContentStore) prepareInverse(ctx context.Context, schemaName string, f 
 // entry for a has_one, or nothing when none points back. Anything else would
 // change which entries point back, which only their belongs_to can, so it is
 // refused naming the field.
+//
+// Each read stops one row past what the value could match: the newest row
+// for a has_one, and one more than the ids sent for a has_many, since a
+// stored set with more rows cannot equal the sent one.
 func (s *ContentStore) checkInverse(ctx context.Context, id uuid.UUID, v inverseValue) error {
 	notWritable := relationRefused([]core.SchemaValidationError{refusal(v.field, i18n.CodeValidationRelationNotWritable)})
 	if v.key == "" {
@@ -270,44 +274,62 @@ func (s *ContentStore) checkInverse(ctx context.Context, id uuid.UUID, v inverse
 		}
 		return notWritable
 	}
-	published := "1"
-	if v.target.WithDraftPublish {
-		published = "CASE WHEN r._status = 'published' OR r._status IS NULL THEN 1 ELSE 0 END"
-	}
-	live := ""
-	if v.target.WithSoftDelete {
-		live = " AND r.deleted_at IS NULL"
-	}
-	engine := s.pool.Engine()
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(
-		`SELECT r.id, %s FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC`,
-		published, v.table, dialect.Must(engine).QuoteIdentifier(v.key), live), id, tenant.ID(ctx))
-	if err != nil {
-		return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
-	}
-	defer rows.Close()
-	var every, visible []uuid.UUID
-	for rows.Next() {
-		var (
-			rid uuid.UUID
-			pub int
-		)
-		if err := rows.Scan(scanUUID(engine, &rid), &pub); err != nil {
-			return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
-		}
-		every = append(every, rid)
-		if pub == 1 {
-			visible = append(visible, rid)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
-	}
 	one := v.field.RelationType == domain.RelHasOne
-	if readsAs(v.ids, every, one) || readsAs(v.ids, visible, one) {
+	limit := 1
+	if !one {
+		limit = len(uniqueIDs(v.ids)) + 1
+	}
+	every, err := s.inverseIDs(ctx, id, v, false, limit)
+	if err != nil {
+		return err
+	}
+	if readsAs(v.ids, every, one) {
+		return nil
+	}
+	if !v.target.WithDraftPublish {
+		return notWritable
+	}
+	visible, err := s.inverseIDs(ctx, id, v, true, limit)
+	if err != nil {
+		return err
+	}
+	if readsAs(v.ids, visible, one) {
 		return nil
 	}
 	return notWritable
+}
+
+// inverseIDs reads up to limit ids of the entries pointing back at id, newest
+// first, only the published ones when published is set.
+func (s *ContentStore) inverseIDs(ctx context.Context, id uuid.UUID, v inverseValue, published bool, limit int) ([]uuid.UUID, error) {
+	where := ""
+	if published {
+		where = " AND (r._status = 'published' OR r._status IS NULL)"
+	}
+	if v.target.WithSoftDelete {
+		where += " AND r.deleted_at IS NULL"
+	}
+	engine := s.pool.Engine()
+	d := dialect.Must(engine)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(
+		`SELECT r.id FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC %s`,
+		v.table, d.QuoteIdentifier(v.key), where, dialect.LimitOffset(d, limit, 0)), id, tenant.ID(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var rid uuid.UUID
+		if err := rows.Scan(scanUUID(engine, &rid)); err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+		}
+		ids = append(ids, rid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+	}
+	return ids, nil
 }
 
 // readsAs reports whether sent is what a read of stored returns: its newest
