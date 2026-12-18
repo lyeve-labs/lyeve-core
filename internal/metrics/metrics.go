@@ -73,11 +73,12 @@ func TenantLabel(r *http.Request) string {
 // Registry and metrics
 
 var (
-	// mu serializes reads and writes to the package-level globals below.
-	// Prometheus collectors themselves are goroutine-safe. The race is
-	// only on which pointer is assigned to the package var.  Callers
-	// snapshot the pointer under mu, release, and then use the snapshot.
-	mu sync.Mutex
+	// mu guards the package-level globals below. Prometheus collectors
+	// themselves are goroutine-safe. The race is only on which pointer is
+	// assigned to the package var. Callers snapshot the pointer under a read
+	// lock, release, and then use the snapshot, so requests never serialize
+	// on it.
+	mu sync.RWMutex
 
 	// initOnce guards metrics initialization so Init() is idempotent.
 	initOnce sync.Once
@@ -164,8 +165,8 @@ func Init() *prometheus.Registry {
 
 // Registry returns the global prometheus.Registry. Nil if Init() was not called.
 func Registry() *prometheus.Registry {
-	mu.Lock()
-	defer mu.Unlock()
+	mu.RLock()
+	defer mu.RUnlock()
 	return reg
 }
 
@@ -188,9 +189,9 @@ func ResetForTesting() {
 // Prometheus text format.
 func Handler() http.Handler {
 	// Snapshot reg under lock, and lazy-init outside to avoid reentry deadlock.
-	mu.Lock()
+	mu.RLock()
 	r := reg
-	mu.Unlock()
+	mu.RUnlock()
 	if r == nil {
 		r = Init() // Init() does its own locking
 	}
@@ -204,11 +205,11 @@ func Handler() http.Handler {
 // RecordRequest updates the Prometheus metrics for a completed request.
 // Called by the structured-logger middleware after ServeHTTP returns.
 func RecordRequest(r *http.Request, status int, durationSec float64) {
-	mu.Lock()
+	mu.RLock()
 	total := RequestsTotal
 	dur := RequestDurationSeconds
 	inFlight := RequestsInFlight
-	mu.Unlock()
+	mu.RUnlock()
 
 	if total == nil || dur == nil || inFlight == nil {
 		return // not initialized
@@ -226,9 +227,9 @@ func RecordRequest(r *http.Request, status int, durationSec float64) {
 // Returns a function that must be called when the request completes
 // to decrement the gauge.
 func RecordInFlightStart(r *http.Request) func() {
-	mu.Lock()
+	mu.RLock()
 	inFlight := RequestsInFlight
-	mu.Unlock()
+	mu.RUnlock()
 
 	if inFlight == nil {
 		return func() {}

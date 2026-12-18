@@ -30,6 +30,20 @@ type ContentLocalizer interface {
 	Localize(ctx context.Context, schema, entryID, locale string, data map[string]any) (map[string]any, string, error)
 }
 
+// BatchContentLocalizer is a ContentLocalizer that also answers a page of
+// entries of one schema in one call, so a list reads its translations once
+// rather than once per entry. The content handlers use LocalizeAll when the
+// registered localizer has it and Localize for each entry otherwise.
+//
+// entryIDs and data are index-aligned, one per entry, and so are the two
+// slices returned: the fields to serve and the locale each came from, with
+// the meaning Localize gives them. A localizer never mutates data. An error
+// fails the whole page, as a Localize error fails its entry.
+type BatchContentLocalizer interface {
+	ContentLocalizer
+	LocalizeAll(ctx context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, error)
+}
+
 // ContentLocalizerRegistrar is implemented by the engine host. The plugin
 // that owns translations calls it when it starts and again with nil when
 // it stops, so the registration follows the license and the plugin's

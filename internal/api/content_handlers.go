@@ -107,10 +107,10 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.localizeAll(w, r, loc, locale, schemaName, items) {
+		return
+	}
 	for _, item := range items {
-		if !h.localize(w, r, loc, locale, item) {
-			return
-		}
 		item.Data = mask(item.Data)
 		h.runAfterResponse(r, schemaName, "list", item.Data)
 		item.Data = fields.apply(item.Data)
@@ -452,6 +452,7 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: limit")
 		return
 	}
+	limit = clampLimit(limit, contentListMinLimit, contentListMaxLimit)
 	sort, ok := parseListSort(r)
 	if !ok {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: sort")
@@ -481,10 +482,10 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 		nextCursor = items[len(items)-1].ID.String()
 	}
 
+	if !h.localizeAll(w, r, loc, locale, schemaName, items) {
+		return
+	}
 	for _, item := range items {
-		if !h.localize(w, r, loc, locale, item) {
-			return
-		}
 		item.Data = mask(item.Data)
 		h.runAfterResponse(r, schemaName, "list", item.Data)
 		item.Data = fields.apply(item.Data)

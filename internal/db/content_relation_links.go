@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -26,6 +27,16 @@ import (
 //
 // Each value is an id, an entry as populate returns it, read by its id, or
 // a list of either, as the kind takes.
+
+// MaxLinksPerField is the most ids one many_to_many value may carry. A set
+// over it is refused, so one write holds its target rows locked for a
+// bounded number of statements.
+const MaxLinksPerField = 1000
+
+// linkInsertRows is the most links one pivot insert carries. A statement binds
+// the tenant and the entry once and each target once, so it stays far under
+// the SQL Server limit of 2,100 parameters.
+const linkInsertRows = 500
 
 // relationLinks is one many_to_many set ready to write: its pivot resolved
 // and every table it touches given its tenant column, which has to happen
@@ -200,6 +211,9 @@ func (s *ContentStore) prepareBodyRelations(ctx context.Context, schemaName stri
 // creates no pivot for it and the field keeps no links. Its value is refused
 // naming the field before any table is read.
 func (s *ContentStore) prepareLinks(ctx context.Context, schemaName string, f domain.SchemaField, ids []uuid.UUID) (relationLinks, error) {
+	if len(ids) > MaxLinksPerField {
+		return relationLinks{}, relationRefused([]core.SchemaValidationError{refusal(f, i18n.CodeValidationMaxLength)})
+	}
 	if pivotColumn(schemaName) == pivotColumn(f.RelationTo) {
 		return relationLinks{}, relationRefused([]core.SchemaValidationError{refusal(f, i18n.CodeValidationRelationSelfLink)})
 	}
@@ -248,6 +262,10 @@ func (s *ContentStore) prepareInverse(ctx context.Context, schemaName string, f 
 // entry for a has_one, or nothing when none points back. Anything else would
 // change which entries point back, which only their belongs_to can, so it is
 // refused naming the field.
+//
+// Each read stops one row past what the value could match: the newest row
+// for a has_one, and one more than the ids sent for a has_many, since a
+// stored set with more rows cannot equal the sent one.
 func (s *ContentStore) checkInverse(ctx context.Context, id uuid.UUID, v inverseValue) error {
 	notWritable := relationRefused([]core.SchemaValidationError{refusal(v.field, i18n.CodeValidationRelationNotWritable)})
 	if v.key == "" {
@@ -256,44 +274,62 @@ func (s *ContentStore) checkInverse(ctx context.Context, id uuid.UUID, v inverse
 		}
 		return notWritable
 	}
-	published := "1"
-	if v.target.WithDraftPublish {
-		published = "CASE WHEN r._status = 'published' OR r._status IS NULL THEN 1 ELSE 0 END"
-	}
-	live := ""
-	if v.target.WithSoftDelete {
-		live = " AND r.deleted_at IS NULL"
-	}
-	engine := s.pool.Engine()
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(
-		`SELECT r.id, %s FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC`,
-		published, v.table, dialect.Must(engine).QuoteIdentifier(v.key), live), id, tenant.ID(ctx))
-	if err != nil {
-		return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
-	}
-	defer rows.Close()
-	var every, visible []uuid.UUID
-	for rows.Next() {
-		var (
-			rid uuid.UUID
-			pub int
-		)
-		if err := rows.Scan(scanUUID(engine, &rid), &pub); err != nil {
-			return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
-		}
-		every = append(every, rid)
-		if pub == 1 {
-			visible = append(visible, rid)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
-	}
 	one := v.field.RelationType == domain.RelHasOne
-	if readsAs(v.ids, every, one) || readsAs(v.ids, visible, one) {
+	limit := 1
+	if !one {
+		limit = len(uniqueIDs(v.ids)) + 1
+	}
+	every, err := s.inverseIDs(ctx, id, v, false, limit)
+	if err != nil {
+		return err
+	}
+	if readsAs(v.ids, every, one) {
+		return nil
+	}
+	if !v.target.WithDraftPublish {
+		return notWritable
+	}
+	visible, err := s.inverseIDs(ctx, id, v, true, limit)
+	if err != nil {
+		return err
+	}
+	if readsAs(v.ids, visible, one) {
 		return nil
 	}
 	return notWritable
+}
+
+// inverseIDs reads up to limit ids of the entries pointing back at id, newest
+// first, only the published ones when published is set.
+func (s *ContentStore) inverseIDs(ctx context.Context, id uuid.UUID, v inverseValue, published bool, limit int) ([]uuid.UUID, error) {
+	where := ""
+	if published {
+		where = " AND (r._status = 'published' OR r._status IS NULL)"
+	}
+	if v.target.WithSoftDelete {
+		where += " AND r.deleted_at IS NULL"
+	}
+	engine := s.pool.Engine()
+	d := dialect.Must(engine)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(
+		`SELECT r.id FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC %s`,
+		v.table, d.QuoteIdentifier(v.key), where, dialect.LimitOffset(d, limit, 0)), id, tenant.ID(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var rid uuid.UUID
+		if err := rows.Scan(scanUUID(engine, &rid)); err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+		}
+		ids = append(ids, rid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
+	}
+	return ids, nil
 }
 
 // readsAs reports whether sent is what a read of stored returns: its newest
@@ -332,11 +368,54 @@ func (s *ContentStore) writeLinks(ctx context.Context, id uuid.UUID, l relationL
 		fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND tenant_id = $2`, l.pivot, l.aCol), id, tenantID); err != nil {
 		return fmt.Errorf("write links of %s: delete: %w", l.field.Name, err)
 	}
-	insert := dialect.InsertDoNothing(dialect.Must(s.pool.Engine()), l.pivot, []string{TenantColumnName, l.aCol, l.bCol}, []string{l.aCol, l.bCol})
-	for _, target := range l.ids {
-		if _, err := s.pool.Exec(ctx, insert, tenantID, id, target); err != nil {
+	targets := uniqueIDs(l.ids)
+	for start := 0; start < len(targets); start += linkInsertRows {
+		chunk := targets[start:min(start+linkInsertRows, len(targets))]
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, tenantID, id)
+		for _, target := range chunk {
+			args = append(args, target)
+		}
+		if _, err := s.pool.Exec(ctx, insertLinksSQL(s.pool.Engine(), l, len(chunk)), args...); err != nil {
 			return fmt.Errorf("write links of %s: insert: %w", l.field.Name, err)
 		}
 	}
 	return nil
+}
+
+// insertLinksSQL is one statement that inserts n links of l, binding the
+// tenant as $1, the entry as $2 and each target after them. A link already
+// stored, which only a concurrent write of the same entry leaves, is kept.
+func insertLinksSQL(engine string, l relationLinks, n int) string {
+	cols := TenantColumnName + ", " + l.aCol + ", " + l.bCol
+	rows := make([]string, n)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("($1, $2, $%d)", i+3)
+	}
+	values := strings.Join(rows, ", ")
+	switch engine {
+	case "mysql":
+		return fmt.Sprintf("INSERT INTO %s (%s) VALUES %s ON DUPLICATE KEY UPDATE %s = %s", l.pivot, cols, values, l.aCol, l.aCol)
+	case "mssql":
+		// HOLDLOCK keeps two writers of one entry from both taking the NOT
+		// MATCHED path for the same link.
+		return fmt.Sprintf("MERGE %s WITH (HOLDLOCK) AS t USING (VALUES %s) AS s(%s) ON t.%s = s.%s AND t.%s = s.%s "+
+			"WHEN NOT MATCHED THEN INSERT (%s) VALUES (s.%s, s.%s, s.%s);",
+			l.pivot, values, cols, l.aCol, l.aCol, l.bCol, l.bCol, cols, TenantColumnName, l.aCol, l.bCol)
+	default:
+		return fmt.Sprintf("INSERT INTO %s (%s) VALUES %s ON CONFLICT (%s, %s) DO NOTHING", l.pivot, cols, values, l.aCol, l.bCol)
+	}
+}
+
+// uniqueIDs returns ids without repeats, in their first order.
+func uniqueIDs(ids []uuid.UUID) []uuid.UUID {
+	seen := make(map[uuid.UUID]bool, len(ids))
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }

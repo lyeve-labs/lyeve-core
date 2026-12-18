@@ -1207,7 +1207,12 @@ func (s *ContentStore) SetRelations(ctx context.Context, schemaName string, id u
 			}
 			return err
 		}
-		return s.writeLinks(ctx, id, links)
+		if err := s.writeLinks(ctx, id, links); err != nil {
+			return err
+		}
+		// A list can filter through the links, so the cached lists go.
+		s.invalidateSchema(ctx, schemaName, id)
+		return nil
 	})
 }
 

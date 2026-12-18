@@ -110,6 +110,22 @@ func (c *MemoryCache[K, V]) Delete(_ context.Context, key K) error {
 	return nil
 }
 
+// DeleteFunc removes every entry whose key match accepts and reports how many
+// it removed.
+func (c *MemoryCache[K, V]) DeleteFunc(_ context.Context, match func(K) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for key, el := range c.items {
+		if match(key) {
+			delete(c.items, key)
+			c.ll.Remove(el)
+			n++
+		}
+	}
+	return n
+}
+
 // Flush evicts all entries.
 func (c *MemoryCache[K, V]) Flush(_ context.Context) error {
 	c.mu.Lock()

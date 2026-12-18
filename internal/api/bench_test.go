@@ -185,10 +185,10 @@ func (c cmsBenchContext) doJSON(method, path, body string) *httptest.ResponseRec
 // require2xx stops the benchmark on any answer outside 2xx. Each benchmark
 // calls it once before its timed loop, so a route that has moved or a request
 // the engine refuses fails the run instead of timing a fast error page.
-func require2xx(b *testing.B, rec *httptest.ResponseRecorder, what string) {
-	b.Helper()
+func require2xx(tb testing.TB, rec *httptest.ResponseRecorder, what string) {
+	tb.Helper()
 	if rec.Code < 200 || rec.Code > 299 {
-		b.Fatalf("%s returned %d: %s", what, rec.Code, rec.Body.String())
+		tb.Fatalf("%s returned %d: %s", what, rec.Code, rec.Body.String())
 	}
 }
 
@@ -235,15 +235,15 @@ type contentAPIBench struct {
 // contentAPIBenchRows is the page size of the published list scenario.
 const contentAPIBenchRows = 50
 
-func newContentAPIBench(b *testing.B) contentAPIBench {
-	b.Helper()
+func newContentAPIBench(tb testing.TB) contentAPIBench {
+	tb.Helper()
 	ctx := context.Background()
-	pool := tbDB(b)
+	pool := tbDB(tb)
 
 	eng := schemaengine.New(testhost.New(pool))
 	if err := eng.Apply(ctx, cmsBenchSchema, json.RawMessage(`{"name":"`+cmsBenchSchema+`","display_name":"Bench posts","fields":[`+
 		`{"name":"title","field_type":"text"},{"name":"slug","field_type":"text"},{"name":"body","field_type":"text"}]}`)); err != nil {
-		b.Fatalf("apply schema: %v", err)
+		tb.Fatalf("apply schema: %v", err)
 	}
 
 	cfg := &config.Config{
@@ -260,22 +260,22 @@ func newContentAPIBench(b *testing.B) contentAPIBench {
 	router, err := NewAPIRouter(pool, cfg, nil,
 		WithSchemaSource(eng.SchemaSource()),
 		WithContentRules(eng),
-		WithLifetime(testLifetime(b)),
+		WithLifetime(testLifetime(tb)),
 	)
 	if err != nil {
-		b.Fatalf("build api router: %v", err)
+		tb.Fatalf("build api router: %v", err)
 	}
 
 	userID := uuid.New()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO sys_users (id, email, password_hash, roles, token_version) VALUES ($1, $2, $3, $4, $5)`,
 		userID, cmsBenchEmail, "$2a$10$placeholder-hash-for-bench", `{"super_admin"}`, 1); err != nil {
-		b.Fatalf("seed user: %v", err)
+		tb.Fatalf("seed user: %v", err)
 	}
 	c := contentAPIBench{router: router, token: "Bearer " + adminJWT(userID, cmsBenchEmail, []string{"super_admin"})}
 
 	for i := range contentAPIBenchRows {
-		c.ids = append(c.ids, c.create(b, i))
+		c.ids = append(c.ids, c.create(tb, i))
 	}
 	return c
 }
@@ -319,15 +319,15 @@ func contentAPIBenchBody(n int) string {
 
 // create writes one entry and returns its id, stopping the benchmark on
 // anything but a created entry.
-func (c contentAPIBench) create(b *testing.B, n int) string {
-	b.Helper()
+func (c contentAPIBench) create(tb testing.TB, n int) string {
+	tb.Helper()
 	rec := c.do(http.MethodPost, "/api/v1/content/"+cmsBenchSchema, contentAPIBenchBody(n))
-	require2xx(b, rec, "create")
+	require2xx(tb, rec, "create")
 	var created struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
-		b.Fatalf("create returned no id: %s", rec.Body.String())
+		tb.Fatalf("create returned no id: %s", rec.Body.String())
 	}
 	return created.ID
 }

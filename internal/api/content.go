@@ -134,6 +134,43 @@ func (h *ContentHandler) localize(w http.ResponseWriter, r *http.Request, loc co
 	return true
 }
 
+// localizeAll is localize for a page of schemaName's entries. A localizer
+// that answers a page at once is asked once, and any other once per entry.
+func (h *ContentHandler) localizeAll(w http.ResponseWriter, r *http.Request, loc core.ContentLocalizer, locale, schemaName string, items []*domain.Content) bool {
+	if loc == nil || locale == "" || len(items) == 0 {
+		return true
+	}
+	batch, ok := loc.(core.BatchContentLocalizer)
+	if !ok {
+		for _, item := range items {
+			if !h.localize(w, r, loc, locale, item) {
+				return false
+			}
+		}
+		return true
+	}
+	ids := make([]string, len(items))
+	data := make([]map[string]any, len(items))
+	for i, item := range items {
+		ids[i] = item.ID.String()
+		data[i] = item.Data
+	}
+	out, resolved, err := batch.LocalizeAll(r.Context(), schemaName, ids, locale, data)
+	if err == nil && (len(out) != len(items) || len(resolved) != len(items)) {
+		err = fmt.Errorf("localizer answered %d entries and %d locales for %d", len(out), len(resolved), len(items))
+	}
+	if err != nil {
+		slog.WarnContext(r.Context(), "content: localizer failed", "schema", schemaName, "locale", locale, "err", err)
+		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "localization unavailable")
+		return false
+	}
+	for i, item := range items {
+		item.Data = out[i]
+		item.ResolvedLocale = resolved[i]
+	}
+	return true
+}
+
 // contentMethodWrites says whether a content handler's method string is a
 // write. It is the only place the two sets are named, so a handler added later
 // that passes an unrecognized method is treated as a write and gated by the

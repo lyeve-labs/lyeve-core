@@ -696,6 +696,7 @@ func tokenVersionGetter(s tokenVersionStore) func(ctx context.Context, userID st
 
 // externalUsers is the store trustedIssuerAuth keeps issuers' users in.
 type externalUsers interface {
+	CurrentExternalUser(ctx context.Context, id uuid.UUID, passwordHash string, roles []string, tenantID string) (*domain.User, error)
 	EnsureExternalUser(ctx context.Context, id uuid.UUID, providerEmail, passwordHash string, roles []string, tenantID string) (*domain.User, error)
 	SessionsRevokedAt(ctx context.Context, id uuid.UUID) (*time.Time, error)
 }
@@ -789,14 +790,18 @@ func admitExternal(ctx context.Context, p auth.IssuerPolicy, token string, ext *
 	if ext.Email != "" && auth.EmailVerified(token) {
 		providerEmail = ext.Email
 	}
-	var u *domain.User
-	seatErr, err = core.WriteWithAdminSeat(ctx, seats, id, roles, func(ctx context.Context) error {
-		var err error
-		u, err = users.EnsureExternalUser(ctx, id, providerEmail, auth.ExternalIssuerMarker, roles, tenant)
-		return err
-	})
-	if seatErr != nil {
-		return nil, false, seatErr
+	// An account that is already current needs no write, so no transaction
+	// and no seat check: it adds no seat it does not hold.
+	u, err := users.CurrentExternalUser(ctx, id, auth.ExternalIssuerMarker, roles, tenant)
+	if err == nil && u == nil {
+		seatErr, err = core.WriteWithAdminSeat(ctx, seats, id, roles, func(ctx context.Context) error {
+			var err error
+			u, err = users.EnsureExternalUser(ctx, id, providerEmail, auth.ExternalIssuerMarker, roles, tenant)
+			return err
+		})
+		if seatErr != nil {
+			return nil, false, seatErr
+		}
 	}
 	if err != nil {
 		if errors.Is(err, domain.ErrConflict) {

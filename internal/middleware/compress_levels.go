@@ -196,7 +196,11 @@ func (w *levelCompressWriter) WriteHeader(code int) {
 	w.gzLevel = clamp(w.gzLevel, 1, 9)
 	w.brLevel = clamp(w.brLevel, 0, 11)
 
-	w.Header().Add("Vary", "Accept-Encoding")
+	// The middleware set Vary before the handler ran. Add it again only
+	// when the handler replaced it.
+	if !varies(w.Header(), "Accept-Encoding") {
+		w.Header().Add("Vary", "Accept-Encoding")
+	}
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Encoding", w.encoding)
 
@@ -300,4 +304,16 @@ func envCompressLevel(key string, defaultVal int) int {
 		n = 11
 	}
 	return n
+}
+
+// varies reports whether a Vary line of h names field.
+func varies(h http.Header, field string) bool {
+	for _, line := range h.Values("Vary") {
+		for _, v := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(v), field) {
+				return true
+			}
+		}
+	}
+	return false
 }

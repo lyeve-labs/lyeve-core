@@ -25,7 +25,7 @@ func TestContentStore_BulkInsertFlushesCachedLists_AllDialects(t *testing.T) {
 		store := db.NewContentStoreWithCache(pool, schemas.Source(),
 			cache.NewMemory[string, *domain.Content](100, 0), cache.NewMemory[string, []*domain.Content](100, 0))
 		var told []string
-		store.OnInvalidate(func(_ context.Context, schemaName string) { told = append(told, schemaName) })
+		store.OnInvalidate(func(_ context.Context, inv db.Invalidation) { told = append(told, inv.Schema) })
 
 		_, err := store.Insert(ctx, "bulk_flush", map[string]any{"title": "existing"})
 		require.NoError(t, err)

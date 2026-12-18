@@ -121,3 +121,43 @@ func TestEnsureExternalUser_LosingTheInsertRaceUnderTheLockFindsTheRow(t *testin
 		assert.Equal(t, "agency", got.TenantID)
 	})
 }
+
+// An account is current only when a request would write nothing to it, so
+// a first sight, a change of roles, another tenant and a lost marker all ask
+// for the write.
+func TestCurrentExternalUser(t *testing.T) {
+	eachDialect(t, func(t *testing.T, pool db.DB) {
+		ctx := context.Background()
+		users := db.NewUserStore(pool)
+		id := uuid.New()
+		const marker = "!EXTERNAL_ISSUER!"
+
+		u, err := users.CurrentExternalUser(ctx, id, marker, []string{"editor"}, "agency")
+		require.NoError(t, err)
+		assert.Nil(t, u, "an account never seen is not current")
+
+		_, err = users.EnsureExternalUser(ctx, id, "", marker, []string{"editor"}, "agency")
+		require.NoError(t, err)
+
+		u, err = users.CurrentExternalUser(ctx, id, marker, []string{"editor"}, "agency")
+		require.NoError(t, err)
+		require.NotNil(t, u, "an account holding the roles is current")
+		assert.Equal(t, id, u.ID)
+
+		for name, call := range map[string]func() (*domain.User, error){
+			"other roles": func() (*domain.User, error) {
+				return users.CurrentExternalUser(ctx, id, marker, []string{"admin"}, "agency")
+			},
+			"other tenant": func() (*domain.User, error) {
+				return users.CurrentExternalUser(ctx, id, marker, []string{"editor"}, "another")
+			},
+			"other marker": func() (*domain.User, error) {
+				return users.CurrentExternalUser(ctx, id, "", []string{"editor"}, "agency")
+			},
+		} {
+			u, err := call()
+			require.NoError(t, err, name)
+			assert.Nil(t, u, name)
+		}
+	})
+}

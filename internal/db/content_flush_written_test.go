@@ -27,7 +27,7 @@ func TestContentStore_FlushWrittenShowsARowWrittenPastTheStore_AllDialects(t *te
 		cached := db.NewContentStoreWithCache(pool, schemas.Source(),
 			cache.NewMemory[string, *domain.Content](100, 0), cache.NewMemory[string, []*domain.Content](100, 0))
 		var told []string
-		cached.OnInvalidate(func(_ context.Context, schemaName string) { told = append(told, schemaName) })
+		cached.OnInvalidate(func(_ context.Context, inv db.Invalidation) { told = append(told, inv.Schema) })
 		first, err := cached.Insert(ctx, "flush_written", map[string]any{"title": "first"})
 		require.NoError(t, err)
 		told = nil
