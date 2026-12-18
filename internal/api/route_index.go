@@ -127,25 +127,21 @@ func parentOf(ns string) string {
 // registered under the prefix matches its path for any method. A route the
 // engine or a plugin registered always wins, a 405 included, because the
 // provider is asked only about a path nothing under the prefix knows. What
-// the provider serves passes the outer router's guards and nothing of the
-// prefix's chain: no credentials are read and no tenant is resolved, the
+// the provider serves skips the prefix's credential readers, since a custom
+// path is public, and passes chain in the tenant the provider names, the
 // same position the not-found slot gives a path outside the prefix.
-func customRoutesFirst(sub chi.Routes, p core.CustomRouteProvider) func(http.Handler) http.Handler {
+func customRoutesFirst(sub chi.Routes, p core.CustomRouteProvider, chain *tenantChain) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if p == nil {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			rel := "/"
-			if rctx := chi.RouteContext(req.Context()); rctx != nil && rctx.RoutePath != "" {
-				rel = rctx.RoutePath
-			}
+			rel := routePath(req)
 			if sub.Match(chi.NewRouteContext(), req.Method, rel) || routedForAnyMethod(sub, rel) {
 				next.ServeHTTP(w, req)
 				return
 			}
-			if h := p.CustomRoute(req); h != nil {
-				h.ServeHTTP(w, req)
+			if serveCustomRoute(w, req, p, chain) {
 				return
 			}
 			next.ServeHTTP(w, req)

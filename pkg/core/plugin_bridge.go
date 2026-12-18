@@ -237,6 +237,22 @@ type RouteDecl struct {
 	// the enumeration oracle this rule exists to close, and must not set it.
 	SelfScoping bool
 
+	// TenantOf names the tenant a SelfScoping public route under /api/v1
+	// serves a request for, read from what the path carries, such as the
+	// flow an id names. The engine calls it before the /api/v1 chain, so
+	// tenant resolution, the tenant's rate limit, the archived-tenant refusal
+	// and the plugins' middleware all run in that tenant rather than in the
+	// one the host names or none. The request it receives carries the route's
+	// path parameters.
+	//
+	// An empty tenant answers 404, an error answers the status
+	// httpx.StoreStatusFor gives it, and a host that names another tenant
+	// answers 404. So does a credential for another tenant, which names its
+	// own during tenant resolution. The archived-tenant refusal covers every
+	// method on such a route, since the handler runs work in the tenant
+	// whatever the method. Nil leaves the route in the tenant the host names.
+	TenantOf func(r *http.Request) (string, error)
+
 	// AdminGrant is the admin token grant that reaches this route, one of the
 	// AdminGrant* constants. It is fail-closed: empty means session only, and
 	// an admin token calling the route is refused whatever it holds. A name

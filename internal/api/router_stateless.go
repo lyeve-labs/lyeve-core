@@ -83,9 +83,25 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 		apimw.APISecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))
+	// The tenant part of the chain every mounted prefix shares: the one
+	// tenant, then the caller's middleware (the license first among them) and
+	// the idempotency slot, in the order the API router mounts them.
+	tenantScoped := func() []func(http.Handler) http.Handler {
+		// There is one tenant. A super_admin key naming another in
+		// X-Tenant-ID is refused rather than handed a tenant nothing else
+		// knows about.
+		mws := []func(http.Handler) http.Handler{apimw.TenantHeader(false, onlyDefaultTenant), tenantRateLimit(cfg, o)}
+		mws = append(mws, o.admission...)
+		mws = append(mws, o.extra...)
+		if o.idempotency != nil {
+			mws = append(mws, o.idempotency)
+		}
+		return mws
+	}
 	// A path a flow claims is answered here, where the API router answers it,
 	// so a relay's inbound URL is the same in either mode.
-	applyCustomRoutes(r, o.customRoutes)
+	chain := &tenantChain{mws: tenantScoped()}
+	applyCustomRoutes(r, o.customRoutes, chain)
 	r.Use(middleware.Recoverer)
 	r.Use(reportPanics)
 	r.Use(apimw.AllowedHosts(cfg.AllowedHosts))
@@ -115,9 +131,8 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 	}
 
 	publicRL := buildPublicRateLimiter(o)
-	// The chain every mounted prefix shares: the declared key, then the one
-	// tenant, then the caller's middleware (the license first among them) and
-	// the idempotency slot, in the order the API router mounts them.
+	// The chain every mounted prefix shares: the declared key, then the
+	// tenant part above.
 	authed := func(r chi.Router) {
 		if o.apiKeyAuth != nil {
 			r.Use(o.apiKeyAuth)
@@ -128,24 +143,12 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 		// plugin route's declared scope is checked after this one, so here
 		// it can only narrow a key and never widen what the path grants.
 		r.Use(apimw.RequireScoped)
-		// There is one tenant. A super_admin key naming another in
-		// X-Tenant-ID is refused rather than handed a tenant nothing else
-		// knows about.
-		r.Use(apimw.TenantHeader(false, onlyDefaultTenant))
-		r.Use(tenantRateLimit(cfg, o))
-		for _, mw := range o.admission {
-			r.Use(mw)
-		}
-		for _, mw := range o.extra {
-			r.Use(mw)
-		}
-		if o.idempotency != nil {
-			r.Use(o.idempotency)
-		}
+		r.Use(tenantScoped()...)
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(customRoutesFirst(r, o.customRoutes))
+		r.Use(customRoutesFirst(r, o.customRoutes, chain))
+		r.Use(routeTenantsFirst(r, "/api/v1", tenantOfRoutes(o.pluginRoutes)))
 		authed(r)
 		mountDeclaredRoutes(r, o.pluginRoutes, o.ownerRoutes, o.entitlements.Withholds, "/api/v1", false, cfg.MaxJSONBodyBytes, publicRL, nil, nil)
 	})

@@ -72,6 +72,13 @@ func AssertRouteContract(t T, pluginName string, routes []core.RouteDecl) {
 			t.Errorf("%s sets SelfScoping on a %s route; the flag only relaxes the public-route Host rule", where, r.Group)
 		}
 
+		// The engine asks TenantOf only on a self-scoping public route under
+		// /api/v1, and refuses every request to a route that declares it
+		// anywhere it did not ask.
+		if r.TenantOf != nil && (!r.SelfScoping || r.Group != core.GroupPublic || !strings.HasPrefix(r.Pattern, "/api/v1/")) {
+			t.Errorf("%s declares TenantOf outside a SelfScoping public route under /api/v1; the engine never asks it there", where)
+		}
+
 		// Only the authenticated group reads a declared scope, and a value
 		// the engine cannot read closes the route to every key short of the
 		// full wildcard. Either reads as a working declaration and is not.

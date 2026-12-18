@@ -15,27 +15,34 @@ import (
 // wins, and a custom path can never shadow an engine or plugin route, only
 // be shadowed by one added later.
 //
-// The not-found handler runs on the outer router, outside the /api/v1
-// group, so the request has passed the security headers, the path
-// sanitizer, the body ceiling, the per-address limiter and the allowlist,
-// and nothing else: no credentials were read and no tenant was resolved.
-// A provider serves a public surface. It finds the tenant from the path it
-// owns, never from the request, and acquires the tenant's connection
-// itself.
+// The provider names the tenant the path belongs to beside its handler. The
+// engine answers the path in that tenant, through the same tenant chain a
+// route under /api/v1 passes: tenant resolution, the tenant's rate limit, its
+// tenant connection, the archived-tenant refusal and the plugins' middleware,
+// in that order. It reads no credential, because a custom path is a public
+// surface. A path whose tenant differs from the one the request's host names
+// is not served, and neither is a handler that names no tenant. The
+// archived-tenant refusal covers every method there, a GET included, since
+// what the provider runs in the tenant writes whatever the method says.
 //
 // Usage in the plugin:
 //
 //	var _ core.CustomRouteProvider = (*Plugin)(nil)
 //
-//	func (p *Plugin) CustomRoute(r *http.Request) http.Handler {
-//	    return p.endpoints.lookup(r.URL.Path)
+//	func (p *Plugin) CustomRoute(r *http.Request) (http.Handler, string) {
+//	    e, ok := p.endpoints.lookup(r.URL.Path)
+//	    if !ok {
+//	        return nil, ""
+//	    }
+//	    return e.handler, e.tenant
 //	}
 
 // CustomRouteProvider is implemented by a plugin that serves paths chosen at
 // run time. CustomRoute is called on every request no route matched, so it
-// must answer from memory. A nil handler leaves the 404.
+// must answer from memory. A nil handler leaves the 404. tenant is the tenant
+// the path belongs to.
 type CustomRouteProvider interface {
-	CustomRoute(r *http.Request) http.Handler
+	CustomRoute(r *http.Request) (h http.Handler, tenant string)
 }
 
 // DocumentedEndpoint is one URL a plugin serves for the caller's tenant that

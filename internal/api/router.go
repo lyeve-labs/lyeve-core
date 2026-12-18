@@ -726,13 +726,13 @@ func notFound(w http.ResponseWriter, req *http.Request) {
 // updates one that already has its own, so a later call would reach only the
 // paths no subrouter owns. Inside a subrouter the provider is asked too,
 // which costs nothing: the provider refuses the prefixes the engine owns.
-func applyCustomRoutes(r *chi.Mux, p core.CustomRouteProvider) {
+// What the provider serves passes chain in the tenant the provider names.
+func applyCustomRoutes(r *chi.Mux, p core.CustomRouteProvider, chain *tenantChain) {
 	if p == nil {
 		return
 	}
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
-		if h := p.CustomRoute(req); h != nil {
-			h.ServeHTTP(w, req)
+		if serveCustomRoute(w, req, p, chain) {
 			return
 		}
 		notFound(w, req)
@@ -1050,6 +1050,11 @@ func mountDeclaredRoutes(r chi.Router, pluginRoutes, ownerRoutes []plugin.Plugin
 				// therefore already run.
 				if publicTenantGuard != nil && !prt.decl.SelfScoping {
 					mws = append(mws, publicTenantGuard)
+				}
+				// A route that names its own tenant runs only in that tenant,
+				// and anywhere routeTenantsFirst did not name one, not at all.
+				if prt.decl.TenantOf != nil && prt.decl.SelfScoping {
+					mws = append(mws, requirePathTenant)
 				}
 				sub.With(mws...).Method(prt.decl.Method, rel, handler)
 			}

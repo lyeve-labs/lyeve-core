@@ -604,8 +604,23 @@ func TenancyConn(database db.DB, tenancy db.Tenancy) func(http.Handler) http.Han
 	}
 }
 
+type writesOnEveryMethodKey struct{}
+
+// WithWritesOnEveryMethod marks a request whose handler runs work in its
+// tenant whatever its method, such as a plugin's public path that starts a
+// run. ReadOnlyArchived then refuses it in an archived tenant as a GET too.
+func WithWritesOnEveryMethod(ctx context.Context) context.Context {
+	return context.WithValue(ctx, writesOnEveryMethodKey{}, true)
+}
+
+func writesOnEveryMethod(ctx context.Context) bool {
+	marked, _ := ctx.Value(writesOnEveryMethodKey{}).(bool)
+	return marked
+}
+
 // ReadOnlyArchived blocks mutating methods (POST/PUT/PATCH/DELETE) when the
-// tenant is archived. GET/HEAD/OPTIONS pass through. No-op when fn is nil.
+// tenant is archived. GET/HEAD/OPTIONS pass through, unless the request is
+// marked by WithWritesOnEveryMethod. No-op when fn is nil.
 func ReadOnlyArchived(fn core.TenantArchivedFunc) func(http.Handler) http.Handler {
 	if fn == nil {
 		return func(next http.Handler) http.Handler { return next }
@@ -614,8 +629,10 @@ func ReadOnlyArchived(fn core.TenantArchivedFunc) func(http.Handler) http.Handle
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method {
 			case http.MethodGet, http.MethodHead, http.MethodOptions:
-				next.ServeHTTP(w, r)
-				return
+				if !writesOnEveryMethod(r.Context()) {
+					next.ServeHTTP(w, r)
+					return
+				}
 			}
 
 			slug := TenantIDFromCtx(r)

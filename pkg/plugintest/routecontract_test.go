@@ -33,7 +33,7 @@ func good() []core.RouteDecl {
 			Responses:          map[int]string{200: "OK", 404: "Not found"},
 			ResponseMediaTypes: []core.RouteMediaType{{MediaType: "text/csv"}, {MediaType: "application/x-ndjson; charset=utf-8"}, {MediaType: "image/*"}},
 		}},
-		{Method: "POST", Pattern: "/api/v1/probe/hooks/{id}", Handler: ok, Group: core.GroupPublic, SelfScoping: true, RateLimit: &core.RouteRateLimit{Rate: 10, Burst: 20}},
+		{Method: "POST", Pattern: "/api/v1/probe/hooks/{id}", Handler: ok, Group: core.GroupPublic, SelfScoping: true, RateLimit: &core.RouteRateLimit{Rate: 10, Burst: 20}, TenantOf: func(*http.Request) (string, error) { return "tenant_a", nil }},
 		{Method: "POST", Pattern: "/api/v1/probe/query", Handler: ok, Group: core.GroupAuth, Scope: "probe:read"},
 	}
 }
@@ -60,6 +60,8 @@ func TestAssertRouteContract_EachRuleFires(t *testing.T) {
 		{"unbalanced braces", core.RouteDecl{Method: "GET", Pattern: "/api/{id", Handler: ok, Group: core.GroupAdmin}, "braces are unbalanced"},
 		{"limit on a parameter", core.RouteDecl{Method: "PUT", Pattern: "/api/x/{id}", Handler: ok, Group: core.GroupAdmin, MaxBodyBytes: 1 << 20}, "the limit is ignored"},
 		{"self-scoping off public", core.RouteDecl{Method: "GET", Pattern: "/api/x", Handler: ok, Group: core.GroupAuth, SelfScoping: true}, "only relaxes the public-route Host rule"},
+		{"tenant named off a self-scoping route", core.RouteDecl{Method: "GET", Pattern: "/api/v1/x/{id}", Handler: ok, Group: core.GroupPublic, TenantOf: func(*http.Request) (string, error) { return "", nil }}, "declares TenantOf outside"},
+		{"tenant named outside /api/v1", core.RouteDecl{Method: "GET", Pattern: "/api/x/{id}", Handler: ok, Group: core.GroupPublic, SelfScoping: true, TenantOf: func(*http.Request) (string, error) { return "", nil }}, "declares TenantOf outside"},
 		{"scope off auth", core.RouteDecl{Method: "GET", Pattern: "/api/x", Handler: ok, Group: core.GroupPublic, Scope: "x:read"}, "only authenticated routes read a declared scope"},
 		{"scope not resource:action", core.RouteDecl{Method: "GET", Pattern: "/api/x", Handler: ok, Group: core.GroupAuth, Scope: "x"}, "not resource:action"},
 		{"rate limit off public", core.RouteDecl{Method: "GET", Pattern: "/api/x", Handler: ok, Group: core.GroupAdmin, RateLimit: &core.RouteRateLimit{Rate: 1, Burst: 2}}, "wraps only public routes"},

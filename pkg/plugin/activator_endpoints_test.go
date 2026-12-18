@@ -13,21 +13,21 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
-// endpointPlugin serves one path under its own name and lists one endpoint,
-// or fails to list when err is set.
+// endpointPlugin serves one path under its own name, in a tenant named for
+// it, and lists one endpoint, or fails to list when err is set.
 type endpointPlugin struct {
 	plainPlugin
 	path string
 	err  error
 }
 
-func (p *endpointPlugin) CustomRoute(r *http.Request) http.Handler {
+func (p *endpointPlugin) CustomRoute(r *http.Request) (http.Handler, string) {
 	if r.URL.Path != p.path {
-		return nil
+		return nil, ""
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Served-By", p.name)
-	})
+	}), "tenant_" + p.name
 }
 
 func (p *endpointPlugin) DocumentedEndpoints(context.Context) ([]core.DocumentedEndpoint, error) {
@@ -39,13 +39,16 @@ func (p *endpointPlugin) DocumentedEndpoints(context.Context) ([]core.Documented
 
 func servedBy(t *testing.T, a *Activator, path string) string {
 	t.Helper()
-	h := a.CustomRoute(httptest.NewRequest(http.MethodPost, path, nil))
+	h, tenant := a.CustomRoute(httptest.NewRequest(http.MethodPost, path, nil))
 	if h == nil {
+		assert.Empty(t, tenant, "no handler names no tenant")
 		return ""
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
-	return rec.Header().Get("X-Served-By")
+	served := rec.Header().Get("X-Served-By")
+	assert.Equal(t, "tenant_"+served, tenant, "the tenant comes from the plugin that serves the path")
+	return served
 }
 
 // Two plugins claiming one path resolve by name, the same way on every

@@ -40,7 +40,10 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		apimw.APISecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))
-	applyCustomRoutes(r, o.customRoutes)
+	// The tenant-scoped part of the /api/v1 chain, filled below and passed by
+	// a custom path in the tenant its provider names.
+	chain := &tenantChain{}
+	applyCustomRoutes(r, o.customRoutes, chain)
 	r.Use(middleware.Recoverer)
 	r.Use(reportPanics)
 	r.Use(apimw.AllowedHosts(cfg.AllowedHosts))
@@ -130,9 +133,13 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 
 	r.Route("/api/v1", func(r chi.Router) {
 		// A path a flow claimed under /api/v1 is answered before this
-		// prefix's chain, when no route here matches it: it is public and
-		// finds its tenant from the path, like one outside the prefix.
-		r.Use(customRoutesFirst(r, o.customRoutes))
+		// prefix's credential readers, when no route here matches it: it is
+		// public, and passes the tenant chain below in the tenant its path
+		// names, like one outside the prefix.
+		r.Use(customRoutesFirst(r, o.customRoutes, chain))
+		// A route that carries its tenant names it here, so the chain below
+		// runs in that tenant rather than the host's.
+		r.Use(routeTenantsFirst(r, "/api/v1", tenantOfRoutes(o.pluginRoutes)))
 		// Auth middlewares scoped to /api/v1.
 		r.Use(jwtAuth(cfg.JWTSecrets, cfg.SecureCookie))
 		// Trusted external issuers (cross-service JWT trust).
@@ -148,56 +155,55 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		if o.apiKeyAudit != nil {
 			r.Use(o.apiKeyAudit)
 		}
+		// From here on is the tenant chain, which a custom path passes too.
 		// Tenant isolation. TenantHeader resolves the slug into ctx, and TenancyConn
 		// then acquires a per-request *sql.Conn, applies engine-appropriate
 		// isolation (Postgres: SET search_path, MySQL/MSSQL: USE database), and
 		// stashes it on ctx so every DB query inside the request stays in the
 		// tenant scope (a sql.Conn-based middleware, not a pool-acquire hook).
 		if o.tenantValidator != nil {
-			r.Use(apimw.TenantHeader(cfg.MultiTenant, o.tenantValidator))
+			chain.mws = append(chain.mws, apimw.TenantHeader(cfg.MultiTenant, o.tenantValidator))
 		} else {
-			r.Use(apimw.TenantHeader(cfg.MultiTenant))
+			chain.mws = append(chain.mws, apimw.TenantHeader(cfg.MultiTenant))
 		}
 		// The tenant is proven here, so a tenant with a limit of its own is
 		// charged to it from this point.
-		r.Use(tenantRateLimit(cfg, o))
+		chain.mws = append(chain.mws, tenantRateLimit(cfg, o))
 		if cfg.MultiTenant {
-			r.Use(apimw.TenancyConn(pool, newTenancyForEngine(pool, apimw.TenantIDFromContext)))
+			chain.mws = append(chain.mws, apimw.TenancyConn(pool, newTenancyForEngine(pool, apimw.TenantIDFromContext)))
 		}
 		// ReadOnlyArchived: reject mutating requests against archived tenants
 		// with HTTP 423 Locked. Only active when a tenant archived check is
 		// supplied through WithArchivedChecker.
 		if o.archivedChecker != nil {
-			r.Use(apimw.ReadOnlyArchived(o.archivedChecker))
+			chain.mws = append(chain.mws, apimw.ReadOnlyArchived(o.archivedChecker))
 		}
 		// Request capture: records full request/response for debugging.
 		// Positioned after tenant/auth middleware so the captured entry
 		// includes the resolved TenantID. The bodies of a route that declared
 		// them sensitive stay out of it. The lookup asks the outer router,
 		// which knows every pattern under this prefix.
-		r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, sensitiveRoutes(root, o.declaredRouteSets()), o.capturePolicy))
-		// Debug mode: X-Debug header gated behind admin role.
+		// Debug mode, after it: X-Debug header gated behind admin role.
 		// Replaces response body with timing breakdown report.
-		r.Use(debug.Handler(cfg.DebugTracer, debug.AdminFromClaims()))
-		for _, mw := range o.admission {
-			r.Use(mw)
-		}
+		chain.mws = append(chain.mws,
+			apimw.RequestCaptureWithPolicy(o.requestCapture, sensitiveRoutes(root, o.declaredRouteSets()), o.capturePolicy),
+			debug.Handler(cfg.DebugTracer, debug.AdminFromClaims()))
+		chain.mws = append(chain.mws, o.admission...)
 		// A session the engine has ended reaches the plugin middleware with
 		// no caller, and gets its claims back before the routes judge it.
 		hideEnded, restoreEnded := hideEndedSession(tokenVersionGetter(userStore))
-		r.Use(hideEnded)
+		chain.mws = append(chain.mws, hideEnded)
 		// Caller-supplied extra middleware.
-		for _, mw := range o.extra {
-			r.Use(mw)
-		}
+		chain.mws = append(chain.mws, o.extra...)
 		// The idempotency slot, filled through
 		// core.IdempotencyMiddlewareProvider and mounted after every extra
 		// middleware and before the routes, the position that interface
 		// documents.
 		if o.idempotency != nil {
-			r.Use(o.idempotency)
+			chain.mws = append(chain.mws, o.idempotency)
 		}
-		r.Use(restoreEnded)
+		chain.mws = append(chain.mws, restoreEnded)
+		r.Use(chain.mws...)
 
 		// Mount the routes the plugins and the other owners declared.
 		publicRL := buildPublicRateLimiter(o)
