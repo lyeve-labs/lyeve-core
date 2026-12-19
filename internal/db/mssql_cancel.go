@@ -58,8 +58,23 @@ type mssqlCancelConn struct {
 // cancel still stops the statement at once.
 func (c *mssqlCancelConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	txCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(canceledTxGrace, cancel) })
-	t := &mssqlCancelTx{conn: c, ctx: txCtx, release: func() { stop(); cancel() }}
+	t := &mssqlCancelTx{conn: c, ctx: txCtx}
+	stop := context.AfterFunc(ctx, func() {
+		grace := time.AfterFunc(canceledTxGrace, cancel)
+		t.grace.Store(grace)
+		// A transaction that ended while this ran has already looked for
+		// the timer, so it is stopped here.
+		if txCtx.Err() != nil {
+			grace.Stop()
+		}
+	})
+	t.release = func() {
+		stop()
+		cancel()
+		if grace := t.grace.Load(); grace != nil {
+			grace.Stop()
+		}
+	}
 	tx, err := c.Conn.BeginTx(txCtx, opts)
 	if err != nil {
 		return nil, t.end(err)
@@ -79,21 +94,24 @@ type mssqlCancelTx struct {
 	driver.Tx
 	conn    *mssqlCancelConn
 	ctx     context.Context
+	grace   atomic.Pointer[time.Timer]
 	release func()
 }
 
 func (t *mssqlCancelTx) Commit() error   { return t.end(t.Tx.Commit()) }
 func (t *mssqlCancelTx) Rollback() error { return t.end(t.Tx.Rollback()) }
 
-// end releases the transaction's context. When the grace ran out first, the
-// driver may have stopped reading a reply the server still owes, so the
-// connection is discarded.
+// end releases the transaction's context. The driver reads a reply that has
+// arrived before it looks at the context, so a nil answer means the server
+// replied even when the grace ran out meanwhile, and the commit landed. Only
+// an error after the grace ran out can mean the driver stopped reading a reply
+// the server still owes, and then the connection is discarded.
 func (t *mssqlCancelTx) end(err error) error {
-	waited := t.ctx.Err() == nil
-	t.release()
-	if waited {
+	if err == nil || t.ctx.Err() == nil {
+		t.release()
 		return err
 	}
+	t.release()
 	t.conn.discarded.Store(true)
 	return errors.Join(err, errCanceledTxDiscarded)
 }

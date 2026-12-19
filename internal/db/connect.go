@@ -840,7 +840,7 @@ func ConnectReplica(ctx context.Context, pool DB, replicaDSN string, replicaMaxC
 		if err != nil {
 			return fmt.Errorf("mssql replica connector: %w", err)
 		}
-		db = sql.OpenDB(connector)
+		db = sql.OpenDB(mssqlCancelConnector{connector})
 	default:
 		var err error
 		db, err = sql.Open(driverNameFor(engine), driverDSN(engine, replicaDSN))
