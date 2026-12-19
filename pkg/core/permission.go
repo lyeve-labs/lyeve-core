@@ -189,6 +189,27 @@ type FieldMasker interface {
 	FieldMask(ctx context.Context, roles []string, resource string) ([]string, error)
 }
 
+// PermissionResourceLister answers Allowed for every resource of one kind in
+// a single call. It is optional on a PermissionChecker, like FieldMasker. A
+// caller type-asserts for it, and asks Allowed once per resource when the
+// registered checker does not implement it.
+//
+// general is the kind's General, and a slug is the part of a resource's name
+// after the kind's Prefix. When all is false the caller's roles allow the
+// action on exactly the resources whose slugs are listed. When all is true
+// they allow it on every resource of the kind except the ones listed: a super
+// admin, a rule on general that grants the action and the admin default each
+// answer that way, and a rule on one resource that refuses the action lists
+// it.
+//
+// The answer for each resource is the one Allowed gives for it, with the
+// tenant read from ctx the same way. A listed slug may name a resource that
+// no longer exists, so the caller keeps only the slugs of resources it holds.
+// The error is a store failure and nothing else.
+type PermissionResourceLister interface {
+	AllowedResources(ctx context.Context, roles []string, general, action string) (all bool, slugs []string, err error)
+}
+
 // RoleOnlyPermissionChecker is the engine's authorization when no plugin has
 // registered a rule engine. The kernel ships roles on sys_users and no rule
 // store, so this is the ordinary configuration of a build with no rule engine
