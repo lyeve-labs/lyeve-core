@@ -3,7 +3,10 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,6 +14,8 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
 // canceledTxRounds is how many transactions each case cancels. Whether the
@@ -25,8 +30,9 @@ const canceledTxRounds = 50
 // table so the rollback has work to do, cancels between statements, rolls
 // back, and then writes: on the request's own connection with a context that
 // outlives the request, as a follow-up write does, and in a new transaction on
-// a pool of one connection. Every write must succeed and its row must be
-// there afterward.
+// a pool of one connection. The follow-up must land or be refused with
+// ErrCanceledTxOpen, never report success and vanish, and the pool write must
+// land.
 func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -85,6 +91,7 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 		offset := 10000 * c
 		t.Run(name, func(t *testing.T) {
 			var failed []string
+			refused := 0
 			for i := range canceledTxRounds {
 				wctx, cancel := context.WithCancel(ctx)
 				var conn *sql.Conn
@@ -110,10 +117,15 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 					// The pool has one connection, so the row is read after
 					// the request gives it back.
 					_ = conn.Close()
-					if err != nil {
-						failed = append(failed, fmt.Sprintf("round %d, the request's connection: %v", i, err))
-					} else if !landed(followUp) {
+					// It may be refused while the rollback is pending,
+					// and must never report success and vanish.
+					switch {
+					case err == nil && !landed(followUp):
 						failed = append(failed, fmt.Sprintf("round %d, the request's connection: reported success, row missing", i))
+					case err != nil && !errors.Is(err, db.ErrCanceledTxOpen):
+						failed = append(failed, fmt.Sprintf("round %d, the request's connection: %v", i, err))
+					case err != nil:
+						refused++
 					}
 				}
 				next := -offset - 1001 - i
@@ -123,7 +135,57 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 					failed = append(failed, fmt.Sprintf("round %d, the pool: reported success, row missing", i))
 				}
 			}
+			t.Logf("%d of %d follow-ups were refused while the rollback was pending", refused, canceledTxRounds)
 			assert.Empty(t, failed, "%d writes after %d canceled transactions failed", len(failed), canceledTxRounds)
 		})
 	}
+}
+
+// The refusal is armed when a transaction begins. This drives one SQL Server
+// connection from the engine's connector without database/sql, so nothing
+// rolls back on its own: once the caller's context ends, a prepare is refused
+// while the transaction is open and allowed again after its rollback.
+func TestMSSQLCancelConn_BeginArmsTheRefusalUntilTheRollback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("mssql") {
+		t.Skip("CI_DIALECT != mssql")
+	}
+	_, dsn := testdb.MSSQLWithDSN(t)
+	connector, err := db.MSSQLCancelConnector(dsn)
+	require.NoError(t, err)
+	ctx := context.Background()
+	conn, err := connector.Connect(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	beginner, ok := conn.(driver.ConnBeginTx)
+	require.True(t, ok, "%T cannot begin with a context", conn)
+	preparer, ok := conn.(driver.ConnPrepareContext)
+	require.True(t, ok, "%T cannot prepare with a context", conn)
+
+	caller, cancel := context.WithCancel(ctx)
+	tx, err := beginner.BeginTx(caller, driver.TxOptions{})
+	require.NoError(t, err)
+	cancel()
+
+	_, err = preparer.PrepareContext(ctx, "SELECT 1")
+	require.ErrorIs(t, err, db.ErrCanceledTxOpen, "a prepare while the canceled transaction is open")
+
+	require.NoError(t, tx.Rollback())
+	stmt, err := preparer.PrepareContext(ctx, "SELECT 1")
+	require.NoError(t, err, "a prepare after the rollback")
+	require.NoError(t, stmt.Close())
+}
+
+// A refused statement is an outage the caller may retry, never a closed
+// connection, which database/sql would act on, nor a canceled request.
+func TestErrCanceledTxOpen_AnswersServiceUnavailable(t *testing.T) {
+	wrapped := fmt.Errorf("unrotate session: %w", db.ErrCanceledTxOpen)
+	assert.ErrorIs(t, wrapped, core.ErrServiceUnavailable)
+	assert.NotErrorIs(t, wrapped, driver.ErrBadConn)
+	assert.NotErrorIs(t, wrapped, context.Canceled)
+	assert.NotErrorIs(t, wrapped, context.DeadlineExceeded)
+	assert.Equal(t, http.StatusServiceUnavailable, httpx.StatusFor(wrapped))
+	assert.Equal(t, http.StatusServiceUnavailable, httpx.StoreStatusFor(wrapped))
 }

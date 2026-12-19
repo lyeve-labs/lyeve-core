@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql/driver"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -37,3 +39,13 @@ func RewriteAccountAddress(ctx context.Context, pool DB, column, tenant string, 
 // that runs before the binary address keys, so a test can read what a
 // session opened with them is limited to.
 var AddressRewriteOptions = addressRewriteOptions
+
+// MSSQLCancelConnector is the connector the engine's SQL Server pools open
+// through, so a test can drive its connections without database/sql.
+func MSSQLCancelConnector(dsn string) (driver.Connector, error) {
+	c, err := mssqlConnector(dsn, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return mssqlCancelConnector{c}, nil
+}
