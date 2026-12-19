@@ -141,6 +141,43 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 	}
 }
 
+// The refusal is armed when a transaction begins. This drives one SQL Server
+// connection from the engine's connector without database/sql, so nothing
+// rolls back on its own: once the caller's context ends, a prepare is refused
+// while the transaction is open and allowed again after its rollback.
+func TestMSSQLCancelConn_BeginArmsTheRefusalUntilTheRollback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("mssql") {
+		t.Skip("CI_DIALECT != mssql")
+	}
+	_, dsn := testdb.MSSQLWithDSN(t)
+	connector, err := db.MSSQLCancelConnector(dsn)
+	require.NoError(t, err)
+	ctx := context.Background()
+	conn, err := connector.Connect(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	beginner, ok := conn.(driver.ConnBeginTx)
+	require.True(t, ok, "%T cannot begin with a context", conn)
+	preparer, ok := conn.(driver.ConnPrepareContext)
+	require.True(t, ok, "%T cannot prepare with a context", conn)
+
+	caller, cancel := context.WithCancel(ctx)
+	tx, err := beginner.BeginTx(caller, driver.TxOptions{})
+	require.NoError(t, err)
+	cancel()
+
+	_, err = preparer.PrepareContext(ctx, "SELECT 1")
+	require.ErrorIs(t, err, db.ErrCanceledTxOpen, "a prepare while the canceled transaction is open")
+
+	require.NoError(t, tx.Rollback())
+	stmt, err := preparer.PrepareContext(ctx, "SELECT 1")
+	require.NoError(t, err, "a prepare after the rollback")
+	require.NoError(t, stmt.Close())
+}
+
 // A refused statement is an outage the caller may retry, never a closed
 // connection, which database/sql would act on, nor a canceled request.
 func TestErrCanceledTxOpen_AnswersServiceUnavailable(t *testing.T) {

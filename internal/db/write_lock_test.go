@@ -238,8 +238,6 @@ func dbNameOf(pool db.DB) string {
 	return ""
 }
 
-// A lock not granted in time is an outage, whichever mapper a handler uses,
-// so the caller retries rather than reading a server fault.
 // A serialized write on the request's own connection whose context ends is
 // rolled back by database/sql, which marks the transaction done before its
 // rollback takes the connection. A write the request makes next on that
@@ -326,6 +324,8 @@ func TestSerializeWrite_WriteOnTheRequestsConnectionAfterACancelLandsOrIsRefused
 	assert.Empty(t, failed, "%d of %d rounds went wrong", len(failed), rounds)
 }
 
+// A lock not granted in time is an outage, whichever mapper a handler uses,
+// so the caller retries rather than reading a server fault.
 func TestErrWriteLockTimeout_AnswersServiceUnavailable(t *testing.T) {
 	wrapped := fmt.Errorf("create flow: %w", db.ErrWriteLockTimeout)
 	assert.ErrorIs(t, wrapped, core.ErrServiceUnavailable)

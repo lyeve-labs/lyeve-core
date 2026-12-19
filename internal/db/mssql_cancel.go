@@ -32,7 +32,10 @@ var errCanceledTxDiscarded = fmt.Errorf("transaction ended without the server's 
 // connection the statement holds. It wraps core.ErrServiceUnavailable, so the
 // caller answers 503 and may retry once the rollback is done. It wraps neither
 // driver.ErrBadConn, which would close the connection or retry the statement
-// elsewhere, nor a context error, which reads as the client having left.
+// elsewhere, nor a context error, which reads as the client having left. The
+// refusal runs when a statement is prepared, so a *sql.Stmt prepared on the
+// request's connection before the cancel and run in that window skips it.
+// Nothing in the engine prepares a statement on a request's connection today.
 var ErrCanceledTxOpen = fmt.Errorf("sql server: a canceled transaction is still rolling back on this connection: %w", core.ErrServiceUnavailable)
 
 // mssqlCancelConnector opens SQL Server connections whose transactions finish
