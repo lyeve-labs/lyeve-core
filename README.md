@@ -94,6 +94,11 @@ working once that account exists.
 
 A Kubernetes starting point is in [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml).
 
+To run the engine, LyEve Console and a PostgreSQL database on Render, with
+the console and both APIs on one HTTPS address:
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/lyeve-labs/lyeve-render)
+
 ## Configuration
 
 | Variable | Required | What it does |
