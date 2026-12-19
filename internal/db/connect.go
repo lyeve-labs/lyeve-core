@@ -62,7 +62,7 @@ func ConnectWithOptions(ctx context.Context, dsn string, opts ConnectOptions) (D
 		if err != nil {
 			return nil, fmt.Errorf("mssql connector: %w", err)
 		}
-		db = sql.OpenDB(connector)
+		db = sql.OpenDB(mssqlCancelConnector{connector})
 	default:
 		db, err = sql.Open(driverNameFor(engine), driverDSN(engine, dsn))
 		if err != nil {
