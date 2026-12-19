@@ -260,8 +260,8 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-`httpx.StoreError` maps a store failure to its status: 404, 409, 422, or 503
-when the database is down. It answers with the static message you pass, so
+`httpx.StoreError` maps a store failure to its status, such as 400, 404 or 409,
+and 503 when the database is down. It answers with the static message you pass, so
 driver text never reaches a response.
 
 ### SQL

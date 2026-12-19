@@ -67,7 +67,8 @@ starts the engine and a PostgreSQL database.
    docker compose up -d
    ```
 
-   Each secret needs 32 characters or more, and the two must differ. The
+   `ENCRYPTION_KEY` needs 32 characters or more, `JWT_SECRET` needs 16 or
+   more, and the two must differ. The
    compose file sets `APP_ENV=development`, so this local trial starts
    without the production settings below.
 
@@ -92,7 +93,8 @@ starts the engine and a PostgreSQL database.
    core-1  | setup_token=612ca856...
    ```
 
-   The log itself only says `setup: no account exists yet`.
+   The log line that starts `setup: no account exists yet` does not carry
+   the token.
 
 4. Create the first super admin. Open LyEve Console, which shows its
    first-run page while no account exists, and enter the token there. Or
