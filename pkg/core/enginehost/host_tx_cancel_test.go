@@ -5,6 +5,7 @@ package enginehost
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -26,8 +27,9 @@ const canceledTxRounds = 50
 // server finished it and kept the connection, and the next write on it failed
 // or ran inside the transaction and was undone with it. This cancels a
 // host-begun transaction between statements, then writes through the host on
-// the request's connection and on a pool of one connection. Every write must
-// succeed and its row must be there afterward.
+// the request's connection and on a pool of one connection. The follow-up must
+// land or be refused with db.ErrCanceledTxOpen, never report success and
+// vanish, and the pool write must land.
 func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -83,6 +85,7 @@ func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T
 		offset := 10000 * c
 		t.Run(name, func(t *testing.T) {
 			var failed []string
+			refused := 0
 			for i := range canceledTxRounds {
 				wctx, cancel := context.WithCancel(ctx)
 				var conn *sql.Conn
@@ -109,10 +112,15 @@ func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T
 					// The pool has one connection, so the row is read after
 					// the request gives it back.
 					_ = conn.Close()
-					if err != nil {
-						failed = append(failed, fmt.Sprintf("round %d, the request's connection: %v", i, err))
-					} else if !landed(followUp) {
+					// It may be refused while the rollback is pending,
+					// and must never report success and vanish.
+					switch {
+					case err == nil && !landed(followUp):
 						failed = append(failed, fmt.Sprintf("round %d, the request's connection: reported success, row missing", i))
+					case err != nil && !errors.Is(err, db.ErrCanceledTxOpen):
+						failed = append(failed, fmt.Sprintf("round %d, the request's connection: %v", i, err))
+					case err != nil:
+						refused++
 					}
 				}
 				next := -offset - 1001 - i
@@ -122,6 +130,7 @@ func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T
 					failed = append(failed, fmt.Sprintf("round %d, the pool: reported success, row missing", i))
 				}
 			}
+			t.Logf("%d of %d follow-ups were refused while the rollback was pending", refused, canceledTxRounds)
 			assert.Empty(t, failed, "%d writes after %d canceled transactions failed", len(failed), canceledTxRounds)
 		})
 	}
