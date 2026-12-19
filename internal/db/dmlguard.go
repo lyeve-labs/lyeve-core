@@ -338,7 +338,11 @@ func connectorForDSN(engine, dsn string) (driver.Connector, error) {
 	driverName := driverNameFor(engine)
 	switch engine {
 	case "mssql":
-		return mssql.NewConnector(dsn)
+		c, err := mssql.NewConnector(dsn)
+		if err != nil {
+			return nil, err
+		}
+		return mssqlCancelConnector{c}, nil
 	default:
 		// Open a temporary DB to extract the connector from the registered
 		// driver (pgx or mysql). The temp DB is immediately discarded. Only

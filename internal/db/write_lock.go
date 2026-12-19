@@ -114,6 +114,7 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 	if err != nil {
 		return fmt.Errorf("%s: tenant conn: %w", label, err)
 	}
+	pinned := conn != nil
 	if conn == nil {
 		conn, err = pool.Conn(ctx)
 		if err != nil {
@@ -147,14 +148,18 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 			return
 		}
 		_ = tx.Rollback()
-		if engine == "mssql" && ctx.Err() != nil {
-			// The SQL Server driver answers a rollback whose context has
-			// ended without waiting for the server, and keeps the
-			// connection (go-mssqldb issue 390). A request written on it
-			// while the server still rolls back makes the server end the
-			// session, so the next write would fail with "Read: EOF".
-			// Raw waits for the rollback, and ErrBadConn closes the
-			// connection instead of pooling it.
+		if engine == "mssql" && pinned && ctx.Err() != nil {
+			// When the context ends, database/sql marks the transaction
+			// done before it rolls back, so the Rollback above can return
+			// at once while that rollback still waits for the connection.
+			// A write the request makes next on its own connection, on a
+			// context that outlives it, can then run inside the
+			// transaction and be undone with it while its caller is told
+			// it landed. SQL Server keeps the connection after a canceled
+			// transaction, so this closes it, and that write fails
+			// instead. Raw waits for the rollback. A pooled connection
+			// needs none of this, because nothing else holds it and Close
+			// waits for the rollback too.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
