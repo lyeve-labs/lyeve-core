@@ -205,7 +205,10 @@ type FieldMasker interface {
 // The answer for each resource is the one Allowed gives for it, with the
 // tenant read from ctx the same way. A listed slug may name a resource that
 // no longer exists, so the caller keeps only the slugs of resources it holds.
-// The error is a store failure and nothing else.
+//
+// The error is a store failure, or a general that names no registered kind.
+// On a non-nil error all and slugs carry no answer, and the caller refuses
+// rather than reading either one as a grant.
 type PermissionResourceLister interface {
 	AllowedResources(ctx context.Context, roles []string, general, action string) (all bool, slugs []string, err error)
 }
