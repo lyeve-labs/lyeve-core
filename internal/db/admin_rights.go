@@ -49,6 +49,10 @@ func WarnAdminRights(ctx context.Context, pool DB, logger *slog.Logger) {
 // database on the server. MySQL reads every global privilege, since one
 // granted ON *.* applies to every database. SQL Server reads the sysadmin
 // role and CONTROL SERVER, which db_owner of one database holds neither of.
+//
+// It reads the account's own rights only. MySQL roles are not expanded, and
+// Postgres membership in a SUPERUSER role, which SET ROLE reaches, is not
+// followed, so a quiet boot is no proof of a narrow account.
 func adminRights(ctx context.Context, pool DB) ([]string, error) {
 	switch pool.Engine() {
 	case "postgres":
@@ -85,9 +89,13 @@ func postgresAdminRights(ctx context.Context, pool DB) ([]string, error) {
 
 func mysqlAdminRights(ctx context.Context, pool DB) ([]string, error) {
 	// CURRENT_USER() reads user@host, and the view's grantee reads
-	// 'user'@'host'. USAGE is the row every account has, meaning no privilege.
+	// 'user'@'host'. A host never holds an @ but a user name may, so the
+	// split is at the last one. USAGE is the row every account has, meaning
+	// no privilege.
 	rows, err := pool.Query(ctx, `SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES
-		WHERE GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')
+		WHERE GRANTEE = CONCAT('''',
+			LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1),
+			'''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')
 		AND PRIVILEGE_TYPE <> 'USAGE'
 		ORDER BY PRIVILEGE_TYPE`)
 	if err != nil {

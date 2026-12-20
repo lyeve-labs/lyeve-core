@@ -102,12 +102,23 @@ func TestWarnAdminRights(t *testing.T) {
 			adminPool, dsn := d.open(t)
 			database := currentDatabase(t, adminPool)
 
-			for _, tc := range []struct {
-				name  string
-				admin bool
-			}{{"admin", true}, {"restricted", false}} {
+			cases := []struct {
+				name   string
+				admin  bool
+				suffix string
+			}{{"admin", true, ""}, {"restricted", false, ""}}
+			if d.name == "mysql" {
+				// MySQL reads the account as user@host, and a user name
+				// may hold an @ of its own.
+				cases = append(cases, struct {
+					name   string
+					admin  bool
+					suffix string
+				}{"admin named with an @", true, "@corp"})
+			}
+			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
-					name := rightsAccountName()
+					name := rightsAccountName() + tc.suffix
 					admin, restricted := d.accounts(name, database)
 					acct := restricted
 					if tc.admin {
@@ -169,9 +180,10 @@ func currentDatabase(t *testing.T, pool db.DB) string {
 }
 
 // rightsAccountName names an account no other test on the shared server
-// uses, since accounts belong to the server rather than to one database.
+// uses, since accounts belong to the server rather than to one database. It
+// keeps room under MySQL's 32 characters for a suffix.
 func rightsAccountName() string {
-	return fmt.Sprintf("admin_rights_%d", time.Now().UnixNano())
+	return fmt.Sprintf("admin_rights_%d", time.Now().UnixNano()%1e12)
 }
 
 // openAs creates the account name through admin, connects to the database at
