@@ -367,7 +367,8 @@ type deniedTenantDB struct {
 }
 
 // due reports whether the refusal for slug should be logged now, and if so
-// records that it was.
+// records that it was. Recording sweeps the entries older than the interval,
+// so the map holds only the slugs refused within it.
 func (d *deniedTenantDB) due(slug string, now time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -376,6 +377,11 @@ func (d *deniedTenantDB) due(slug string, now time.Time) bool {
 	}
 	if d.last == nil {
 		d.last = make(map[string]time.Time)
+	}
+	for s, at := range d.last {
+		if now.Sub(at) >= deniedLogInterval {
+			delete(d.last, s)
+		}
 	}
 	d.last[slug] = now
 	return true
@@ -386,6 +392,9 @@ func (d *deniedTenantDB) due(slug string, now time.Time) bool {
 // or not the database exists, so the refusal cannot fall back to the engine's
 // database: a tenant whose own database exists would then be served the
 // wrong one. The request still fails, and the operator is told what ends it.
+//
+// With partial_revokes on, the server reads a wildcard in a database grant
+// literally, so the grant then names this tenant's database.
 func (m *MySQLDatabaseTenancy) logDenied(ctx context.Context, conn *sql.Conn, slug string, err error) {
 	var myErr *mysql.MySQLError
 	if !errors.As(err, &myErr) || myErr.Number != 1044 || !m.denied.due(slug, time.Now()) {
@@ -396,11 +405,17 @@ func (m *MySQLDatabaseTenancy) logDenied(ctx context.Context, conn *sql.Conn, sl
 		logger = slog.Default()
 	}
 	var grantee string
-	if qerr := conn.QueryRowContext(ctx, "SELECT "+mysqlGrantee).Scan(&grantee); qerr != nil {
+	var partialRevokes int
+	if qerr := conn.QueryRowContext(ctx, "SELECT "+mysqlGrantee+", @@GLOBAL.partial_revokes").Scan(&grantee, &partialRevokes); qerr != nil {
 		grantee = "CURRENT_USER"
 	}
-	logger.ErrorContext(ctx, "the database user may not open tenant databases, so every request for this tenant fails until the grant is added",
-		"tenant", slug, "grant", mysqlTenantGrant(grantee), "docs", DatabaseUserDocs, "err", err)
+	msg := "the database user may not open tenant databases, so every request for this tenant fails until the grant is added, " + mysqlPatternHint
+	grant := mysqlTenantGrant(mysqlTenantPattern, grantee)
+	if partialRevokes == 1 {
+		msg = "the database user may not open this tenant's database, and partial_revokes reads a wildcard grant literally, so every request for this tenant fails until its database is granted by name"
+		grant = mysqlTenantGrant(quoteMySQLIdentifier(sqlx.TenantSchemaName(slug)), grantee)
+	}
+	logger.ErrorContext(ctx, msg, "tenant", slug, "grant", grant, "docs", DatabaseUserDocs, "err", err)
 }
 
 // Reset restores the connection to DefaultDB so it is not tenant-bound when

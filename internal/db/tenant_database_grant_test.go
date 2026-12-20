@@ -43,12 +43,22 @@ func TestMySQLTenancy_RestrictedUserNamesTheTenantGrant(t *testing.T) {
 	}, database)
 	grant := "GRANT ALL ON `tenant\\_%`.* TO " + user
 
-	var bootLog bytes.Buffer
-	db.WarnTenantDatabaseGrant(context.Background(), pool, slog.New(slog.NewJSONHandler(&bootLog, nil)))
-	warnings := logRecords(t, &bootLog, "WARN")
+	ctx := context.Background()
+	exec := func(stmt string) {
+		t.Helper()
+		_, err := adminPool.SQLDB().ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+
+	warnings := bootWarnings(t, pool)
 	require.Len(t, warnings, 1, "boot warning")
 	assert.Equal(t, grant, warnings[0]["grant"])
 	assert.Equal(t, db.DatabaseUserDocs, warnings[0]["docs"])
+	assert.Contains(t, warnings[0]["msg"], "one backslash before the underscore")
+
+	// A server privilege held on every database opens none of them.
+	exec("GRANT PROCESS, REPLICATION CLIENT ON *.* TO " + user)
+	assert.Len(t, bootWarnings(t, pool), 1, "boot warning for a user with server privileges only")
 
 	var runLog bytes.Buffer
 	slug := uniqueSlug("denied")
@@ -64,17 +74,35 @@ func TestMySQLTenancy_RestrictedUserNamesTheTenantGrant(t *testing.T) {
 	require.Len(t, errs, 1, "one error for the tenant, not one per request")
 	assert.Equal(t, grant, errs[0]["grant"])
 	assert.Equal(t, slug, errs[0]["tenant"])
+	assert.Contains(t, errs[0]["msg"], "one backslash before the underscore")
 
-	_, err := adminPool.SQLDB().ExecContext(context.Background(), grant)
-	require.NoError(t, err)
-	bootLog.Reset()
-	db.WarnTenantDatabaseGrant(context.Background(), pool, slog.New(slog.NewJSONHandler(&bootLog, nil)))
-	assert.Empty(t, logRecords(t, &bootLog, "WARN"), "boot warning once granted")
+	exec(grant)
+	assert.Empty(t, bootWarnings(t, pool), "boot warning once granted")
 	applyOnce(t, pool, tenancy, false)
+	assert.Empty(t, bootWarnings(t, adminPool), "boot warning for a user with global rights")
 
-	bootLog.Reset()
-	db.WarnTenantDatabaseGrant(context.Background(), adminPool, slog.New(slog.NewJSONHandler(&bootLog, nil)))
-	assert.Empty(t, logRecords(t, &bootLog, "WARN"), "boot warning for a user with global rights")
+	// With partial_revokes on, the server reads the pattern literally, so the
+	// grant above covers no tenant database and the per-name grant is named.
+	exec("SET GLOBAL partial_revokes = ON")
+	t.Cleanup(func() { _, _ = adminPool.SQLDB().ExecContext(ctx, "SET GLOBAL partial_revokes = OFF") })
+	warnings = bootWarnings(t, pool)
+	require.Len(t, warnings, 1, "boot warning under partial_revokes")
+	assert.Equal(t, "GRANT ALL ON `tenant_<slug>`.* TO "+user, warnings[0]["grant"])
+
+	runLog.Reset()
+	slug = uniqueSlug("literal")
+	applyOnce(t, pool, tenancy, true)
+	errs = logRecords(t, &runLog, "ERROR")
+	require.Len(t, errs, 1, "error under partial_revokes")
+	assert.Equal(t, "GRANT ALL ON `tenant_"+slug+"`.* TO "+user, errs[0]["grant"])
+}
+
+// bootWarnings runs the boot check on pool and returns the warnings it logged.
+func bootWarnings(t *testing.T, pool db.DB) []map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	db.WarnTenantDatabaseGrant(context.Background(), pool, slog.New(slog.NewJSONHandler(&buf, nil)))
+	return logRecords(t, &buf, "WARN")
 }
 
 // applyOnce applies tenancy on a fresh connection and checks whether it was

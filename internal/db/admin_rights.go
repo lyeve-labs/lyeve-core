@@ -138,42 +138,70 @@ func mssqlAdminRights(ctx context.Context, pool DB) ([]string, error) {
 	return rights, nil
 }
 
-// mysqlTenantGrant is the statement that lets grantee open every tenant
-// database.
-func mysqlTenantGrant(grantee string) string {
-	return "GRANT ALL ON `tenant\\_%`.* TO " + grantee
+// mysqlTenantPattern is the grant pattern that covers every tenant database.
+// The backslash makes the underscore literal, so the pattern holds one.
+const mysqlTenantPattern = "`tenant\\_%`"
+
+// mysqlPatternHint ends a message that carries the pattern grant. A JSON log
+// line doubles the backslash, and a grant pasted with two covers no tenant.
+const mysqlPatternHint = "with one backslash before the underscore, as the docs page shows"
+
+// mysqlDatabaseAccess lists the privileges that let an account open a
+// database, as MySQL checks a USE. PROCESS, REPLICATION CLIENT and the other
+// server privileges are left out, because none of them does.
+const mysqlDatabaseAccess = `('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP',
+	'REFERENCES', 'INDEX', 'ALTER', 'CREATE TEMPORARY TABLES', 'LOCK TABLES',
+	'EXECUTE', 'CREATE VIEW', 'SHOW VIEW', 'CREATE ROUTINE', 'ALTER ROUTINE',
+	'EVENT', 'TRIGGER')`
+
+// mysqlTenantGrant is the statement that lets grantee open the databases on
+// names.
+func mysqlTenantGrant(on, grantee string) string {
+	return "GRANT ALL ON " + on + ".* TO " + grantee
 }
 
 // WarnTenantDatabaseGrant logs one warning on MySQL when the pool's user
 // holds no grant that covers tenant database names. MySQL refuses such a user
 // a USE of a tenant database with access denied even when the database does
-// not exist, so every request for a tenant other than the default fails. The
-// caller runs it only where tenancy is on.
+// not exist, so requests for a tenant other than the default may fail. A
+// grant on each tenant database by name also works, which this check does not
+// read. The caller runs it only where tenancy is on.
 //
-// A global privilege covers every database, so it counts. A schema grant
-// counts when its pattern matches a tenant name, which the server's own LIKE
-// decides with the wildcards a grant uses. Roles are not expanded, as in
-// WarnAdminRights. A read that fails logs nothing.
+// A global privilege that opens databases covers every database, so it
+// counts. A schema grant counts when its pattern matches a sample tenant
+// name, which the server's own LIKE decides with the wildcards a grant uses.
+// With partial_revokes on, the server reads those wildcards literally, so no
+// schema grant counts. Roles are not expanded, as in WarnAdminRights. A read
+// that fails logs nothing.
 func WarnTenantDatabaseGrant(ctx context.Context, pool DB, logger *slog.Logger) {
 	if pool.Engine() != "mysql" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, adminRightsReadLimit)
 	defer cancel()
-	row, err := pool.QueryRow(ctx, `SELECT g.grantee,
+	row, err := pool.QueryRow(ctx, `SELECT g.grantee, @@GLOBAL.partial_revokes,
 		(SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
-			WHERE GRANTEE = g.grantee AND PRIVILEGE_TYPE <> 'USAGE'),
+			WHERE GRANTEE = g.grantee AND PRIVILEGE_TYPE IN `+mysqlDatabaseAccess+`),
 		(SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES
-			WHERE GRANTEE = g.grantee AND 'tenant_' LIKE TABLE_SCHEMA)
+			WHERE GRANTEE = g.grantee AND PRIVILEGE_TYPE IN `+mysqlDatabaseAccess+`
+			AND 'tenant_x' LIKE TABLE_SCHEMA)
 		FROM (SELECT `+mysqlGrantee+` AS grantee) g`)
 	if err != nil {
 		return
 	}
 	var grantee string
-	var global, schema int
-	if err := row.Scan(&grantee, &global, &schema); err != nil || global > 0 || schema > 0 {
+	var partialRevokes, global, schema int
+	if err := row.Scan(&grantee, &partialRevokes, &global, &schema); err != nil || global > 0 {
 		return
 	}
-	logger.Warn("the database user holds no grant on tenant databases, so every request for a tenant other than the default fails",
-		"grant", mysqlTenantGrant(grantee), "docs", DatabaseUserDocs)
+	if partialRevokes == 1 {
+		logger.Warn("the database user holds no global grant that opens databases, and partial_revokes reads a wildcard grant literally, so requests for a tenant other than the default may fail unless each tenant database is granted by name",
+			"grant", mysqlTenantGrant("`tenant_<slug>`", grantee), "docs", DatabaseUserDocs)
+		return
+	}
+	if schema > 0 {
+		return
+	}
+	logger.Warn("the database user holds no grant on tenant databases, so requests for a tenant other than the default may fail until the grant is added, "+mysqlPatternHint,
+		"grant", mysqlTenantGrant(mysqlTenantPattern, grantee), "docs", DatabaseUserDocs)
 }
