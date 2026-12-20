@@ -364,6 +364,11 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// A provider's admin account passes the name check in config, so the
 	// database is asked what the account may do. The answer only warns.
 	db.WarnAdminRights(ctx, pool, logger)
+	// Tenant databases are opened only when tenancy is on, so a
+	// single-tenant install needs no grant on them.
+	if cfg.MultiTenant {
+		db.WarnTenantDatabaseGrant(ctx, pool, logger)
+	}
 
 	// Hooks
 	// Created ahead of the license, whose changes are published on it, and
