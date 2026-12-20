@@ -103,9 +103,10 @@ func TestJSONField_RoundTrip_AllDialects(t *testing.T) {
 
 	eachJSONDialect(t, func(t *testing.T, pool db.DB, table string) {
 		ctx := context.Background()
-		for _, tt := range tests {
+		for i, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				id := int(time.Now().UnixNano() % 10000)
+				// Each case shares the table, so the case index keeps the ids apart.
+				id := i + 1
 				if tt.doc == "" && tt.want == "<SQL-NULL>" {
 					if _, err := pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s (id, doc) VALUES ($1, NULL)", table), id); err != nil {
 						t.Fatalf("insert null: %v", err)
