@@ -87,15 +87,17 @@ func postgresAdminRights(ctx context.Context, pool DB) ([]string, error) {
 	return rights, nil
 }
 
+// mysqlGrantee is the pool's account as the privilege views name a grantee.
+// CURRENT_USER() reads user@host, and the views read 'user'@'host'. A host
+// never holds an @ but a user name may, so the split is at the last one.
+const mysqlGrantee = `CONCAT('''',
+	LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1),
+	'''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')`
+
 func mysqlAdminRights(ctx context.Context, pool DB) ([]string, error) {
-	// CURRENT_USER() reads user@host, and the view's grantee reads
-	// 'user'@'host'. A host never holds an @ but a user name may, so the
-	// split is at the last one. USAGE is the row every account has, meaning
-	// no privilege.
+	// USAGE is the row every account has, meaning no privilege.
 	rows, err := pool.Query(ctx, `SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES
-		WHERE GRANTEE = CONCAT('''',
-			LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1),
-			'''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')
+		WHERE GRANTEE = `+mysqlGrantee+`
 		AND PRIVILEGE_TYPE <> 'USAGE'
 		ORDER BY PRIVILEGE_TYPE`)
 	if err != nil {
@@ -134,4 +136,44 @@ func mssqlAdminRights(ctx context.Context, pool DB) ([]string, error) {
 		rights = append(rights, "CONTROL SERVER")
 	}
 	return rights, nil
+}
+
+// mysqlTenantGrant is the statement that lets grantee open every tenant
+// database.
+func mysqlTenantGrant(grantee string) string {
+	return "GRANT ALL ON `tenant\\_%`.* TO " + grantee
+}
+
+// WarnTenantDatabaseGrant logs one warning on MySQL when the pool's user
+// holds no grant that covers tenant database names. MySQL refuses such a user
+// a USE of a tenant database with access denied even when the database does
+// not exist, so every request for a tenant other than the default fails. The
+// caller runs it only where tenancy is on.
+//
+// A global privilege covers every database, so it counts. A schema grant
+// counts when its pattern matches a tenant name, which the server's own LIKE
+// decides with the wildcards a grant uses. Roles are not expanded, as in
+// WarnAdminRights. A read that fails logs nothing.
+func WarnTenantDatabaseGrant(ctx context.Context, pool DB, logger *slog.Logger) {
+	if pool.Engine() != "mysql" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, adminRightsReadLimit)
+	defer cancel()
+	row, err := pool.QueryRow(ctx, `SELECT g.grantee,
+		(SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
+			WHERE GRANTEE = g.grantee AND PRIVILEGE_TYPE <> 'USAGE'),
+		(SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES
+			WHERE GRANTEE = g.grantee AND 'tenant_' LIKE TABLE_SCHEMA)
+		FROM (SELECT `+mysqlGrantee+` AS grantee) g`)
+	if err != nil {
+		return
+	}
+	var grantee string
+	var global, schema int
+	if err := row.Scan(&grantee, &global, &schema); err != nil || global > 0 || schema > 0 {
+		return
+	}
+	logger.Warn("the database user holds no grant on tenant databases, so every request for a tenant other than the default fails",
+		"grant", mysqlTenantGrant(grantee), "docs", DatabaseUserDocs)
 }
