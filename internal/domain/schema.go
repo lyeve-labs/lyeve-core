@@ -34,6 +34,9 @@ type Schema = core.Schema
 // SchemaField is one column or property within a Schema.
 type SchemaField = core.SchemaField
 
+// SchemaIndex is an index a Schema declares over two or more of its fields.
+type SchemaIndex = core.SchemaIndex
+
 // PopulateConfig defines how to populate relation fields on content responses.
 type PopulateConfig = core.PopulateConfig
 

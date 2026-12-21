@@ -30,3 +30,13 @@ func TestSchemaField_UnmarkedFieldKeepsItsJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"name":"title","field_type":"text","required":true,"unique":false,"indexed":false}`, string(raw))
 }
+
+// The field catalog's keys are omitted when unset, so a definition that names
+// none of them encodes byte for byte as it did before they existed, and its
+// version, a hash of that encoding, does not move.
+func TestSchema_AbsentCatalogKeysKeepTheEncoding(t *testing.T) {
+	sc := Schema{Name: "article", DisplayName: "Article", Fields: []SchemaField{{Name: "title", FieldType: "text"}}}
+	b, err := json.Marshal(sc)
+	require.NoError(t, err)
+	assert.Equal(t, `{"name":"article","display_name":"Article","fields":[{"name":"title","field_type":"text","required":false,"unique":false,"indexed":false}]}`, string(b))
+}

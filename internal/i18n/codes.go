@@ -120,6 +120,7 @@ const (
 	CodeSchemaValidationMin          Code = "SCHEMA_VALIDATION_MIN"
 	CodeSchemaValidationMax          Code = "SCHEMA_VALIDATION_MAX"
 	CodeSchemaValidationRequiredWith Code = "SCHEMA_VALIDATION_REQUIRED_WITH"
+	CodeSchemaValidationRequiredIf   Code = "SCHEMA_VALIDATION_REQUIRED_IF"
 	CodeSchemaValidationLtField      Code = "SCHEMA_VALIDATION_LT_FIELD"
 	CodeSchemaValidationGtField      Code = "SCHEMA_VALIDATION_GT_FIELD"
 	CodeSchemaValidationLteField     Code = "SCHEMA_VALIDATION_LTE_FIELD"
@@ -128,6 +129,8 @@ const (
 	CodeSchemaValidationCustom       Code = "SCHEMA_VALIDATION_CUSTOM"
 	CodeSchemaValidationCrossField   Code = "SCHEMA_VALIDATION_CROSS_FIELD"
 	CodeSchemaValidationPrecision    Code = "SCHEMA_VALIDATION_PRECISION"
+	CodeSchemaValidationReadOnly     Code = "SCHEMA_VALIDATION_READ_ONLY"
+	CodeSchemaValidationSlug         Code = "SCHEMA_VALIDATION_SLUG"
 )
 
 // defaultParams returns default template parameters for a code.

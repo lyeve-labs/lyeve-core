@@ -77,7 +77,7 @@ var capPolicy = map[string]core.Capability{
 	"grpc":                 core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapConfigSecret | core.CapSessionKey,
 	"idempotency":          core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,
 	"localization":         core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapHooks | core.CapContentLocalizer,
-	"logging":              core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,
+	"logging":              core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret,
 	"magic-link":           core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionSign | core.CapSessionKey,
 	"mcp":                  core.CapDBWrite | core.CapRawDB | core.CapRoutes,
 	"media":                core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapMediaLibrary,

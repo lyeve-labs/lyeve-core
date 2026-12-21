@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
@@ -308,6 +309,10 @@ func (c *Config) ValidateProduction() error {
 		prodErrs = append(prodErrs, "LYEVE_AUDIT_HMAC_KEY is empty - audit hash-chain HMAC key must be set in production. Generate with: openssl rand -hex 32")
 	} else if len(c.AuditHMACKey) != 64 {
 		prodErrs = append(prodErrs, fmt.Sprintf("LYEVE_AUDIT_HMAC_KEY has length %d - must be exactly 64 hex characters (32 bytes). Generate with: openssl rand -hex 32", len(c.AuditHMACKey)))
+	} else if _, err := hex.DecodeString(c.AuditHMACKey); err != nil {
+		// The audit chain decodes the key as hex, and a key that does not
+		// decode would leave it signing with a key of zeros.
+		prodErrs = append(prodErrs, "LYEVE_AUDIT_HMAC_KEY is not hexadecimal. It must be exactly 64 hex characters (32 bytes). Generate with: openssl rand -hex 32")
 	}
 
 	if len(prodErrs) == 0 {

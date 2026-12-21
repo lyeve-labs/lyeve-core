@@ -30,13 +30,16 @@ type DeviceLogin struct {
 	// RequesterNet is what the open-request cap counts by: the address for
 	// IPv4, its /64 for IPv6.
 	RequesterNet string
-	Status       string
-	UserID       *uuid.UUID
-	TenantID     *string
-	TokenVersion *int
-	PollInterval int
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	ApprovedAt   *time.Time
-	LastPolledAt *time.Time
+	// RequesterBlock is what the wider cap counts by: the address for IPv4,
+	// its /48 for IPv6.
+	RequesterBlock string
+	Status         string
+	UserID         *uuid.UUID
+	TenantID       *string
+	TokenVersion   *int
+	PollInterval   int
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	ApprovedAt     *time.Time
+	LastPolledAt   *time.Time
 }

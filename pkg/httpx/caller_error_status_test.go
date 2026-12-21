@@ -45,6 +45,7 @@ func TestStoreStatusFor_CallerErrorsAreNot503(t *testing.T) {
 		{"postgres string is not a number", &pgError{"22P02"}, http.StatusUnprocessableEntity},
 		{"postgres numeric overflow", &pgError{"22003"}, http.StatusUnprocessableEntity},
 		{"postgres value too long", &pgError{"22001"}, http.StatusUnprocessableEntity},
+		{"postgres index entry too large", &pgError{"54000"}, http.StatusUnprocessableEntity},
 
 		{"mysql duplicate entry", &mysql.MySQLError{Number: 1062}, http.StatusConflict},
 		{"mysql column cannot be null", &mysql.MySQLError{Number: 1048}, http.StatusUnprocessableEntity},
@@ -63,6 +64,7 @@ func TestStoreStatusFor_CallerErrorsAreNot503(t *testing.T) {
 		{"mssql cannot insert null", mssqlError{515}, http.StatusUnprocessableEntity},
 		{"mssql constraint violated", mssqlError{547}, http.StatusUnprocessableEntity},
 		{"mssql conversion failed", mssqlError{8114}, http.StatusUnprocessableEntity},
+		{"mssql index entry too large", mssqlError{1946}, http.StatusUnprocessableEntity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
