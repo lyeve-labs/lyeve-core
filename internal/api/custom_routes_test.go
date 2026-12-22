@@ -18,14 +18,14 @@ type pathProvider struct {
 	asked []string
 }
 
-func (p *pathProvider) CustomRoute(r *http.Request) http.Handler {
+func (p *pathProvider) CustomRoute(r *http.Request) (http.Handler, string) {
 	p.asked = append(p.asked, r.URL.Path)
 	if r.URL.Path != p.path {
-		return nil
+		return nil, ""
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
-	})
+	}), "tenant_a"
 }
 
 func customRouter(t *testing.T, p core.CustomRouteProvider) http.Handler {
@@ -132,15 +132,15 @@ func flowLikeRoutes(extra ...core.RouteDecl) []plugin.PluginRoutes {
 }
 
 // A path under /api/v1 that no route matches reaches the provider before
-// the prefix's chain, so it is served without the credentials and tenant
-// steps a registered route under /api/v1 passes.
-func TestCustomRoutes_AnUnroutedPathUnderV1SkipsThePrefixChain(t *testing.T) {
+// the prefix's credential readers, and passes the tenant chain a registered
+// route under /api/v1 passes, the plugins' middleware included.
+func TestCustomRoutes_AnUnroutedPathUnderV1PassesTheTenantChain(t *testing.T) {
 	p := &pathProvider{path: "/api/v1/orders/sync"}
 	r := v1Router(t, p, flowLikeRoutes())
 
 	rec := serve(r, http.MethodPost, "/api/v1/orders/sync")
 	assert.Equal(t, http.StatusTeapot, rec.Code)
-	assert.Empty(t, rec.Header().Get("X-Test-Chain"), "the /api/v1 chain does not run for a custom path")
+	assert.Equal(t, "v1", rec.Header().Get("X-Test-Chain"), "the plugins' middleware runs for a custom path")
 	assert.NotEmpty(t, rec.Header().Get("X-Content-Type-Options"), "the outer guards still apply")
 
 	rec = serve(r, http.MethodGet, "/api/v1/probe/public")

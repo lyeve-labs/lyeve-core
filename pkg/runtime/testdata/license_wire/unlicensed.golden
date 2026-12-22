@@ -2073,8 +2073,16 @@ body (json, newline):
                   ]
                 },
                 "properties": {
+                  "current_password": {
+                    "description": "Confirms a new super_admin: the caller's own password, when their account has no authenticator app.",
+                    "type": "string"
+                  },
                   "email": {
                     "format": "email",
+                    "type": "string"
+                  },
+                  "mfa_code": {
+                    "description": "Confirms a new super_admin: the current code from the caller's authenticator app, when their account has one.",
                     "type": "string"
                   },
                   "password": {
@@ -2183,7 +2191,7 @@ body (json, newline):
     },
     "/api/admin/users/{id}/password": {
       "put": {
-        "description": "remove_passkeys defaults to true, which removes the account's passkeys before the password changes when a running plugin supplies passkey removal. When they cannot be removed the answer is 503 and the password is not changed.",
+        "description": "remove_passkeys defaults to true, which removes the account's passkeys before the password changes when a running plugin supplies passkey removal. When they cannot be removed the answer is 503 and the password is not changed. The caller confirms the change from a signed-in session with mfa_code, when their account has an authenticator app, or else current_password, and a missing or wrong answer is 403.",
         "operationId": "setUserPassword",
         "parameters": [
           {
@@ -2201,6 +2209,7 @@ body (json, newline):
             "application/json": {
               "schema": {
                 "example": {
+                  "current_password": "the-callers-own-password",
                   "password": "a-new-password-of-twelve",
                   "remove_passkeys": true
                 },
@@ -2229,6 +2238,9 @@ body (json, newline):
           "422": {
             "description": "Password policy not met"
           },
+          "429": {
+            "description": "Too many wrong answers to the confirmation"
+          },
           "503": {
             "description": "The passkeys could not be removed, so the password was not changed"
           }
@@ -2253,6 +2265,7 @@ body (json, newline):
     },
     "/api/admin/users/{id}/roles": {
       "put": {
+        "description": "Granting super_admin to an account that lacks it is confirmed from a signed-in session with the caller's mfa_code, when their account has an authenticator app, or else current_password.",
         "operationId": "setUserRoles",
         "parameters": [
           {

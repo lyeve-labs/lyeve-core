@@ -41,8 +41,10 @@ import "github.com/lyeve-labs/lyeve-core/pkg/core"
 //     the account's password or an authenticator code before a sensitive
 //     action: analytics, before it hands a person their own data export,
 //     mfa, before a session that did not sign in recently adds the account's
-//     first second factor, and builder, before a person approves a
-//     builder connection.
+//     first second factor, builder, before a person approves a builder
+//     connection, apikey, before it creates an API key, scim, before it
+//     issues a provider's bearer token, and multitenant, before it deletes
+//     a tenant.
 //   - core.CapPasskeyRevoke, because the plugin removes an account's
 //     passkeys: password-reset, at a reset, so a passkey added from a stolen
 //     session stops signing in once the password changes.
@@ -56,7 +58,7 @@ var capPolicy = map[string]core.Capability{
 	"ai":                   core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionKey,
 	"analytics":            core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret | core.CapStepUp,
 	"apianalytics":         core.CapDBWrite | core.CapRawDB | core.CapRoutes,
-	"apikey":               core.CapDBWrite | core.CapRawDB | core.CapRoutes,
+	"apikey":               core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapStepUp,
 	"audit":                core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,
 	"builder":              core.CapDBWrite | core.CapRawDB | core.CapSchema | core.CapHooks | core.CapRoutes | core.CapConfigSecret | core.CapStepUp | core.CapTenantRoles,
 	"bulk-import":          core.CapDBWrite | core.CapRawDB | core.CapSchema | core.CapHooks | core.CapRoutes,
@@ -83,7 +85,7 @@ var capPolicy = map[string]core.Capability{
 	"media":                core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapMediaLibrary,
 	"messagebroker":        core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret,
 	"mfa":                  core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionSign | core.CapSessionKey | core.CapStepUp,
-	"multitenant":          core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret | core.CapSessionKey,
+	"multitenant":          core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret | core.CapSessionKey | core.CapStepUp,
 	"oauth":                core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionSign | core.CapSessionKey,
 	"password-reset":       core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapPasskeyRevoke,
 	"permissions":          core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapPermissionChecker,
@@ -97,7 +99,7 @@ var capPolicy = map[string]core.Capability{
 	"review":               core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes,
 	"saml":                 core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionSign | core.CapSessionKey,
 	"schema":               core.CapDBWrite | core.CapRawDB | core.CapSchema | core.CapHooks | core.CapRoutes | core.CapConfigSectionsRead,
-	"scim":                 core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapUserProvisioner,
+	"scim":                 core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapUserProvisioner | core.CapStepUp,
 	"search":               core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret,
 	"storage":              core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapStorage | core.CapSessionKey,
 	"synthetic-monitoring": core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,

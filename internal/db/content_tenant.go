@@ -73,7 +73,7 @@ func qualifyGeneratedTable(engine, dbName, table string) string {
 // does not exist. MySQL 8.0 has no ADD
 // COLUMN IF NOT EXISTS, so the whole ALTER is guarded by a PREPARE block in
 // one multi-statement Exec (multiStatements is enabled on the engine DSN).
-// MSSQL guards on sys.columns.
+// MSSQL guards on sys.columns, and Postgres on pg_attribute.
 func AddTenantColumnIfMissingSQL(engine, ref, bare, dbName string) string {
 	colDef := TenantColumnDef(engine)
 	qualified := dbName != "" && safeDatabaseNameRe.MatchString(dbName)
@@ -107,7 +107,13 @@ func AddTenantColumnIfMissingSQL(engine, ref, bare, dbName string) string {
 			cat, TenantColumnName, obj, ref, colDef,
 		)
 	default:
-		return fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s", ref, colDef)
+		// Postgres takes ACCESS EXCLUSIVE for the ALTER before it reads IF
+		// NOT EXISTS, so the catalog is asked first and a present column
+		// costs no table lock.
+		return fmt.Sprintf(
+			"DO $lyeve$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('%s') AND attname = '%s' AND NOT attisdropped) THEN ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s; END IF; END $lyeve$",
+			strings.ReplaceAll(ref, "'", "''"), TenantColumnName, ref, colDef,
+		)
 	}
 }
 

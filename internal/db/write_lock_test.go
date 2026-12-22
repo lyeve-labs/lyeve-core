@@ -238,6 +238,92 @@ func dbNameOf(pool db.DB) string {
 	return ""
 }
 
+// A serialized write on the request's own connection whose context ends is
+// rolled back by database/sql, which marks the transaction done before its
+// rollback takes the connection. A write the request makes next on that
+// connection, on a context that outlives it, must either land after the
+// rollback or be refused with ErrCanceledTxOpen. It must never run inside the
+// transaction and vanish with it while reporting success, and the next write
+// on the pool must land.
+func TestSerializeWrite_WriteOnTheRequestsConnectionAfterACancelLandsOrIsRefused(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("mssql") {
+		t.Skip("CI_DIALECT != mssql; only SQL Server keeps a connection after a canceled transaction")
+	}
+	pool := testdb.MSSQLWithMaxConns(t, 1)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`CREATE TABLE rollback_digit (d INT NOT NULL)`,
+		`INSERT INTO rollback_digit (d) VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)`,
+		`CREATE TABLE rollback_probe (n INT NOT NULL)`,
+	} {
+		_, err := pool.Exec(ctx, stmt)
+		require.NoError(t, err)
+	}
+	const fill = `INSERT INTO rollback_probe (n)
+		SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d
+		FROM rollback_digit a CROSS JOIN rollback_digit b CROSS JOIN rollback_digit c
+		CROSS JOIN rollback_digit e CROSS JOIN rollback_digit f
+		WHERE f.d < 2`
+	count := func(n int) int {
+		row, err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM rollback_probe WHERE n = $1`, n)
+		require.NoError(t, err)
+		var c int
+		require.NoError(t, row.Scan(&c))
+		return c
+	}
+
+	const rounds = 50
+	var failed []string
+	refused := 0
+	for i := range rounds {
+		conn, err := pool.Conn(ctx)
+		require.NoError(t, err)
+		wctx, cancel := context.WithCancel(db.WithTenantConn(ctx, conn))
+		err = db.SerializeWrite(wctx, pool, "test.rollback_probe", func(ctx context.Context) error {
+			if _, err := pool.Exec(ctx, fill); err != nil {
+				return err
+			}
+			cancel()
+			return ctx.Err()
+		})
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+
+		after := db.WithTenantConn(ctx, conn)
+		followUp, later := -1-i, -1001-i
+		followErr := func() error {
+			_, err := pool.Exec(after, `INSERT INTO rollback_probe (n) VALUES ($1)`, followUp)
+			return err
+		}()
+		// The pool has one connection, so the next write and every read
+		// wait until the request gives it back.
+		_ = conn.Close()
+		laterErr := db.SerializeWrite(ctx, pool, "test.rollback_probe", func(ctx context.Context) error {
+			_, err := pool.Exec(ctx, `INSERT INTO rollback_probe (n) VALUES ($1)`, later)
+			return err
+		})
+
+		switch {
+		case followErr == nil && count(followUp) != 1:
+			failed = append(failed, fmt.Sprintf("round %d: the follow-up reported success and is missing", i))
+		case followErr != nil && !errors.Is(followErr, db.ErrCanceledTxOpen):
+			failed = append(failed, fmt.Sprintf("round %d: the follow-up failed: %v", i, followErr))
+		case followErr != nil:
+			refused++
+		}
+		if laterErr != nil {
+			failed = append(failed, fmt.Sprintf("round %d: the next write on the pool: %v", i, laterErr))
+		} else if count(later) != 1 {
+			failed = append(failed, fmt.Sprintf("round %d: a later write reported success and is missing", i))
+		}
+	}
+	t.Logf("%d of %d follow-ups were refused while the rollback was pending", refused, rounds)
+	assert.Empty(t, failed, "%d of %d rounds went wrong", len(failed), rounds)
+}
+
 // A lock not granted in time is an outage, whichever mapper a handler uses,
 // so the caller retries rather than reading a server fault.
 func TestErrWriteLockTimeout_AnswersServiceUnavailable(t *testing.T) {

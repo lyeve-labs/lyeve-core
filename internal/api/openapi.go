@@ -345,8 +345,10 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 				"type":     "object",
 				"required": []string{"email", "password", "roles"},
 				"properties": map[string]any{
-					"email":    map[string]any{"type": "string", "format": "email"},
-					"password": map[string]any{"type": "string"},
+					"email":            map[string]any{"type": "string", "format": "email"},
+					"password":         map[string]any{"type": "string"},
+					"mfa_code":         map[string]any{"type": "string", "description": "Confirms a new super_admin: the current code from the caller's authenticator app, when their account has one."},
+					"current_password": map[string]any{"type": "string", "description": "Confirms a new super_admin: the caller's own password, when their account has no authenticator app."},
 					"roles": map[string]any{
 						"type": "array", "minItems": 1, "items": map[string]any{"type": "string"},
 						"description": "The roles the account holds. There is no default, so a request with no roles is refused.",

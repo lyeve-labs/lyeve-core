@@ -17,12 +17,12 @@
 #
 # Generated 2026-11-28T01:53:07Z from origin default branches.
 
-lyeve-libs = f60a76fbb81035840d454748c28acbba3acc740d
+lyeve-libs = a4fee9ce5e4b12151c02ba12154eed36176e8be3
 lyeve-plugin-ab-testing = 710d711f3fc61ce8d3f4da155ad1caab9dcaad64
 lyeve-plugin-ai = c9d6ddfdd043dbcd3873f68bf9ea5e51f21b4d4c
 lyeve-plugin-analytics = 3e1d3b2ea758d071f0b3e18a2e6bf6ef73b53933
 lyeve-plugin-apianalytics = 66df6a869484cb9fb8e59c8e4825d7a6c75625dd
-lyeve-plugin-apikey = 3f26f352f435ff7d971855d789c286a1b984dbff
+lyeve-plugin-apikey = 5464b61e37c97da2d04ea613bb1684f981188ca1
 lyeve-plugin-audit = 527f9cd4da901bb3b2fc620142adaa4d68354b12
 lyeve-plugin-builder = 680a865f3a27056588bb97317be38c281a5518bb
 lyeve-plugin-bulk-import = 6bbb02332d4cbe22cb7f22e8e34b6e540ef835a7
@@ -37,7 +37,7 @@ lyeve-plugin-device-fingerprint = 2f4d57c642e18ac942bc228ba591f22e2a6612c3
 lyeve-plugin-email = 24ed92f86c0feff6b0358b7d2c1e236cbe63964d
 lyeve-plugin-error-tracking = 3df0ebe59f420a9cebea827dd65ad5e72dd4f5a4
 lyeve-plugin-events = 7b0e81bfb25077750bca4d17274cbe5e799b22eb
-lyeve-plugin-flow = 0dc78e1491bc11e6e6b6a33fb2e866f5a9faa151
+lyeve-plugin-flow = 333e7e81dcda2e572ac1ea50f4c557d73864a4db
 lyeve-plugin-goroutine-engine = dfa5210547e08b5698c328b6d90f00a306c4453c
 lyeve-plugin-graphql = 7867c38a462b305dd436c1a618fd8d9d91568356
 lyeve-plugin-grpc = 2fa080df424c0c063b177e568f6aad8a8539b9b5
@@ -49,10 +49,10 @@ lyeve-plugin-mcp = 42d01fa68fa012d86570185a5a0ea8f05ff7d5e1
 lyeve-plugin-media = ed850da57bffb3d6a5bd316e477679bd8b2ac7a7
 lyeve-plugin-messagebroker = 96cbf1b5daf116fe470e7591dc47969302613b2e
 lyeve-plugin-mfa = 9e9d5c65ff28d129eaf061fead275f17209fe976
-lyeve-plugin-multitenant = 091ee7637b383546633821885ad8edabd61bda60
+lyeve-plugin-multitenant = 9ef8ac3ece30341139733ecca7f430273046aa60
 lyeve-plugin-oauth = 7cf384919b33ed523eb1a119180f460f3486d83a
 lyeve-plugin-password-reset = e37fb493ff38d5553a5f4ac10cca8b7f84a4680c
-lyeve-plugin-permissions = 7104fa70eeff8e748078e08e9644777633162a5d
+lyeve-plugin-permissions = 419a463c067cdad98896148f1d52da99ce8bc36d
 lyeve-plugin-pii-mask = 6b56c36ddc96d46efb9fb3489da5df38a32ba46e
 lyeve-plugin-profiler = b029954846ecb7ee2d01d4124d8322531eb6cbc3
 lyeve-plugin-query-monitor = a6656ca14a4f0a0835aaf2ebb0b320ab3f5b9884
@@ -63,7 +63,7 @@ lyeve-plugin-request-capture = 1fe171a425322ba0d197b52ea8fc7fe80e6bd547
 lyeve-plugin-review = 6e373cb5b526357789d84bf629cc002c077a9bf3
 lyeve-plugin-saml = f75b754fadc04d41a322e8016c0e7cf4d9343a84
 lyeve-plugin-schema = 2b6391576be422c4311cca65515850a1ff4477e2
-lyeve-plugin-scim = 10012280c6095fcbaab53ad9602dff195c4e184b
+lyeve-plugin-scim = 031720585ac90b8daef3153299a5f1be06207dd3
 lyeve-plugin-search = a2875b421605d9b8a1048cb5374c2662695838e7
 lyeve-plugin-storage = c8d9da8b4e9a09829f32382fbea31a06cd138f69
 lyeve-plugin-synthetic-monitoring = 928863eb873a7f3db00488cc2e1f0b827538830b

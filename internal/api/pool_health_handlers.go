@@ -5,13 +5,16 @@ import (
 	"net/http"
 
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/observability"
 )
 
 // poolHealthHandler returns connection pool statistics.
 // GET /api/admin/pool/health
-// Auth: admin or super_admin.
+// Auth: admin or super_admin. A tenant admin gets the counts and the verdict
+// only: the per-tenant sizes name other tenants, an error can carry the
+// driver's text, and the slow queries are every tenant's SQL.
 func poolHealthHandler(provider observability.PoolHealthProvider) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if provider == nil {
@@ -26,7 +29,13 @@ func poolHealthHandler(provider observability.PoolHealthProvider) http.HandlerFu
 		// JSON cannot hold, such as a NaN latency from a provider, then fails
 		// the encode alone, and the answer is still free to be the error
 		// envelope.
-		body, err := jsonpool.MarshalJSON(provider.PoolHealth(r.Context()))
+		snap := provider.PoolHealth(r.Context())
+		if !callerHasRole(r, core.RoleSuperAdmin) {
+			snap.PerTenant = nil
+			snap.Errors = nil
+			snap.SlowQueries = nil
+		}
+		body, err := jsonpool.MarshalJSON(snap)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "pool health: encode snapshot", "err", err)
 			httpx.ErrorReq(w, r, http.StatusInternalServerError, "failed to encode response")

@@ -49,7 +49,7 @@ func settingsRowWriters(pool db.DB, store *db.PluginConfigStore) []settingsRowWr
 		{
 			name: "settings save", key: "JWT_EXPIRY_SECS", want: "600",
 			run: func(ctx context.Context) error {
-				return serve(ctx, configSaveHandler(store, nil), "/api/admin/config", `{"values":{"JWT_EXPIRY_SECS":"600"}}`)
+				return serve(ctx, configSaveHandler(store, nil, nil), "/api/admin/config", `{"values":{"JWT_EXPIRY_SECS":"600"}}`)
 			},
 		},
 		{

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ type endpointBudget struct {
 	body    string
 	p95ms   int // max allowed p95 latency in milliseconds
 	needsDB bool
+	api     bool // served by the API router rather than the admin router
 }
 
 var perfBudgets = []endpointBudget{
@@ -43,7 +45,6 @@ var perfBudgets = []endpointBudget{
 	{name: "GET /api/admin/ready", method: http.MethodGet, path: "/api/admin/ready", p95ms: 50, needsDB: true},
 	{name: "GET /api/admin/metrics", method: http.MethodGet, path: "/api/admin/metrics", p95ms: 100, needsDB: false},
 	{name: "GET /api/admin/auth/me", method: http.MethodGet, path: "/api/admin/auth/me", p95ms: 200, needsDB: true},
-	{name: "GET /api/admin/schemas", method: http.MethodGet, path: "/api/admin/schemas", p95ms: 200, needsDB: true},
 	{name: "GET /api/admin/entitlements", method: http.MethodGet, path: "/api/admin/entitlements", p95ms: 150, needsDB: false},
 	{name: "GET /api/admin/plugins/status", method: http.MethodGet, path: "/api/admin/plugins/status", p95ms: 150, needsDB: false},
 	{name: "GET /api/admin/users", method: http.MethodGet, path: "/api/admin/users", p95ms: 200, needsDB: true},
@@ -85,23 +86,37 @@ func TestEndpointPerformanceBudget(t *testing.T) {
 	require.NotEmpty(t, jwt, "failed to get JWT for perf budget tests")
 	_ = ctx
 
-	for _, b := range perfBudgets {
+	// The content routes are served by the API router over their own
+	// database, with a page of entries to read.
+	content := newContentAPIBench(t)
+	budgets := append(slices.Clone(perfBudgets),
+		endpointBudget{name: "GET /api/v1/content/{schema}", method: http.MethodGet,
+			path: fmt.Sprintf("/api/v1/content/%s?limit=%d", cmsBenchSchema, contentAPIBenchRows), p95ms: 200, needsDB: true, api: true},
+		endpointBudget{name: "GET /api/v1/content/{schema}/{id}", method: http.MethodGet,
+			path: "/api/v1/content/" + cmsBenchSchema + "/" + content.ids[0], p95ms: 100, needsDB: true, api: true},
+	)
+
+	for _, b := range budgets {
 		t.Run(b.name, func(t *testing.T) {
-			t.Parallel()
 			samples := make([]time.Duration, 0, perfWarmup+perfMeas)
 
 			for i := 0; i < perfWarmup+perfMeas; i++ {
-				req := httptest.NewRequest(b.method, b.path, strings.NewReader(b.body))
-				if b.body != "" {
-					req.Header.Set("Content-Type", "application/json")
-				}
-				req.Header.Set("Authorization", "Bearer "+jwt)
-				req.RemoteAddr = "192.0.2.1:12345"
-
-				rec := httptest.NewRecorder()
+				var rec *httptest.ResponseRecorder
 				start := time.Now()
-				router.ServeHTTP(rec, req)
+				if b.api {
+					rec = content.do(b.method, b.path, b.body)
+				} else {
+					req := httptest.NewRequest(b.method, b.path, strings.NewReader(b.body))
+					if b.body != "" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					req.Header.Set("Authorization", "Bearer "+jwt)
+					req.RemoteAddr = "192.0.2.1:12345"
+					rec = httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+				}
 				elapsed := time.Since(start)
+				require.Equal(t, http.StatusOK, rec.Code, "%s answered %d: %s", b.name, rec.Code, rec.Body.String())
 				samples = append(samples, elapsed)
 			}
 

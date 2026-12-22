@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ type fakeExternalUsers struct {
 	mu      sync.Mutex
 	users   map[uuid.UUID]*domain.User
 	revoked map[uuid.UUID]time.Time
+	ensured int // calls to EnsureExternalUser
 }
 
 func (f *fakeExternalUsers) SessionsRevokedAt(_ context.Context, id uuid.UUID) (*time.Time, error) {
@@ -41,9 +43,23 @@ func (f *fakeExternalUsers) SessionsRevokedAt(_ context.Context, id uuid.UUID) (
 	return nil, nil
 }
 
+// CurrentExternalUser answers the stored account when it already holds roles
+// in tenant, as the store does for an account seen within the hour.
+func (f *fakeExternalUsers) CurrentExternalUser(_ context.Context, id uuid.UUID, hash string, roles []string, tenant string) (*domain.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok || u.TenantID != tenant || u.PasswordHash != hash || !slices.Equal(u.Roles, roles) {
+		return nil, nil
+	}
+	cp := *u
+	return &cp, nil
+}
+
 func (f *fakeExternalUsers) EnsureExternalUser(_ context.Context, id uuid.UUID, providerEmail, hash string, roles []string, tenant string) (*domain.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.ensured++
 	if f.users == nil {
 		f.users = map[uuid.UUID]*domain.User{}
 	}
@@ -224,4 +240,36 @@ func TestTrustedIssuerAuth_AppliesThePolicy(t *testing.T) {
 		_, code := serve([]auth.IssuerPolicy{policy}, iss.sign(t, map[string]any{"groups": []string{"cms-editors"}}))
 		assert.Equal(t, http.StatusUnauthorized, code)
 	})
+}
+
+// A request from an account that already holds the policy's roles reads the
+// account and writes nothing. Only a first sight or a change of roles runs the
+// write.
+func TestTrustedIssuerAuth_CurrentAccountIsNotWritten(t *testing.T) {
+	iss := newTestIssuer(t)
+	policy := auth.IssuerPolicy{
+		Issuer: iss.srv.URL, Tenant: "agency", RolesClaim: "groups",
+		RoleMap: map[string]string{"cms-editors": "editor", "cms-admins": "admin"},
+	}
+	users := &fakeExternalUsers{}
+	h := trustedIssuerAuth([]auth.IssuerPolicy{policy}, users, nil)(requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	serve := func(groups ...string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/content/posts", nil)
+		req.Header.Set("Authorization", "Bearer "+iss.sign(t, map[string]any{"groups": groups}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	serve("cms-editors")
+	serve("cms-editors")
+	serve("cms-editors")
+	assert.Equal(t, 1, users.ensured, "only the first sight writes the account")
+
+	serve("cms-admins")
+	serve("cms-admins")
+	assert.Equal(t, 2, users.ensured, "a change of roles writes once")
 }

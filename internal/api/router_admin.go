@@ -250,6 +250,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	usersHandler := NewUsersHandler(userStore, cfg.PasswordHashAlgo)
 	usersHandler.seats = o.adminSeats(userStore)
 	usersHandler.ceilingURL = o.ceilingURL
+	usersHandler.stepUp = authHandler
 	if o.refreshTokenStore != nil {
 		usersHandler.revokeRefresh = o.refreshTokenStore.RevokeAllForUser
 	}
@@ -366,9 +367,9 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// API key scope enforcement: gates X-API-Key requests by their
 			// scopes. JWT requests pass through. Mirrors the API router.
 			r.Use(apimw.RequireScoped)
-			// Debug mode: when X-Debug: true header is present and caller
-			// has admin role, response is replaced with timing breakdown.
-			r.Use(debug.Handler(cfg.DebugTracer, debug.AdminFromClaims()))
+			// Debug mode: when X-Debug: true header is present and the caller
+			// is a super admin, response is replaced with timing breakdown.
+			r.Use(debug.Handler(cfg.DebugTracer, debug.SuperAdminFromClaims()))
 
 			r.Get("/auth/me", authHandler.Me)
 			r.Get("/auth/memberships", authHandler.Memberships)
@@ -470,10 +471,10 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// protections are enforcing, which are compiled and off, and
 			// what turns each one on.
 			r.With(requireRole("super_admin")).Get("/security/controls", securityControlsHandler(o.securityControls))
-			r.With(requireRole("super_admin")).Put("/config", configSaveHandler(pluginConfigStore, o.pluginReloader))
+			r.With(requireRole("super_admin")).Put("/config", configSaveHandler(pluginConfigStore, o.pluginReloader, o.scalingHost))
 			r.With(requireRole("admin", "super_admin")).Get("/plugins/{name}/config", pluginConfigHandler(pluginConfigStore))
-			r.With(requireRole("super_admin")).Put("/plugins/{name}/config", pluginConfigSaveHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader))
-			r.With(requireRole("super_admin")).Post("/plugins/{name}/config/reset", pluginConfigResetHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader))
+			r.With(requireRole("super_admin")).Put("/plugins/{name}/config", pluginConfigSaveHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
+			r.With(requireRole("super_admin")).Post("/plugins/{name}/config/reset", pluginConfigResetHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
 
 			// Pool health: returns live connection pool statistics.
 			r.With(requireRole("admin", "super_admin")).Get("/pool/health", poolHealthHandler(o.poolHealthProvider))

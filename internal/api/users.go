@@ -43,6 +43,9 @@ type UsersHandler struct {
 	// passkeys removes an account's passkeys when its password is set. Nil
 	// refuses a reset that asks for the removal.
 	passkeys core.PasskeyRevoker
+	// stepUp confirms the caller before a new super admin or a password set
+	// on an account. The admin router sets it. Nil refuses both.
+	stepUp callerConfirmer
 }
 
 // NewUsersHandler constructs a UsersHandler. passwordHashAlgo defaults to
@@ -104,13 +107,16 @@ func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 // Create adds a new CMS user.
 // POST /api/admin/users
 // Body: {"email": "...", "password": "...", "roles": ["..."]}
-// roles is required and holds at least one role.
+// roles is required and holds at least one role. An account created with
+// super_admin also needs the caller's mfa_code or current_password, as
+// issuing an admin token does.
 // Auth: super_admin.
 func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email    string   `json:"email"`
 		Password string   `json:"password"`
 		Roles    []string `json:"roles"`
+		stepUpAnswer
 	}
 	if err := jsonpool.DecodeJSON(r.Body, &body); err != nil {
 		respondErrCode(w, r, http.StatusBadRequest, i18n.CodeInvalidBody, nil)
@@ -138,6 +144,9 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// refused everywhere after, so it is not created.
 	if core.TenantIDFromCtx(r.Context()) == "" {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "Name the tenant with the X-Tenant-ID header.")
+		return
+	}
+	if grantsSuperAdmin(body.Roles) && !h.confirmCaller(w, r, body.stepUpAnswer) {
 		return
 	}
 
@@ -184,6 +193,8 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 // UpdateRoles changes a user's roles.
 // PUT /api/admin/users/{id}/roles
 // Body: {"roles": ["..."]}
+// Granting super_admin to an account that lacks it also needs the caller's
+// mfa_code or current_password, as issuing an admin token does.
 // Auth: super_admin.
 func (h *UsersHandler) UpdateRoles(w http.ResponseWriter, r *http.Request) {
 	id, err := reqparse.ParseUUID(r, "id")
@@ -194,6 +205,7 @@ func (h *UsersHandler) UpdateRoles(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		Roles []string `json:"roles"`
+		stepUpAnswer
 	}
 	if err := jsonpool.DecodeJSON(r.Body, &body); err != nil || len(body.Roles) == 0 {
 		respondErrCode(w, r, http.StatusBadRequest, i18n.CodeRolesRequired, nil)
@@ -209,6 +221,9 @@ func (h *UsersHandler) UpdateRoles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respondStoreErrCode(w, r, httpx.StoreStatusFor(err), err, i18n.CodeDatabaseError)
+		return
+	}
+	if grantsSuperAdmin(body.Roles) && !grantsSuperAdmin(before.Roles) && !h.confirmCaller(w, r, body.stepUpAnswer) {
 		return
 	}
 
@@ -325,7 +340,8 @@ func (h *UsersHandler) UpdateState(w http.ResponseWriter, r *http.Request) {
 
 // SetPassword replaces a user's password.
 // PUT /api/admin/users/{id}/password
-// Body: {"password": "...", "remove_passkeys": true}
+// Body: {"password": "...", "remove_passkeys": true}, with the caller's
+// mfa_code or current_password, as issuing an admin token asks.
 // Auth: super_admin.
 //
 // This is how an account whose owner forgot the password is recovered: the
@@ -352,6 +368,7 @@ func (h *UsersHandler) SetPassword(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Password       string `json:"password"`
 		RemovePasskeys *bool  `json:"remove_passkeys"`
+		stepUpAnswer
 	}
 	if err := jsonpool.DecodeJSON(r.Body, &body); err != nil {
 		respondErrCode(w, r, http.StatusBadRequest, i18n.CodeInvalidBody, nil)
@@ -360,6 +377,9 @@ func (h *UsersHandler) SetPassword(w http.ResponseWriter, r *http.Request) {
 	if err := auth.ValidatePassword(h.passwordPolicy, body.Password); err != nil {
 		code, params := auth.PasswordViolationCode(err, h.passwordPolicy)
 		respondErrCode(w, r, http.StatusUnprocessableEntity, code, params)
+		return
+	}
+	if !h.confirmCaller(w, r, body.stepUpAnswer) {
 		return
 	}
 

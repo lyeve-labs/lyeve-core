@@ -4,6 +4,44 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.69.0] - 2026-12-22
+
+### Security
+
+- **Breaking:** creating a super admin, granting super_admin to an account that lacks it, and setting another account's password now ask the caller to confirm from a signed-in session. The request carries `mfa_code`, the current code from the caller's authenticator app, or `current_password` when their account has none. A missing or wrong answer is 403 and counts against the same lockouts as issuing an admin token. These writes are refused for a request made with an API key or an admin token. Before, a stolen session could leave itself a lasting way back in.
+- **Breaking:** through the API key, SCIM and multitenant plugin releases this engine pins, creating an API key, creating a SCIM provider, rotating its bearer token and deleting a tenant ask for the same confirmation. A refused answer creates, rotates or deletes nothing.
+- With argon2id configured, sign-in response time no longer tells a caller which addresses have an account. An unknown address, an account with no password and a locked-out account were compared against a bcrypt hash, which costs less than half an argon2id compare. They now compare against a decoy hash of the configured algorithm at the parameters real hashes use. Under bcrypt nothing changes.
+- A path a plugin claims at run time, such as a flow's custom URL, and the public flow and webhook URLs now run through the controls of the tenant they belong to: its address deny rules, rate rules, usage quota, firewall and archived state. Before, these controls never applied to a custom path, and the flow URLs ran them for the tenant the host named instead of the flow's own. A request whose host or credential names another tenant is answered as not found, and an archived tenant refuses every method on these paths.
+- A tenant admin no longer reads install-wide facts from `/api/admin/pool/health`, `/api/admin/plugins/status` or the debug trace. Those answers named other tenants, carried database error text and query shapes, and listed plugin start errors, versions and the license's feature list. A tenant admin now gets the counts, phases and reasons the console shows, and only a super admin gets the full answer or a debug trace.
+- Saving the install settings, saving or resetting a plugin's configuration, and applying a content type import each record an audit entry. A settings entry holds the stored values before and after the change, with credentials masked. An import records each content type it created or altered, with its definition before and after.
+- Through the permissions plugin release this engine pins, saving or deleting a permission rule records an audit entry with the actor and the rule before and after.
+- Through the flows plugin release this engine pins, the flow list leaves out a flow a rule refuses to the caller, in its pages, its search and its total. Before, such a flow was listed with its name, status, trigger and last run while reading it answered 403.
+
+### Added
+
+- At boot the engine asks the database what its own user may do. When the user reaches beyond its own database, such as creating roles or databases on PostgreSQL, a global grant on MySQL or the sysadmin role on SQL Server, it logs one warning that names the rights and links to the guide for a dedicated database user. The boot continues either way.
+- On MySQL with multitenancy on, the engine warns at boot when its user holds no grant that covers the tenant databases.
+- A permission checker may answer in one call which resources of a kind a caller may read, and a localizer may translate a whole page in one call. A plugin that offers neither keeps working, and its callers ask per resource as before.
+- Through the API key plugin release this engine pins, each API key records the account that created it in `created_by`, and the key list filters on it. Keys created before this release have none.
+
+### Changed
+
+- **Breaking:** a plugin that claims custom paths returns the tenant each path belongs to beside its handler. A plugin built against an earlier engine needs a matching change to compile.
+- **Breaking:** a many_to_many value holds at most 1,000 ids. A write over that is refused as a validation failure naming the field.
+- A cursor content list returns at most 200 entries a page, the limit the paged list already held.
+- Requests do less database work. The first content read of a table no longer takes a table lock on PostgreSQL, and many_to_many links are written in a few multi-row statements. A has_one or has_many write reads only the rows it compares, and migration 015 indexes the order of the account list. A trusted issuer's request opens a write only when the account changes. The plugin query cache evicts by use without scanning, and a write on one replica clears only that tenant's cached entries on the others.
+- Through the permissions plugin release this engine pins, the rule cache holds 20,000 entries and evicts the least recently read one. Before, it held 500 and emptied itself whenever one more arrived, which sent most checks to the database once a few tenants were active.
+- Through the flows plugin release this engine pins, events run through one consumer per worker slot, and the queue holds 10,000 events and 64 MiB of payload. A publisher never waits for room, and every event no run started for is counted and logged.
+- Through the SCIM plugin release this engine pins, the Groups list and a single group honor `attributes` and `excludedAttributes` for members, and replacing a group's members reads and writes up to 1,000 members a statement.
+- Through the multitenant plugin release this engine pins, restoring or verifying a backup from S3 holds the downloaded archive in memory once instead of about twice.
+
+### Fixed
+
+- A super admin working in another tenant through the tenant override can confirm a guarded write there, such as creating an API key. The check confirms them against their own account, and the write still lands in the tenant they chose.
+- On MySQL, an engine user granted rights on its own database alone failed every request for a tenant other than the default with an access-denied error that named no remedy. The engine now logs the exact GRANT that ends the failure, once per tenant every fifteen minutes. The request still fails, because MySQL gives that refusal whether or not the tenant database exists.
+- On SQL Server, a canceled transaction no longer leaves its connection out of step with the server. The pools wait a bounded time for the commit or rollback to finish and close a connection whose reply never came. A statement sent on the connection while the canceled transaction is still open is refused with a 503 the caller may retry, where it used to run inside the transaction and be undone with it while reporting success.
+- Through the SCIM plugin release this engine pins, deleting a SCIM provider on SQL Server while a subject erasure updates one of its users no longer deadlocks into a 503 or a failed erasure.
+
 ## [0.68.0] - 2026-12-21
 
 ### Security

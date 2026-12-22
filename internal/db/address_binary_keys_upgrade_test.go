@@ -28,6 +28,9 @@ var binaryKeyDialects = []struct {
 	{"mssql", testdb.MSSQLWithDSN},
 }
 
+// latestMigration is the number of the engine's newest migration.
+const latestMigration = 15
+
 // rollBackTo runs the engine's down migrations until the database holds
 // version, and records it.
 func rollBackTo(t *testing.T, pool db.DB, version int) {
@@ -37,7 +40,7 @@ func rollBackTo(t *testing.T, pool db.DB, version int) {
 	if tree == "postgres" {
 		tree = "psql"
 	}
-	for v := 14; v > version; v-- {
+	for v := latestMigration; v > version; v-- {
 		found, err := filepath.Glob(filepath.Join("..", "..", "migrations", tree, fmt.Sprintf("%03d_*.down.sql", v)))
 		require.NoError(t, err)
 		require.Len(t, found, 1)
@@ -86,7 +89,7 @@ func TestMigrate_UpgradeRewritesDecomposedAddressesBeforeBinaryKeys(t *testing.T
 
 				n, err := db.Migrate(dsn, filepath.Join("..", "..", "migrations"), nil)
 				require.NoError(t, err)
-				require.Equal(t, 14-from, n)
+				require.Equal(t, latestMigration-from, n)
 
 				users := db.NewUserStore(pool)
 				got, err := users.GetByEmail(ctx, composed)
@@ -129,7 +132,7 @@ func TestMigrate_ConcurrentBootsRewriteBeforeBinaryKeys(t *testing.T) {
 			var version int64
 			var dirty bool
 			require.NoError(t, pool.SQLDB().QueryRowContext(ctx, `SELECT version, dirty FROM `+db.MigrationsTable).Scan(&version, &dirty))
-			assert.Equal(t, int64(14), version)
+			assert.Equal(t, int64(latestMigration), version)
 			assert.False(t, dirty)
 
 			got, err := db.NewUserStore(pool).GetByEmail(ctx, composed)
@@ -157,7 +160,7 @@ func TestMigrate_PostgresSkipsTheRewriteBeforeBinaryKeys(t *testing.T) {
 
 	n, err := db.Migrate(dsn, filepath.Join("..", "..", "migrations"), nil)
 	require.NoError(t, err)
-	require.Equal(t, 3, n)
+	require.Equal(t, latestMigration-11, n)
 
 	row, err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM sys_users WHERE email = $1`, norm.NFD.String(composed))
 	require.NoError(t, err)
