@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.69.1] - 2026-12-22
+
+### Fixed
+
+- Creating an API key, deleting a tenant and, with SCIM Provisioning, creating a SCIM provider or rotating its bearer token accept `current_password` in their confirmation, as the engine's own super admin and password changes do. On 0.69.0 they read only `password` and refused `current_password` as invalid JSON, and `password` keeps working.
+
 ## [0.69.0] - 2026-12-22
 
 ### Security
