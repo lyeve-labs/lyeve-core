@@ -95,12 +95,12 @@ func (t SchemaTransports) CanWrite(transport string) bool {
 func (t SchemaTransports) Validate() error {
 	for name, mode := range t {
 		if !isSchemaTransport(name) {
-			return fmt.Errorf("unknown transport %q: want %s", name, quotedChoices(SchemaTransportNames()))
+			return fmt.Errorf("There is no transport named %q. Name %s instead.", name, quotedChoices(SchemaTransportNames())) //nolint:revive,staticcheck // a person reads it as written
 		}
 		switch mode {
 		case TransportReadWrite, TransportReadOnly, TransportWriteOnly, TransportOff:
 		default:
-			return fmt.Errorf("transport %q: unknown mode %q: want %q, %q, %q or %q",
+			return fmt.Errorf("The %q transport has no mode %q. Set it to %q, %q, %q or %q.", //nolint:revive,staticcheck // a person reads it as written
 				name, mode, TransportReadWrite, TransportReadOnly, TransportWriteOnly, TransportOff)
 		}
 	}
