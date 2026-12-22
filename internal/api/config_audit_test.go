@@ -122,3 +122,36 @@ func TestPluginConfigSaveAndReset_AreAuditedWithCredentialsMasked(t *testing.T) 
 		assert.NotContains(t, entry.BeforeJSON+entry.AfterJSON, "sk-plugin-do-not-disclose")
 	}
 }
+
+// A plugin may name its credential with the bare word, as an SMTP password is
+// named password. Its audit entries carry the mask for that key too, in any
+// case, on the first save and on a save that sends the mask back.
+func TestPluginConfigSave_AuditMasksABareCredentialName(t *testing.T) {
+	for _, key := range []string{"password", "secret", "token", "api_key", "PASSWORD", "Token"} {
+		t.Run(key, func(t *testing.T) {
+			withResolver(t, nil)
+			store := configStore(t)
+			g := newConfigWriteRig(t)
+			schemas := schemaFor{"email": {"type": "object", "properties": map[string]any{
+				"host":     map[string]any{"type": "string"},
+				"port":     map[string]any{"type": "string"},
+				"username": map[string]any{"type": "string"},
+				key:        map[string]any{"type": "string"},
+			}}}
+			save := pluginConfigSaveHandler(store, schemas, nil, auditOnlyHost{})
+			const path = "/api/admin/plugins/email/config"
+
+			g.send(save, http.MethodPut, path, `{"host":"localhost","port":"1025","username":"rt","`+key+`":"smtp-do-not-disclose"}`, "email")
+			e := g.last("plugin.config.update")
+			assert.JSONEq(t, `{"host":"localhost","port":"1025","username":"rt","`+key+`":"`+db.SecretMask+`"}`, e.AfterJSON)
+
+			g.send(save, http.MethodPut, path, `{"host":"localhost","port":"1026","username":"rt","`+key+`":"`+db.SecretMask+`"}`, "email")
+			e = g.last("plugin.config.update")
+			assert.JSONEq(t, `{"host":"localhost","port":"1025","username":"rt","`+key+`":"`+db.SecretMask+`"}`, e.BeforeJSON)
+
+			for _, entry := range g.audit.entries {
+				assert.NotContains(t, entry.BeforeJSON+entry.AfterJSON, "smtp-do-not-disclose")
+			}
+		})
+	}
+}
