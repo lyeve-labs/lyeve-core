@@ -114,7 +114,7 @@ func FromContentful(data []byte) (*Conversion, error) {
 				mapped.Localized = true
 				if why := core.LocalizedRefusal(mapped); why != "" {
 					mapped.Localized = false
-					conv.note(b.schema.Name, fieldIdent(f), "localized in Contentful, imported unlocalized: %s", why)
+					conv.note(b.schema.Name, fieldIdent(f), "Localized in Contentful and imported unlocalized. %s", why)
 				}
 			}
 			b.add(fieldIdent(f), mapped)

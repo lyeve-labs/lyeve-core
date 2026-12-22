@@ -35,12 +35,12 @@ func LocalizedRefusal(f SchemaField) string {
 		return ""
 	}
 	if !localizableFieldTypes[f.FieldType] {
-		return fmt.Sprintf("field_type %q cannot be localized (allowed: %s)", f.FieldType, localizableList)
+		return fmt.Sprintf("A field of type %q cannot be localized. Turn off localization for this field, or change its type to one of %s.", f.FieldType, localizableList)
 	}
 	// A unique field is a key by the tenant's own choosing, and a per-locale
 	// value cannot satisfy one constraint in several languages at once.
 	if f.Unique {
-		return "a unique field cannot be localized"
+		return "A unique field cannot be localized, because each language would hold its own value under one constraint. Turn off localization for this field, or let its values repeat."
 	}
 	return ""
 }
