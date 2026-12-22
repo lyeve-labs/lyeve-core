@@ -3,6 +3,7 @@ package schemaimport
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -114,7 +115,10 @@ func FromContentful(data []byte) (*Conversion, error) {
 				mapped.Localized = true
 				if why := core.LocalizedRefusal(mapped); why != "" {
 					mapped.Localized = false
-					conv.note(b.schema.Name, fieldIdent(f), "Localized in Contentful and imported unlocalized. %s", why)
+					// The refusal's first sentence names the cause. Its advice
+					// is to turn localization off, which the import just did.
+					cause, _, _ := strings.Cut(why, ". ")
+					conv.note(b.schema.Name, fieldIdent(f), "Localized in Contentful and imported unlocalized. %s.", strings.TrimSuffix(cause, "."))
 				}
 			}
 			b.add(fieldIdent(f), mapped)
