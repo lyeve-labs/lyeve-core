@@ -200,12 +200,29 @@ func auditConfigWrite(r *http.Request, host core.Host, action, name string, befo
 	}
 	var b, a any
 	if before != nil {
-		b = before
+		b = auditedConfig(before)
 	}
 	if after != nil {
-		a = after
+		a = auditedConfig(after)
 	}
 	compliance.RecordAuditWithState(r.Context(), host, action, "plugin_config", name, clientIP(r), r.UserAgent(), b, a)
+}
+
+// auditedConfig is a stored configuration as an audit entry holds it. The
+// store masks what core.IsSecretKey names, and its suffix rule needs a prefix
+// before the credential word, so a plugin setting named only password or token
+// reaches here in the clear. The entry masks that bare word as well.
+// IsSecretKey itself stays narrow, because it also decides what the store
+// seals and what a plugin may read through Config.
+func auditedConfig(cfg map[string]any) map[string]any {
+	out := make(map[string]any, len(cfg))
+	for key, val := range cfg {
+		if val != "" && (core.IsSecretKey(key) || core.IsSecretKey("_"+key)) {
+			val = db.SecretMask
+		}
+		out[key] = val
+	}
+	return out
 }
 
 // schemaDefaults extracts the default value of every property a plugin's config
