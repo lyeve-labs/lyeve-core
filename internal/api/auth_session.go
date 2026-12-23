@@ -82,6 +82,10 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"id":    claims.UserID,
 		"email": claims.Email,
 		"roles": claims.Roles,
+		// The tenant this request acts in, as resolved from the token, a
+		// super admin's X-Tenant-ID or the address. It can differ from the
+		// account's own, and no client can work it out alone.
+		"tenant_id": core.TenantIDFromCtx(r.Context()),
 	})
 }
 
