@@ -292,7 +292,7 @@ body (json, newline):
   "paths": {
     "/.well-known/jwks.json": {
       "get": {
-        "description": "Verify a token the engine issued without calling it: every key the engine signs with, current and rotated, by kid.",
+        "description": "Verify a token the engine issued without calling it: the Ed25519 public key the engine signs with, under its kid. The set is empty when the engine signs with HMAC instead.",
         "operationId": "getSigningKeys",
         "responses": {
           "200": {
@@ -3750,6 +3750,9 @@ body (json, newline):
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "The caller may not read this content type: the credential is held to other content types, the API key's scopes do not grant reading it, or no permission grants the caller's roles read on it. Access is decided before the name is looked up, so the answer is the same whether or not the content type exists"
+          },
           "404": {
             "description": "Not found"
           }
@@ -3844,7 +3847,7 @@ body (json, newline):
   "paths": {
     "/.well-known/jwks.json": {
       "get": {
-        "description": "Verify a token the engine issued without calling it: every key the engine signs with, current and rotated, by kid.",
+        "description": "Verify a token the engine issued without calling it: the Ed25519 public key the engine signs with, under its kid. The set is empty when the engine signs with HMAC instead.",
         "operationId": "getSigningKeys",
         "responses": {
           "200": {
@@ -6220,6 +6223,9 @@ body (json, newline):
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "The caller may not read this content type: the credential is held to other content types, the API key's scopes do not grant reading it, or no permission grants the caller's roles read on it. Access is decided before the name is looked up, so the answer is the same whether or not the content type exists"
           },
           "404": {
             "description": "Not found"
