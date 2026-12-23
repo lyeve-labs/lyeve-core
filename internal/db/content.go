@@ -64,6 +64,10 @@ type ContentStore struct {
 
 	ListCacheHits   atomic.Uint64
 	ListCacheMisses atomic.Uint64
+
+	// onListCacheRead is told whether each cached list read hit. Nil tells
+	// nobody.
+	onListCacheRead func(hit bool)
 }
 
 // NewContentStore constructs a ContentStore backed by the given connection pool and schema registry.
@@ -79,6 +83,14 @@ func NewContentStoreWithCache(
 	listCache cache.Cache[string, []*domain.Content],
 ) *ContentStore {
 	return &ContentStore{pool: pool, schemas: schemas, itemCache: itemCache, listCache: listCache}
+}
+
+// OnListCacheRead sets fn, which is told whether each list read the cache
+// could answer was a hit, and returns s. Call it before the store serves a
+// read.
+func (s *ContentStore) OnListCacheRead(fn func(hit bool)) *ContentStore {
+	s.onListCacheRead = fn
+	return s
 }
 
 // WithValueShaper sets the shaper every write's values pass before the row
@@ -232,12 +244,12 @@ func (s *ContentStore) invalidateTenant(ctx context.Context, schemaName string, 
 
 func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uuid.UUID, wholeTenant bool) {
 	tenantID := tenant.ID(ctx)
+	scope := schemaName
+	if wholeTenant {
+		scope = ""
+	}
 	if s.onInvalidate != nil && (s.itemCache != nil || s.listCache != nil) {
-		inv := Invalidation{Schema: schemaName, Tenant: tenantID}
-		if wholeTenant {
-			inv.Schema = ""
-		}
-		s.onInvalidate(ctx, inv)
+		s.onInvalidate(ctx, Invalidation{Schema: scope, Tenant: tenantID})
 	}
 	s.gen.Add(1)
 	if s.itemCache != nil {
@@ -247,11 +259,22 @@ func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uu
 			_ = s.itemCache.Delete(ctx, cacheItemKey(tenantID, schemaName, id)) // err suppressed: cache is best-effort
 		}
 	}
-	if s.listCache != nil {
-		// Flush all list keys for this schema prefix: simplest correct strategy.
-		// Full flush is safe here because list keys are namespaced per ContentStore instance.
-		_ = s.listCache.Flush(ctx) // err suppressed: cache is best-effort
+	deleteMatching(ctx, s.listCache, cacheKeysOf(tenantID, scope))
+}
+
+// cacheKeysOf matches the cached items and lists of schemaName in one tenant,
+// or of every type of the tenant when it is empty. A write drops the lists of
+// the type it wrote. A cached list reads rows of its own type only, because a
+// list with a path is never cached and populate reads the related rows apart
+// from the page. A delete changes rows of other types through their foreign
+// keys, so it drops every list of the tenant. Neither a schema name nor a
+// tenant slug holds a colon.
+func cacheKeysOf(tenantID, schemaName string) func(string) bool {
+	prefix := tenantID + ":"
+	if schemaName != "" {
+		prefix += schemaName + ":"
 	}
+	return func(key string) bool { return strings.HasPrefix(key, prefix) }
 }
 
 // fillItem caches a row read at generation gen. The check follows the Set
@@ -292,19 +315,14 @@ func (s *ContentStore) FlushCaches(ctx context.Context) {
 }
 
 // FlushTenantSchema drops what another replica's write in one tenant changed:
-// the cached items of schemaName, or of every type when it is empty, and
-// every cached list of the tenant, since a list can filter through another
-// type. Every other tenant's entries stay. A cache that cannot delete by key
-// is flushed whole.
+// the cached items and lists of schemaName, or of every type when it is
+// empty, the same scope the writing replica dropped. Every other tenant's
+// entries stay. A cache that cannot delete by key is flushed whole.
 func (s *ContentStore) FlushTenantSchema(ctx context.Context, tenantID, schemaName string) {
 	s.gen.Add(1)
-	tenantPrefix := tenantID + ":"
-	itemPrefix := tenantPrefix
-	if schemaName != "" {
-		itemPrefix += schemaName + ":"
-	}
-	deleteMatching(ctx, s.itemCache, func(key string) bool { return strings.HasPrefix(key, itemPrefix) })
-	deleteMatching(ctx, s.listCache, func(key string) bool { return strings.HasPrefix(key, tenantPrefix) })
+	match := cacheKeysOf(tenantID, schemaName)
+	deleteMatching(ctx, s.itemCache, match)
+	deleteMatching(ctx, s.listCache, match)
 }
 
 // deleteMatching removes the entries of c whose key match accepts.
@@ -665,10 +683,14 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	gen := s.gen.Load()
 	if cached {
 		key := cacheListKey(tenantID, schemaName, q)
-		if cached, ok := s.listCache.Get(ctx, key); ok {
+		page, ok := s.listCache.Get(ctx, key)
+		if s.onListCacheRead != nil {
+			s.onListCacheRead(ok)
+		}
+		if ok {
 			s.ListCacheHits.Add(1)
 			// Copied: callers decorate Data in place. See content_clone.go.
-			return cloneContents(cached), nil
+			return cloneContents(page), nil
 		}
 		s.ListCacheMisses.Add(1)
 	}

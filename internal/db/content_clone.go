@@ -50,3 +50,46 @@ func cloneContents(in []*domain.Content) []*domain.Content {
 	}
 	return out
 }
+
+// PageBytes estimates the memory a cached page holds: each row's fixed
+// fields and pointer, and its data walked the way cloneContents copies it.
+// The list cache counts its bound in these bytes.
+func PageBytes(page []*domain.Content) int64 {
+	n := int64(24)
+	for _, c := range page {
+		n += 128 + int64(len(c.SchemaName)+len(c.ResolvedLocale)) + valueBytes(c.Data)
+	}
+	return n
+}
+
+// valueBytes estimates a decoded JSON value: a string or a key by its length
+// and header, a container by its elements and header, anything else as one
+// word pair.
+func valueBytes(v any) int64 {
+	switch v := v.(type) {
+	case string:
+		return 16 + int64(len(v))
+	case []byte:
+		return 24 + int64(len(v))
+	case map[string]any:
+		n := int64(48)
+		for k, e := range v {
+			n += 16 + int64(len(k)) + valueBytes(e)
+		}
+		return n
+	case []any:
+		n := int64(24)
+		for _, e := range v {
+			n += valueBytes(e)
+		}
+		return n
+	case []string:
+		n := int64(24)
+		for _, e := range v {
+			n += 16 + int64(len(e))
+		}
+		return n
+	default:
+		return 16
+	}
+}
