@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.69.2] - 2026-12-23
+
+### Fixed
+
+- SMTP relay settings saved on the email feature's settings page reach the mailer, and the SMTP user and password are stored encrypted and shown masked. On 0.69.1 the page saved them under names the mailer never read, so a relay saved there sent no mail, and its user and password were stored in plain text.
+
+### Changed
+
+- At start the email feature moves SMTP settings saved under the old names to the names the mailer reads, and encrypts the user and password. Without `ENCRYPTION_KEY` a saved SMTP password is dropped with a warning and has to be entered again. When a relay already works, the old names are only deleted. The moved values apply at the next settings save or restart.
+
 ## [0.69.1] - 2026-12-22
 
 ### Fixed
