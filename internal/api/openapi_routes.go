@@ -541,7 +541,7 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 		}},
 	})
 	set("/.well-known/jwks.json", "get", &openAPIOperation{
-		Tags: []string{"Content API / Auth"}, Summary: "The signing keys, as a JWK Set", Description: "Verify a token the engine issued without calling it: every key the engine signs with, current and rotated, by kid.",
+		Tags: []string{"Content API / Auth"}, Summary: "The signing keys, as a JWK Set", Description: "Verify a token the engine issued without calling it: the Ed25519 public key the engine signs with, under its kid. The set is empty when the engine signs with HMAC instead.",
 		Responses: map[string]any{"200": ok200},
 	})
 	set("/api/v1/schemas", "get", &openAPIOperation{
@@ -551,7 +551,7 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 	set("/api/v1/schemas/{name}", "get", &openAPIOperation{
 		Tags: []string{"Content API / Content Types"}, Summary: "Get a content type's definition", Security: bearer,
 		Parameters: []openAPIParameter{name},
-		Responses:  map[string]any{"200": ok200, "401": err401, "404": err404},
+		Responses:  map[string]any{"200": ok200, "401": err401, "403": map[string]any{"description": "The caller may not read this content type: the credential is held to other content types, the API key's scopes do not grant reading it, or no permission grants the caller's roles read on it. Access is decided before the name is looked up, so the answer is the same whether or not the content type exists"}, "404": err404},
 	})
 }
 
