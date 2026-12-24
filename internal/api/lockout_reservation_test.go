@@ -203,6 +203,26 @@ func testPasswordBurst(t *testing.T, backend, route string, addr func(int) strin
 		"%d of %d concurrent wrong passwords were checked against a limit of %d", reached, size, limit)
 }
 
+// Concurrent step-ups of one account with the right password all pass when
+// one process serves them. An attempt still being checked is not a failure,
+// so a burst larger than the limit must not refuse the ones after the limit.
+// The wait covers the attempts in one process only, on either backend.
+func TestStepUpPassword_ConcurrentCorrectPasswordsAllPass(t *testing.T) {
+	size := DefaultMaxFailedAttempts + 1
+	for _, backend := range lockoutBackends {
+		t.Run(backend, func(t *testing.T) {
+			rg := newLockoutRig(t, backend)
+			_, session := rg.user("admin")
+
+			codes := burst(rg, size, manyNetworks, func(i int) tokenCall {
+				return tokenCall{method: http.MethodPost, path: "/api/admin/admin-tokens", bearer: session,
+					body: adminTokenBody(map[string]any{"name": fmt.Sprintf("ci-%d", i), "password": tokenTestPassword})}
+			})
+			assert.Equal(t, map[int]int{http.StatusCreated: size}, codes)
+		})
+	}
+}
+
 // wrongTOTPCode returns a six digit code that no step near now accepts for
 // secret, so a burst spread over a step boundary still sends only wrong codes.
 func wrongTOTPCode(t *testing.T, secret string) string {
