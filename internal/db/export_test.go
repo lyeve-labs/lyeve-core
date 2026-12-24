@@ -49,3 +49,15 @@ func MSSQLCancelConnector(dsn string) (driver.Connector, error) {
 	}
 	return mssqlCancelConnector{c}, nil
 }
+
+// The migration lock and the connection setup Migrate takes it on, so a test
+// in package db_test can race two callers against a harness database.
+var (
+	WaitForMigrationLock = waitForMigrationLock
+	TryMigrationLock     = tryMigrationLock
+	DriverNameFor        = driverNameFor
+	DriverDSN            = driverDSN
+)
+
+// MigrationLockPoll is the gap between acquisition attempts.
+const MigrationLockPoll = migrationLockPoll
