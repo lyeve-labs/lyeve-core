@@ -59,7 +59,7 @@ func TestContentStore_EveryWriteMovesUpdatedAtOnMSSQL(t *testing.T) {
 
 	// A row stamped ahead of the clock still moves, and forward.
 	ahead := time.Now().UTC().Add(time.Hour).Truncate(100 * time.Nanosecond)
-	_, err = pool.Exec(ctx, `UPDATE `+core.TableName("clock_probe")+` SET updated_at = $1 WHERE id = $2`, ahead, last.ID)
+	_, err = pool.Exec(ctx, `UPDATE `+core.TableName("clock_probe")+` SET updated_at = $1 WHERE id = $2 AND tenant_id = $3`, ahead, last.ID, core.TenantIDFromCtx(ctx))
 	require.NoError(t, err)
 	next, err := store.Update(ctx, "clock_probe", last.ID, map[string]any{"title": "c"}, ahead)
 	require.NoError(t, err)
