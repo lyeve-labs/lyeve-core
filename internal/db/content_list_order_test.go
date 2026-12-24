@@ -4,12 +4,15 @@ package db_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/internal/tenant"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/stretchr/testify/assert"
 )
 
 // Postgres stamps every row of one transaction with the same created_at, so a
@@ -122,4 +125,114 @@ func assertPagedOnce(t *testing.T, created []*domain.Content, page func(offset i
 		t.Fatalf("paging %d entries by %d: %d distinct listed, %d repeated, %d missing",
 			len(created), orderPage, len(seen), repeated, missing)
 	}
+}
+
+// A list sorted by a nullable field answers the order the database gives for
+// nulls last, then the value, then the id, all in the sort's direction. That
+// order is written here as SQL and read back on each dialect, so the store is
+// held to it whatever statement it sends. Every offset page and every cursor
+// page is checked, so each page boundary falls once across the step from the
+// last value to the first null, across ties and inside the nulls.
+func TestContentStore_SortedListKeepsNullsLastOnEveryPage(t *testing.T) {
+	eachDialect(t, func(t *testing.T, pool db.DB) {
+		ctx := tenant.WithID(context.Background(), "t1")
+		reg := newTestRegistry(t, pool)
+		sc := &domain.Schema{Name: "nulls_last_entries", Fields: []domain.SchemaField{
+			{Name: "label", FieldType: "text"}, {Name: "kind", FieldType: "text"}, {Name: "score", FieldType: "integer"}}}
+		if err := reg.Upsert(ctx, sc); err != nil {
+			t.Fatalf("upsert schema: %v", err)
+		}
+		t.Cleanup(func() { _ = reg.Delete(context.Background(), sc.Name) })
+		store := db.NewContentStore(pool, reg.Source())
+
+		// Four scores with many ties and a run of nulls, in two kinds, and a
+		// second tenant whose rows no list may serve.
+		rows := make([]map[string]any, 40)
+		for i := range rows {
+			var score any
+			if i%4 != 0 {
+				score = i % 3
+			}
+			rows[i] = map[string]any{"label": fmt.Sprintf("e%02d", i), "kind": []string{"a", "b"}[i%5/4], "score": score}
+		}
+		if _, err := store.BulkInsert(ctx, sc.Name, rows); err != nil {
+			t.Fatalf("BulkInsert: %v", err)
+		}
+		if _, err := store.BulkInsert(tenant.WithID(ctx, "t2"), sc.Name, rows[:8]); err != nil {
+			t.Fatalf("BulkInsert t2: %v", err)
+		}
+
+		for _, desc := range []bool{false, true} {
+			sort := db.ListSort{Column: "score", Desc: desc}
+			for _, kind := range []string{"", "a"} {
+				want := nullsLastLabels(t, pool, domain.TableName(sc.Name), kind, desc)
+				var filters map[string]any
+				if kind != "" {
+					filters = map[string]any{"kind": kind}
+				}
+				for offset := range want {
+					page, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 4, Offset: offset, Filters: filters, Sort: sort})
+					if err != nil {
+						t.Fatalf("ListPage %s at %d: %v", sort, offset, err)
+					}
+					assert.Equal(t, want[offset:min(offset+4, len(want))], labels(page), "%s kind %q at offset %d", sort, kind, offset)
+				}
+			}
+
+			want := nullsLastLabels(t, pool, domain.TableName(sc.Name), "", desc)
+			all, err := store.ListCursorSorted(ctx, sc.Name, "", len(want)+1, false, sort)
+			if err != nil {
+				t.Fatalf("ListCursorSorted %s: %v", sort, err)
+			}
+			assert.Equal(t, want[:4], labels(all[:4]), "%s first cursor page", sort)
+			for k, after := range all {
+				page, err := store.ListCursorSorted(ctx, sc.Name, after.ID.String(), 4, false, sort)
+				if err != nil {
+					t.Fatalf("ListCursorSorted %s after %d: %v", sort, k, err)
+				}
+				assert.Equal(t, want[k+1:min(k+5, len(want))], labels(page), "%s cursor after row %d", sort, k)
+			}
+		}
+	})
+}
+
+// nullsLastLabels answers the labels of tenant t1's rows of table, of one kind
+// when kind is set, in the order a sorted list answers.
+func nullsLastLabels(t *testing.T, pool db.DB, table, kind string, desc bool) []string {
+	t.Helper()
+	dir := "ASC"
+	if desc {
+		dir = "DESC"
+	}
+	query := "SELECT label FROM " + table + " r WHERE r.tenant_id = $1 AND (r.kind = $2 OR $3 = 1)" +
+		" ORDER BY CASE WHEN r.score IS NULL THEN 1 ELSE 0 END, r.score " + dir + ", r.id " + dir
+	all := 0
+	if kind == "" {
+		all = 1
+	}
+	rows, err := pool.Query(context.Background(), query, "t1", kind, all)
+	if err != nil {
+		t.Fatalf("reference order: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var label string
+		if err := rows.Scan(&label); err != nil {
+			t.Fatalf("scan label: %v", err)
+		}
+		out = append(out, label)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reference rows: %v", err)
+	}
+	return out
+}
+
+func labels(items []*domain.Content) []string {
+	out := make([]string, len(items))
+	for i, c := range items {
+		out[i], _ = c.Data["label"].(string)
+	}
+	return out
 }
