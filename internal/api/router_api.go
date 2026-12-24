@@ -322,8 +322,11 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 // The kernel's content caches stay in process memory whatever CACHE_DRIVER
 // says. A write drops its tenant's lists by key prefix, which a shared backend
 // would have to scan for. Replicas keep their memory caches coherent through
-// the instance bus. The list cache is bounded in bytes, because pages differ
-// in size by their limit and their rows.
+// the instance bus only once a plugin providing core.ClusterTransportProvider
+// attaches a transport to it. Without one the process runs as a single
+// instance, and a write on another replica reaches these caches only when
+// their entries expire. The list cache is bounded in bytes, because pages
+// differ in size by their limit and their rows.
 func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, maxEntries int, listMaxBytes int64) *db.ContentStore {
 	cacheCfg := cache.CacheConfig{
 		Driver:     "memory",
