@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The release binary links go-chi/chi v5.5.0, which fixes GHSA-j6qf-3m9c-vwj3, a client address its forwarded-header middleware let a caller spoof, and GO-2026-6824, a route context its not-found middleware changed. The engine uses neither middleware. It linked v5.3.2 before.
 
+### Fixed
+
+- An empty string sent for an optional email, URL, UUID, date or datetime field, or for any optional unique text, slug, rich text or media field, is stored as null, so any number of entries can leave the field empty. Before, PostgreSQL refused an empty email, UUID or date with 422, MySQL answered 503 for an empty date, SQL Server stored an empty date as 1900-01-01, and a second empty value in a unique field was refused as a duplicate. A required field still refuses an empty string, and other optional text keeps it.
+
 ## [0.69.2] - 2026-12-23
 
 ### Fixed

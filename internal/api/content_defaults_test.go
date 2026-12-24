@@ -110,6 +110,23 @@ var contentDefaultSchemas = map[string][]string{
 			{"name": "meta", "field_type": "json"}
 		]
 	}`},
+	// Optional fields an empty string has to clear, beside one it does not.
+	"contacts": {`{
+		"name": "contacts",
+		"display_name": "Contacts",
+		"fields": [
+			{"name": "title", "field_type": "text", "required": true},
+			{"name": "email", "field_type": "email", "unique": true},
+			{"name": "code", "field_type": "text", "unique": true},
+			{"name": "alias", "field_type": "slug", "unique": true},
+			{"name": "backup_email", "field_type": "email"},
+			{"name": "site", "field_type": "url"},
+			{"name": "external_id", "field_type": "uid"},
+			{"name": "starts_on", "field_type": "date"},
+			{"name": "starts_at", "field_type": "datetime"},
+			{"name": "notes", "field_type": "text"}
+		]
+	}`},
 	// A field of each type a list sorts and bounds, and one a mask can hide.
 	"fixtures": {`{
 		"name": "fixtures",
