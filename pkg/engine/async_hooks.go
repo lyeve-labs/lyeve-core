@@ -107,7 +107,7 @@ func NewAsyncHookExecutor(pool *WorkerPool, cfg AsyncHookConfig) *AsyncHookExecu
 
 // HookContext carries the minimal request identity needed for async hook
 // execution. The parent request context is not propagated (hooks use
-// context.WithoutCancel) so that client disconnection does not abort hooks.
+// Detach) so that client disconnection does not abort hooks.
 type HookContext struct {
 	TenantID  string
 	UserID    string
@@ -139,9 +139,11 @@ func (e *AsyncHookExecutor) Run(ctx context.Context, name string, hc HookContext
 	// closure would protect nothing on the path that matters: a caller that
 	// went away while its hook was still queued would have that hook dropped and
 	// counted, which is the opposite of what this executor promises one line
-	// above. Values carry across WithoutCancel, so the tenant, user and trace
-	// identity are unchanged.
-	detached := context.WithoutCancel(ctx)
+	// above. Values carry across Detach, so the tenant, user and trace
+	// identity are unchanged. The request's acquire scope does not: a hook
+	// waits for a connection on its own terms, and a refusal it meets is not
+	// charged to the request.
+	detached := Detach(ctx)
 
 	// The timeout is created inside the closure so it lives for the lifetime
 	// of the async task, not the lifetime of this Run call. The inner detach
@@ -150,7 +152,7 @@ func (e *AsyncHookExecutor) Run(ctx context.Context, name string, hc HookContext
 	// deadline, so a hook that cannot start in time is dropped and counted
 	// rather than parked forever.
 	_, accepted := e.pool.submit(detached, func(taskCtx context.Context) error {
-		hookCtx, cancel := context.WithTimeout(context.WithoutCancel(taskCtx), e.Timeout())
+		hookCtx, cancel := context.WithTimeout(Detach(taskCtx), e.Timeout())
 		defer cancel()
 
 		if err := e.workers.Acquire(hookCtx); err != nil {

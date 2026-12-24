@@ -11,6 +11,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // Topics the engine itself uses on the instance bus. Plugin topics are
@@ -70,7 +71,7 @@ func broadcastOn(ctx context.Context, bus cluster.Bus, logger *slog.Logger, topi
 	if bus == nil {
 		return
 	}
-	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), broadcastTimeout)
+	bctx, cancel := context.WithTimeout(engine.Detach(ctx), broadcastTimeout)
 	defer cancel()
 	if err := bus.Broadcast(bctx, topic, payload); err != nil {
 		logger.WarnContext(ctx, "instance bus broadcast failed", "topic", topic, "err", err)

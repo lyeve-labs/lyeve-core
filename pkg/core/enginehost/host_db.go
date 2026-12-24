@@ -11,6 +11,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // Pool exposes the underlying connection pool to engine code in the same
@@ -75,6 +76,13 @@ func (h *engineHost) AdminQuerier(ctx context.Context) core.Querier {
 // with no connection acquisition.
 func (h *engineHost) AcquireTenantConn(ctx context.Context, tenantID string) (context.Context, func(), error) {
 	noop := func() {}
+	// A gRPC request passes no HTTP middleware, so it takes its acquire
+	// scope here: its reads wait for a connection as long as an HTTP
+	// request's do, and no longer. Work that outlived its request, such as
+	// a data export, keeps waiting on its own terms.
+	if !engine.Detached(ctx) {
+		ctx, _ = engine.WithAcquireScope(ctx, db.AcquireWaitLimit)
+	}
 	if !h.cfg.MultiTenant || tenantID == "" {
 		return ctx, noop, nil
 	}

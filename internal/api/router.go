@@ -687,6 +687,12 @@ func applyBuiltinMiddleware(r *chi.Mux, cfg *config.Config, bodyOverrides map[st
 	// Applied early so all handlers benefit, but after rate limiter so
 	// 429 responses are not compressed (small, no benefit).
 	r.Use(apimw.CompressWithLevelFunc(apimw.ContentTypeLevelFunc))
+
+	// A request waits at most db.AcquireWaitLimit for a database connection,
+	// and one the pool refused answers 503 with Retry-After on every route.
+	// Mounted ahead of the session check and every handler, which are where
+	// a request borrows its connections.
+	r.Use(apimw.DatabaseBusy)
 }
 
 // applyRouterFallbacks replaces the router's own two responses with the error

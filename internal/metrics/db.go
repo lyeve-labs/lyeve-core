@@ -19,6 +19,7 @@ type DBCollector struct {
 	maxIdleClosed     *prometheus.Desc
 	maxIdleTimeCl     *prometheus.Desc
 	maxLifetimeCl     *prometheus.Desc
+	acquireRefused    *prometheus.Desc
 	utilizationRatio  *prometheus.Desc
 	exhaustionWarning *prometheus.Desc
 }
@@ -34,6 +35,7 @@ type DBStats struct {
 	MaxIdleClosed      int64
 	MaxIdleTimeClosed  int64
 	MaxLifetimeClosed  int64
+	AcquireRefused     int64 // acquires refused after waiting the bound for a connection
 }
 
 // ExhaustionThreshold is the utilization ratio that triggers the
@@ -93,6 +95,11 @@ func NewDBCollector(stats func() DBStats) *DBCollector {
 			"Total number of connections closed due to SetConnMaxLifetime.",
 			labels, nil,
 		),
+		acquireRefused: prometheus.NewDesc(
+			"lyeve_db_pool_acquire_refused_total",
+			"Total number of requests refused with 503 because no connection came free within the wait bound.",
+			labels, nil,
+		),
 		utilizationRatio: prometheus.NewDesc(
 			"lyeve_db_pool_utilization_ratio",
 			"Current pool utilization as a ratio (InUse / MaxOpenConnections).",
@@ -117,6 +124,7 @@ func (c *DBCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.maxIdleClosed
 	ch <- c.maxIdleTimeCl
 	ch <- c.maxLifetimeCl
+	ch <- c.acquireRefused
 	ch <- c.utilizationRatio
 	ch <- c.exhaustionWarning
 }
@@ -133,6 +141,7 @@ func (c *DBCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(c.maxIdleClosed, prometheus.CounterValue, float64(s.MaxIdleClosed))
 	ch <- prometheus.MustNewConstMetric(c.maxIdleTimeCl, prometheus.CounterValue, float64(s.MaxIdleTimeClosed))
 	ch <- prometheus.MustNewConstMetric(c.maxLifetimeCl, prometheus.CounterValue, float64(s.MaxLifetimeClosed))
+	ch <- prometheus.MustNewConstMetric(c.acquireRefused, prometheus.CounterValue, float64(s.AcquireRefused))
 
 	var util float64
 	if s.MaxOpenConnections > 0 {

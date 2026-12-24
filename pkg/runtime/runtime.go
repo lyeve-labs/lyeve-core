@@ -295,15 +295,15 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Backpressure / load-shedding
 	// When BACKPRESSURE_ENABLED is set, every request passes through the
 	// backpressure middleware before hitting rate limiters and handlers.
-	// The middleware uses the live pool stats to shed load before the DB
-	// pool is exhausted. Stop is called during graceful shutdown.
+	// The middleware reads how long requests wait for a pool connection and
+	// sheds once a queue stands. Stop is called during graceful shutdown.
 	var backpressureResult apimw.BackpressureResult
 	if cfg.BackpressureEnabled {
 		bp, err := apimw.Backpressure(apimw.BackpressureConfig{
-			MaxInflight:           cfg.BackpressureMaxInflight,
-			TenantQuotaPct:        cfg.BackpressureTenantQuotaPct,
-			PoolStats:             poolStatsAdapter(pool.Stats),
-			PoolPressureThreshold: cfg.BackpressurePoolPressureThreshold,
+			MaxInflight:    cfg.BackpressureMaxInflight,
+			TenantQuotaPct: cfg.BackpressureTenantQuotaPct,
+			PoolStats:      poolStatsAdapter(pool.Stats),
+			AcquireWaits:   db.TakeAcquireWaits,
 		})
 		if err != nil {
 			logger.Error("failed to create backpressure middleware", "err", err)
@@ -313,7 +313,6 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		logger.Info("backpressure middleware enabled",
 			"max_inflight", cfg.BackpressureMaxInflight,
 			"tenant_quota_pct", cfg.BackpressureTenantQuotaPct,
-			"pool_pressure_threshold", cfg.BackpressurePoolPressureThreshold,
 		)
 	}
 
@@ -331,6 +330,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			MaxIdleClosed:      stat.MaxIdleClosed,
 			MaxIdleTimeClosed:  stat.MaxIdleTimeClosed,
 			MaxLifetimeClosed:  stat.MaxLifetimeClosed,
+			AcquireRefused:     db.AcquireRefusals(),
 		}
 	})
 	metrics.Registry().MustRegister(dbCollector)

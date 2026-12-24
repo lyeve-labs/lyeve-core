@@ -2,10 +2,11 @@
 //  1. Global concurrency cap: weighted semaphore limits in-flight requests
 //     (503 + Retry-After when saturated).
 //  2. Per-tenant fair share: proportional allocation prevents starvation.
-//  3. DB-pool-pressure-aware shedding: polls *sql.DB stats, sheds before
-//     pool exhaustion.
+//  3. Queue-aware shedding: while requests queue for a database connection,
+//     a request waits for one only briefly and is refused past that.
 //
-// Health/ready/metrics endpoints bypass all shedding.
+// Health/ready/metrics endpoints bypass all shedding. For its warm-up after
+// the first request the middleware does not shed on the queue.
 package middleware
 
 import (
@@ -20,6 +21,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
@@ -47,17 +49,34 @@ type BackpressureConfig struct {
 	// per-tenant fair share. Default: 0.4 (40%).
 	TenantQuotaPct float64
 
-	// PoolStats, when non-nil, enables DB-pool-pressure-aware shedding.
-	// The middleware polls this function at PoolPollInterval.
+	// PoolStats, when non-nil, reports the pool's occupancy in Stats. It
+	// decides nothing: a pool that is full and moving is not overloaded.
 	PoolStats PoolStatsFunc
 
-	// PoolPressureThreshold is the fraction of MaxOpenConnections at
-	// which the middleware starts shedding. Range (0, 1].
-	// Default: 0.85 (85%).
-	PoolPressureThreshold float64
+	// AcquireWaits, when non-nil, enables queue-aware shedding. The
+	// middleware reads it every PoolPollInterval, and when the shortest
+	// acquire of the interval waited longer than WaitTarget, or none ended
+	// while some waited, a queue stands. Until it clears, a request waits at
+	// most ShedWait for a connection and is refused with 503 past that.
+	AcquireWaits func() db.AcquireWaits
 
-	// PoolPollInterval controls how often PoolStats is sampled.
-	// Default: 500ms. Lower values react faster but cost more CPU.
+	// WaitTarget is the shortest wait above which a queue stands.
+	// Default: 20ms.
+	WaitTarget time.Duration
+
+	// ShedWait is how long a request waits for a connection while a queue
+	// stands. Default: 100ms.
+	ShedWait time.Duration
+
+	// WarmUp is how long after its first request the middleware does not
+	// shed on the queue. A freshly started engine is slow until its caches
+	// fill, and shedding then turns a restart into an outage. The global cap
+	// and the tenant quota hold from the first request. Default: 30s. A
+	// negative value turns the warm-up off.
+	WarmUp time.Duration
+
+	// PoolPollInterval controls how often PoolStats and AcquireWaits are
+	// read. Default: 500ms. Lower values react faster but cost more CPU.
 	PoolPollInterval time.Duration
 
 	// RetryAfterSeconds is the Retry-After header value sent on 503.
@@ -95,7 +114,8 @@ type BackpressureStats struct {
 	// 0 when no PoolStats func is configured.
 	PoolPressure float64 `json:"pool_pressure"`
 
-	// Shedding is true if pool-pressure shedding is currently active.
+	// Shedding is true while a queue for database connections stands, so
+	// requests wait at most ShedWait for one.
 	Shedding bool `json:"shedding"`
 
 	// PerTenantInflight shows in-flight counts for active tenants.
@@ -113,7 +133,8 @@ type tenantSlot struct {
 //
 //  1. Global concurrency: semaphore(maxInflight) -> 503 on saturation.
 //  2. Per-tenant fair share: per-tenant atomic counter, cap = maxInflight * quotaPct.
-//  3. DB pool pressure: when InUse/MaxOpen > threshold, shed with 503.
+//  3. Database queue: while a queue for connections stands, a request
+//     waits at most ShedWait for one and answers 503 past that.
 //
 // Returns an error if config validation fails.
 func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
@@ -124,8 +145,14 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 	if cfg.TenantQuotaPct <= 0 || cfg.TenantQuotaPct > 1 {
 		cfg.TenantQuotaPct = 0.4
 	}
-	if cfg.PoolPressureThreshold <= 0 || cfg.PoolPressureThreshold > 1 {
-		cfg.PoolPressureThreshold = 0.85
+	if cfg.WaitTarget <= 0 {
+		cfg.WaitTarget = 20 * time.Millisecond
+	}
+	if cfg.ShedWait <= 0 {
+		cfg.ShedWait = 100 * time.Millisecond
+	}
+	if cfg.WarmUp == 0 {
+		cfg.WarmUp = 30 * time.Second
 	}
 	if cfg.PoolPollInterval <= 0 {
 		cfg.PoolPollInterval = 500 * time.Millisecond
@@ -147,16 +174,21 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 		tenants        sync.Map // map[string]*tenantSlot
 		globalInflight atomic.Int64
 
-		// Pool pressure state, updated by the background poller.
-		poolPressure atomic.Int64 // pressure * 1000 (fixed-point, 3 decimals)
-		poolShedding atomic.Bool
+		// Pool state, updated by the background poller.
+		poolPressure  atomic.Int64 // pressure * 1000 (fixed-point, 3 decimals)
+		queueStanding atomic.Bool
+
+		// Unix nanoseconds of the first request, and whether the warm-up
+		// that follows it is over.
+		firstRequest atomic.Int64
+		warm         atomic.Bool
 
 		stopCh  = make(chan struct{})
 		stopped atomic.Bool
 	)
 
-	// Background pool-stats poller
-	if cfg.PoolStats != nil {
+	// Background pool poller
+	if cfg.PoolStats != nil || cfg.AcquireWaits != nil {
 		engine.GoSafe("backpressure-pool-stats", func() {
 			ticker := time.NewTicker(cfg.PoolPollInterval)
 			defer ticker.Stop()
@@ -166,17 +198,35 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 					return
 				case <-ticker.C:
 				}
-				stats := cfg.PoolStats()
-				if stats.MaxOpenConnections <= 0 {
-					poolPressure.Store(0)
-					poolShedding.Store(false)
-					continue
+				if cfg.PoolStats != nil {
+					stats := cfg.PoolStats()
+					pressure := 0.0
+					if stats.MaxOpenConnections > 0 {
+						pressure = float64(stats.InUse) / float64(stats.MaxOpenConnections)
+					}
+					poolPressure.Store(int64(pressure * 1000))
 				}
-				pressure := float64(stats.InUse) / float64(stats.MaxOpenConnections)
-				poolPressure.Store(int64(pressure * 1000))
-				poolShedding.Store(pressure >= cfg.PoolPressureThreshold)
+				if cfg.AcquireWaits != nil {
+					w := cfg.AcquireWaits()
+					queueStanding.Store((w.Ended >= minQueue && w.Shortest > cfg.WaitTarget) || (w.Ended == 0 && w.Waiting >= minQueue))
+				}
 			}
 		})
+	}
+
+	// warmingUp reports whether the warm-up after the first request is
+	// still running. Once it is over it stays over.
+	warmingUp := func() bool {
+		if cfg.WarmUp < 0 || warm.Load() {
+			return false
+		}
+		now := time.Now().UnixNano()
+		firstRequest.CompareAndSwap(0, now)
+		if now-firstRequest.Load() < int64(cfg.WarmUp) {
+			return true
+		}
+		warm.Store(true)
+		return false
 	}
 
 	stopFn := func() {
@@ -200,17 +250,8 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 				return
 			}
 
-			// Layer 3: DB pool pressure (cheapest check first)
-			if poolShedding.Load() {
-				w.Header().Set("Retry-After", retryAfterStr)
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-Shedding-Reason", "pool_pressure")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				fmt.Fprintf(w,
-					`{"error":"service overloaded","reason":"database pool pressure","retry_after":%s}`,
-					retryAfterStr)
-				return
-			}
+			// Read on every request, so the warm-up starts with the first.
+			warming := warmingUp()
 
 			// Layer 2: Per-tenant fair share
 			tenantID := TenantIDFromCtx(r)
@@ -265,6 +306,15 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 				globalSem.Release(1)
 			}()
 
+			// Layer 3: while a queue stands, this request waits only
+			// briefly for a connection. The pool stays busy with the
+			// queue's head, and what would wait past it is refused.
+			if queueStanding.Load() && !warming {
+				ctx, scope := engine.WithAcquireScope(r.Context(), db.AcquireWaitLimit)
+				scope.Shed(cfg.ShedWait)
+				r = r.WithContext(ctx)
+			}
+
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -274,7 +324,7 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 			GlobalInflight: globalInflight.Load(),
 			GlobalMax:      cfg.MaxInflight,
 			PoolPressure:   float64(poolPressure.Load()) / 1000.0,
-			Shedding:       poolShedding.Load(),
+			Shedding:       queueStanding.Load(),
 		}
 		// Collect per-tenant inflight (best-effort).
 		pt := make(map[string]int64)
@@ -299,6 +349,11 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 		Stats:      statsFn,
 	}, nil
 }
+
+// minQueue is how many of the requests' acquires an interval needs before
+// their shortest wait reads as a queue. Under it a slow dial or two at low
+// traffic would read as one, and shedding cannot help traffic that light.
+const minQueue = 16
 
 // defaultBackpressureBypass lists path prefixes that skip backpressure.
 //

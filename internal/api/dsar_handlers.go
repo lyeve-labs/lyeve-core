@@ -15,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
@@ -229,7 +230,7 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 	// cancellation. The bound exists because nothing else ends the run now: a
 	// call stuck on a lock or a dead peer would hold its goroutine and
 	// connection for good.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), erasureRunLimit)
+	ctx, cancel := context.WithTimeout(engine.Detach(r.Context()), erasureRunLimit)
 	defer cancel()
 	result, err := compliance.RunSubjectErasureWithHolds(ctx, body.Identifier)
 	complete := err == nil && len(result.Holds) == 0 && result.Shared == 0

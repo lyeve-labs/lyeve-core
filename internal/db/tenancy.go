@@ -594,7 +594,7 @@ func (l *LazyTenantConn) Acquire(ctx context.Context) (*sql.Conn, error) {
 
 	// Slow path: acquire connection outside the lock so pool blocking
 	// does not serialize other callers.
-	conn, err := l.db.Conn(ctx)
+	conn, err := acquireConn(ctx, l.db)
 	if err != nil {
 		l.mu.Lock()
 		if !l.once {

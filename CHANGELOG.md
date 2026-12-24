@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A request that waits more than 5 s for a database connection answers 503 with `Retry-After: 1` and the `DATABASE_BUSY` code, on every route and with no setting to turn on. Before, a request past the pool's capacity waited with no bound, so latency grew until clients gave up while goroutines and memory kept growing. The query that gets a connection keeps running under its own deadline. Work that is not a request, such as a scheduled job, a hook that outlives its request or an erasure run, waits as before. Refused requests are counted in `lyeve_db_pool_acquire_refused_total` and logged at warn at most once every 10 s.
+- With `BACKPRESSURE_ENABLED`, the shedder acts once requests queue for a database connection rather than when the pool is busy. A pool that is full and moving is served, where before it refused about half of what the engine could serve. For 30 s after its first request the shedder does not act on the queue, where before it refused most requests for about 10 s after a restart. `BACKPRESSURE_MAX_INFLIGHT` and `BACKPRESSURE_TENANT_QUOTA_PCT` hold from the first request.
+- The shedder's database refusal changed shape. It answered 503 with `X-Shedding-Reason: pool_pressure` and a body of its own. It now answers 503 with `X-Shedding-Reason: database_wait`, `Retry-After: 1` and the usual error envelope with the `DATABASE_BUSY` code, and only for a request that waited past its shortened bound.
+
+### Deprecated
+
+- `BACKPRESSURE_POOL_PRESSURE_THRESHOLD` has no effect. It is still read and checked, with a warning at start, until the next minor release. The shedder's queue signal needs no setting.
+
 ### Security
 
 - The release binary links go-chi/chi v5.5.0, which fixes GHSA-j6qf-3m9c-vwj3, a client address its forwarded-header middleware let a caller spoof, and GO-2026-6824, a route context its not-found middleware changed. The engine uses neither middleware. It linked v5.3.2 before.
