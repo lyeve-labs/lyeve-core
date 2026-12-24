@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -47,8 +49,18 @@ func (v *heldVerifier) VerifyPassword(_, hash, _ string) error {
 func patientCompares(t *testing.T) {
 	t.Helper()
 	prev := passwordCompares
-	passwordCompares = newCompareBound(runtime.GOMAXPROCS(0), time.Minute, hashVerifier{})
+	passwordCompares = newCompareBound(cpuSlots, time.Minute, hashVerifier{})
 	t.Cleanup(func() { passwordCompares = prev })
+}
+
+// fixedSlots is a slot count that does not follow the CPUs.
+func fixedSlots(n int) func() int { return func() int { return n } }
+
+// fillBound takes every slot of b, as compares in flight would.
+func fillBound(b *compareBound) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.inFlight = b.slots()
 }
 
 // keepScope is a tenancy that changes nothing on the connection. The test
@@ -96,15 +108,27 @@ func TestPasswordCompare_WaitingSignInsHoldNoConnection(t *testing.T) {
 			}
 			pool := open(t)
 			users := db.NewUserStore(pool)
-			if _, err := users.Create(context.Background(), "held@test.com", "x", []string{"editor"}, "default"); err != nil {
+			held, err := users.Create(context.Background(), "held@test.com", "x", []string{"editor"}, "default")
+			if err != nil {
 				t.Fatalf("create user: %v", err)
 			}
-			for _, tc := range signInPaths {
+			// A step-up asked before a change to an account, for the
+			// session's own account.
+			stepUp := func(h *AuthHandler, _ http.ResponseWriter, r *http.Request) {
+				r = r.WithContext(context.WithValue(r.Context(), auth.ClaimsKey, &auth.Claims{UserID: held.ID.String()}))
+				h.confirmCaller(r, "", "not-the-password")
+			}
+			paths := append(slices.Clone(signInPaths), struct {
+				name string
+				path string
+				call func(*AuthHandler, http.ResponseWriter, *http.Request)
+			}{"account step-up", "/api/admin/users", stepUp})
+			for _, tc := range paths {
 				t.Run(tc.name, func(t *testing.T) {
 					const inFlight = 4
 					v := newHeldVerifier(inFlight)
 					h := NewAuthHandler(users, nil, pool, "secret", 3600, false)
-					h.compares = newCompareBound(inFlight, time.Minute, v)
+					h.compares = newCompareBound(fixedSlots(inFlight), time.Minute, v)
 
 					before := pool.SQLDB().Stats().InUse
 					conns := make([]*db.LazyTenantConn, inFlight)
@@ -171,7 +195,7 @@ func TestPasswordCompare_EveryAnswerTakesTheBound(t *testing.T) {
 					if tc.lockout != nil {
 						h.WithLockoutChecker(tc.lockout)
 					}
-					h.compares = newCompareBound(1, wait, v)
+					h.compares = newCompareBound(fixedSlots(1), wait, v)
 					return h
 				}
 				signIn := func(h *AuthHandler) *httptest.ResponseRecorder {
@@ -201,7 +225,7 @@ func TestPasswordCompare_EveryAnswerTakesTheBound(t *testing.T) {
 				// A full bound: the answer is refused once the wait has passed.
 				const wait = 30 * time.Millisecond
 				h := newHandler(v, wait)
-				h.compares.slots <- struct{}{}
+				fillBound(h.compares)
 				start := time.Now()
 				rr := signIn(h)
 				elapsed := time.Since(start)
@@ -231,8 +255,8 @@ func TestPasswordCompare_StepUpTakesTheBound(t *testing.T) {
 	lockout := NewInMemoryLockout(0, 0)
 	h := NewAuthHandler(&fakeUserStore{}, nil, nil, "secret", 3600, false)
 	h.WithLockoutChecker(lockout)
-	h.compares = newCompareBound(1, 10*time.Millisecond, newHeldVerifier(1))
-	h.compares.slots <- struct{}{}
+	h.compares = newCompareBound(fixedSlots(1), 10*time.Millisecond, newHeldVerifier(1))
+	fillBound(h.compares)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/tokens", nil)
 	for range h.MaxFailedAttempts + 1 {
@@ -240,4 +264,90 @@ func TestPasswordCompare_StepUpTakesTheBound(t *testing.T) {
 			t.Fatalf("step-up answered %d with the bound full, want 503", status)
 		}
 	}
+}
+
+// steppedVerifier lets one compare finish for each value sent on next, and
+// counts the compares that have started.
+type steppedVerifier struct {
+	next    chan struct{}
+	mu      sync.Mutex
+	started int
+}
+
+func (v *steppedVerifier) VerifyPassword(_, _, _ string) error {
+	v.mu.Lock()
+	v.started++
+	v.mu.Unlock()
+	<-v.next
+	return errors.New("wrong password")
+}
+
+func (v *steppedVerifier) count() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.started
+}
+
+// The engine's bound follows GOMAXPROCS as it changes while the engine runs,
+// as CPU_QUOTA, the CPU setting and a container's limit change it. Lowered
+// below the compares in flight, it starts no other compare until enough of
+// them finish.
+func TestPasswordCompare_SlotsFollowGOMAXPROCS(t *testing.T) {
+	prev := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+
+	v := &steppedVerifier{next: make(chan struct{})}
+	b := newCompareBound(cpuSlots, time.Minute, v)
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() { _ = b.verify(context.Background(), "bcrypt", "hash", "password") })
+	}
+	t.Cleanup(func() {
+		close(v.next)
+		wg.Wait()
+	})
+	settled := func(want int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return v.count() == want }, 5*time.Second, time.Millisecond,
+			"compares started: %d, want %d", v.count(), want)
+		require.Never(t, func() bool { return v.count() > want }, 50*time.Millisecond, time.Millisecond,
+			"a compare started past the bound")
+	}
+	settled(3) // four CPUs leave three slots
+
+	runtime.GOMAXPROCS(2) // one slot from now on
+	v.next <- struct{}{}
+	settled(3) // two in flight, still over one
+	v.next <- struct{}{}
+	settled(3) // one in flight, the one slot taken
+	v.next <- struct{}{}
+	settled(4) // none in flight, so one more starts, and only one
+}
+
+// A compare whose request has ended is not run: a request whose client has
+// gone stops waiting for a slot, and one that ended before asking takes none.
+func TestPasswordCompare_EndedRequestDoesNotCompare(t *testing.T) {
+	t.Parallel()
+
+	v := newHeldVerifier(1)
+	close(v.finish)
+	b := newCompareBound(fixedSlots(1), time.Minute, v)
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, b.verify(ended, "bcrypt", "hash", "password"), errComparesBusy)
+
+	fillBound(b)
+	waiting, leave := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.verify(waiting, "bcrypt", "hash", "password") }()
+	time.Sleep(20 * time.Millisecond)
+	leave()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, errComparesBusy)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a compare whose request ended kept waiting for a slot")
+	}
+	require.Empty(t, v.started, "a compare ran for a request that had ended")
 }

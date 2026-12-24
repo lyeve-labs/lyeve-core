@@ -170,7 +170,7 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.checkPassword(user.PasswordHash, body.Password); err != nil {
+	if err := h.checkPassword(r.Context(), user.PasswordHash, body.Password); err != nil {
 		if errors.Is(err, errComparesBusy) {
 			// The password was not checked, so the attempt does not count.
 			h.releasePasswordAttempt(r.Context(), user.ID, lock)

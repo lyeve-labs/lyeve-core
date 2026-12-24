@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
@@ -40,44 +42,97 @@ const compareRetryAfter = "1"
 // make every compare slower and starve the rest of the engine of CPU,
 // including requests that hold a pool connection while they wait to run. A
 // compare that finds no slot within the wait is refused instead of queued.
+//
+// The number of slots is read each time a compare asks for one, because the
+// CPUs the process may use change while it runs: CPU_QUOTA, the CPU setting
+// and a container's CPU limit all move GOMAXPROCS after start. A count that
+// drops below the compares in flight takes effect as they finish.
 type compareBound struct {
-	slots    chan struct{}
+	slots    func() int
 	wait     time.Duration
 	verifier passwordVerifier
+
+	mu       sync.Mutex
+	inFlight int
+	// freed is closed, and replaced, each time a compare finishes, which
+	// wakes every compare waiting for a slot to count again.
+	freed chan struct{}
 }
 
-func newCompareBound(slots int, wait time.Duration, v passwordVerifier) *compareBound {
-	return &compareBound{slots: make(chan struct{}, max(slots, 1)), wait: wait, verifier: v}
+func newCompareBound(slots func() int, wait time.Duration, v passwordVerifier) *compareBound {
+	return &compareBound{slots: slots, wait: wait, verifier: v, freed: make(chan struct{})}
+}
+
+// cpuSlots leaves one of the CPUs the process may use to the rest of the
+// engine, and keeps at least one slot. With a slot for every CPU, compares
+// alone kept every CPU busy, and a read that held a pool connection waited
+// for a CPU to run on, so the pool still filled.
+func cpuSlots() int {
+	return max(runtime.GOMAXPROCS(0)-1, 1)
 }
 
 // passwordCompares is the one bound every password compare in the engine
-// takes, whichever router serves it. It leaves one of the process's CPUs to
-// the rest of the engine. With a slot for every CPU, compares alone kept every
-// CPU busy, and a read that held a pool connection waited for a CPU to run on,
-// so the pool still filled.
-var passwordCompares = newCompareBound(runtime.GOMAXPROCS(0)-1, compareWait, hashVerifier{})
+// takes, whichever router serves it.
+var passwordCompares = newCompareBound(cpuSlots, compareWait, hashVerifier{})
 
 // verify checks password against hash once a slot is free. It answers
-// errComparesBusy when none frees within the wait.
-func (b *compareBound) verify(algo, hash, password string) error {
-	select {
-	case b.slots <- struct{}{}:
-	default:
-		timer := time.NewTimer(b.wait)
-		select {
-		case b.slots <- struct{}{}:
-			timer.Stop()
-		case <-timer.C:
-			return errComparesBusy
-		}
+// errComparesBusy, having compared nothing, when no slot frees within the
+// wait or the request ends first, as when its client has gone.
+func (b *compareBound) verify(ctx context.Context, algo, hash, password string) error {
+	if !b.acquire(ctx) {
+		return errComparesBusy
 	}
-	defer func() { <-b.slots }()
+	defer b.release()
 	return b.verifier.VerifyPassword(algo, hash, password)
 }
 
+func (b *compareBound) acquire(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	freed, ok := b.take()
+	if ok {
+		return true
+	}
+	timer := time.NewTimer(b.wait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-freed:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+		if freed, ok = b.take(); ok {
+			return true
+		}
+	}
+}
+
+// take claims a slot when one is free. Otherwise it returns the channel the
+// next compare to finish closes.
+func (b *compareBound) take() (<-chan struct{}, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.inFlight < max(b.slots(), 1) {
+		b.inFlight++
+		return nil, true
+	}
+	return b.freed, false
+}
+
+func (b *compareBound) release() {
+	b.mu.Lock()
+	b.inFlight--
+	close(b.freed)
+	b.freed = make(chan struct{})
+	b.mu.Unlock()
+}
+
 // checkPassword compares password against hash through the engine's bound.
-func (h *AuthHandler) checkPassword(hash, password string) error {
-	return h.compares.verify(h.passwordHashAlgo, hash, password)
+func (h *AuthHandler) checkPassword(ctx context.Context, hash, password string) error {
+	return h.compares.verify(ctx, h.passwordHashAlgo, hash, password)
 }
 
 // decoyCompare runs the compare a sign-in pays when it has no stored hash to
@@ -86,7 +141,7 @@ func (h *AuthHandler) checkPassword(hash, password string) error {
 // account either. It reports false when the compare was refused, having
 // answered the request.
 func (h *AuthHandler) decoyCompare(w http.ResponseWriter, r *http.Request, password string) bool {
-	if errors.Is(h.checkPassword(auth.DecoyHash(h.passwordHashAlgo), password), errComparesBusy) {
+	if errors.Is(h.checkPassword(r.Context(), auth.DecoyHash(h.passwordHashAlgo), password), errComparesBusy) {
 		respondComparesBusy(w, r)
 		return false
 	}
