@@ -2115,7 +2115,12 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 // A value that is not exact for its field is refused with domain.ErrValidation
 // rather than handed to the database: PostgreSQL and SQL Server round extra
 // fractional digits and MySQL rounds them with only a note.
+//
+// An empty string is bound as NULL in a field domain.EmptyIsNull names.
 func bindContentValue(f domain.SchemaField, v any) (any, error) {
+	if v == "" && domain.EmptyIsNull(f) {
+		return nil, nil
+	}
 	if v != nil {
 		switch f.FieldType {
 		case "integer":

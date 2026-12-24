@@ -303,14 +303,26 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 		if f.Unique && colType == unboundedText {
 			colType = boundedText
 		}
-		cols = append(cols, e.quote(f.Name)+" "+colType)
+		col := e.quote(f.Name) + " " + colType
+		if f.FieldType == "email" && e.host.Dialect() == "postgres" {
+			// The check a shipped install puts on the column. It refuses
+			// the empty string too.
+			col += fmt.Sprintf(` CHECK (%s ~* '^[^@\s]+@[^@\s]+\.[^@\s]+$')`, e.quote(f.Name))
+		}
+		cols = append(cols, col)
 		if f.Unique {
 			// Scoped by tenant, the way the engine does it: the same value in
 			// two tenants is two rows, not a conflict.
-			uniques = append(uniques, fmt.Sprintf(
+			unique := fmt.Sprintf(
 				"CREATE UNIQUE INDEX %s ON %s (tenant_id, %s)",
 				e.quote("ux_"+core.TableName(sc.Name)+"_"+f.Name),
-				e.quote(core.TableName(sc.Name)), e.quote(f.Name)))
+				e.quote(core.TableName(sc.Name)), e.quote(f.Name))
+			if e.host.Dialect() == "mssql" {
+				// SQL Server counts two NULLs as one value, so the index
+				// leaves them out, as a shipped install's does.
+				unique += " WHERE " + e.quote(f.Name) + " IS NOT NULL"
+			}
+			uniques = append(uniques, unique)
 		}
 	}
 	stmt := e.createTableSQL(core.TableName(sc.Name), strings.Join(append(cols, constraints...), ", "))

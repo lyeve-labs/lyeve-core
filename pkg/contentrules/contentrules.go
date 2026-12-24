@@ -13,7 +13,9 @@ package contentrules
 
 import (
 	"context"
+	"maps"
 
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/i18n"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
@@ -92,21 +94,43 @@ func CheckPatch(ctx context.Context, host core.Host, sc *core.Schema, patch, cur
 
 // ShapeValues answers the values to store for a create or a partial update,
 // as the Content API's store shapes them before it writes: a rich_text field's
-// value comes back in the form the registered engine stores it. A writer that
-// keeps its own SQL calls it after the rules pass and stores what it returns.
+// value comes back in the form the registered engine stores it, and an empty
+// string comes back as nil in an optional field that is unique or whose type
+// has no empty value. A writer that keeps its own SQL calls it after the rules
+// pass and stores what it returns.
 //
 // It returns the data to write, and the failures with each message in the
 // locale the request on ctx resolved. No failures and no error means the write
 // may go ahead with the data returned. An error means the values could not be
 // shaped, and the write must not go ahead. A host whose engine supplies no
 // shaper answers core.ErrNoContentValueShaper for data naming a rich_text
-// field stored as a document, and data unchanged otherwise.
+// field stored as a document, and only the empty strings change otherwise.
 func ShapeValues(ctx context.Context, host core.Host, sc *core.Schema, data map[string]any) (map[string]any, []core.SchemaValidationError, error) {
 	data, errs, err := shaperOf(host).ShapeValues(ctx, sc, data)
 	if err != nil {
 		return nil, nil, err
 	}
-	return data, i18n.LocalizeValidation(i18n.LocaleFromCtx(ctx), errs), nil
+	return emptyAsNil(sc, data), i18n.LocalizeValidation(i18n.LocaleFromCtx(ctx), errs), nil
+}
+
+// emptyAsNil answers data with nil for each empty string the Content API's
+// store writes as NULL. It copies data before it changes one, because a
+// shaper may answer the caller's own map.
+func emptyAsNil(sc *core.Schema, data map[string]any) map[string]any {
+	if sc == nil {
+		return data
+	}
+	copied := false
+	for _, f := range sc.Fields {
+		if data[f.Name] != "" || !domain.EmptyIsNull(f) {
+			continue
+		}
+		if !copied {
+			data, copied = maps.Clone(data), true
+		}
+		data[f.Name] = nil
+	}
+	return data
 }
 
 // shaperOf asks the host for the registered engine's shaper on every call, as
