@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // cachedStore is a store with both read caches, over schemas.
@@ -125,4 +127,61 @@ func TestContentStore_PopulatedListShowsAnUpdatedRelatedRow_AllDialects(t *testi
 		assert.Equal(t, "after", authorName())
 		assert.Equal(t, hits+1, store.ListCacheHits.Load(), "the page of posts stays cached")
 	})
+}
+
+// MySQL and SQL Server find a type by a name in any case, and every spelling
+// reaches one table. A write through another spelling than the cached read's
+// drops the cached list and item all the same, because both are keyed by the
+// name the type is stored under.
+func TestContentStore_WriteThroughAnotherCaseDropsTheCache_FoldingDialects(t *testing.T) {
+	eachDialect(t, func(t *testing.T, pool db.DB) {
+		if pool.Engine() == "postgres" {
+			t.Skip("PostgreSQL finds a type by its exact name only")
+		}
+		ctx := context.Background()
+		schemas := newTestRegistry(t, pool)
+		require.NoError(t, schemas.Upsert(ctx, &domain.Schema{Name: "lc_case_posts", Fields: []domain.SchemaField{{Name: "title", FieldType: "text"}}}))
+		t.Cleanup(func() { _ = schemas.Delete(context.Background(), "lc_case_posts") })
+		store := db.NewContentStoreWithCache(pool, foldingSource{schemas.Source()},
+			cache.NewMemory[string, *domain.Content](100, 0), cache.NewMemory[string, []*domain.Content](100, 0))
+
+		first, err := store.Insert(ctx, "lc_case_posts", map[string]any{"title": "first"})
+		require.NoError(t, err)
+		page, err := store.List(ctx, "lc_case_posts", 10, 0, nil)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		got, err := store.GetByID(ctx, "LC_CASE_POSTS", first.ID)
+		require.NoError(t, err)
+		require.Equal(t, "first", got.Data["title"])
+
+		_, err = store.Insert(ctx, "LC_Case_Posts", map[string]any{"title": "second"})
+		require.NoError(t, err)
+		page, err = store.List(ctx, "lc_case_posts", 10, 0, nil)
+		require.NoError(t, err)
+		assert.Len(t, page, 2, "the write through another spelling drops the cached list")
+
+		_, err = store.Update(ctx, "lc_case_posts", first.ID, map[string]any{"title": "renamed"}, time.Time{})
+		require.NoError(t, err)
+		got, err = store.GetByID(ctx, "LC_CASE_POSTS", first.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "renamed", got.Data["title"], "the write through another spelling drops the cached item")
+	})
+}
+
+// foldingSource finds a definition by a name in any case, as the schema
+// store's lookup does under the MySQL and SQL Server collations, and answers
+// it under its stored name.
+type foldingSource struct{ core.SchemaSource }
+
+func (f foldingSource) GetByName(ctx context.Context, name string) (*core.Schema, error) {
+	all, err := f.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, sc := range all {
+		if strings.EqualFold(sc.Name, name) {
+			return sc, nil
+		}
+	}
+	return f.SchemaSource.GetByName(ctx, name)
 }

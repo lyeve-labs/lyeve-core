@@ -210,9 +210,9 @@ func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 
 // Invalidation is what one write changed: the rows of Schema in Tenant, every
 // type's rows in Tenant when Schema is empty, or, with Every set, anything,
-// for a write whose rows the store cannot name. A list can filter through
-// another type's rows and links, so any write reaches every list of its
-// tenant.
+// for a write whose rows the store cannot name. Schema is the name the type
+// is stored under. A write reaches the cached items and lists of that scope
+// only, because a cached list reads rows of its own type alone.
 type Invalidation struct {
 	Schema string
 	Tenant string
@@ -242,6 +242,9 @@ func (s *ContentStore) invalidateTenant(ctx context.Context, schemaName string, 
 	afterCommit(ctx, func(ctx context.Context) { s.flushSchema(ctx, schemaName, id, true) })
 }
 
+// flushSchema drops what a committed write changed, here and on the other
+// replicas. schemaName is the name the type is stored under, which every
+// cache key holds, so a write by another spelling drops the same entries.
 func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uuid.UUID, wholeTenant bool) {
 	tenantID := tenant.ID(ctx)
 	scope := schemaName
@@ -380,7 +383,7 @@ func (s *ContentStore) Insert(ctx context.Context, schemaName string, data map[s
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateSchema(ctx, schemaName, result.ID)
+	s.invalidateSchema(ctx, sc.Name, result.ID)
 	return result, nil
 }
 
@@ -473,7 +476,7 @@ func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateSchema(ctx, schemaName, result.ID)
+	s.invalidateSchema(ctx, sc.Name, result.ID)
 	return result, nil
 }
 
@@ -642,10 +645,11 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		return []*domain.Content{}, nil
 	}
 
-	// A filtered or sorted list resolves its schema before the cache, so the
-	// key holds each value as the column compares it (10 and 10.00 on a
-	// decimal field are one entry) and names only a sort the schema allows.
-	// A plain list keeps the cache read first.
+	// Every list resolves its schema before the cache, so the key names the
+	// type as it is stored, which is what a write drops whatever spelling it
+	// came by. A filtered or sorted list also keys each value as the column
+	// compares it (10 and 10.00 on a decimal field are one entry) and names
+	// only a sort the schema allows.
 	var (
 		sc     *domain.Schema
 		table  string
@@ -653,10 +657,10 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		ranges map[string]ListRange
 		paths  []pathCondition
 	)
+	if sc, table, err = s.table(ctx, schemaName); err != nil {
+		return nil, err
+	}
 	if len(filters) > 0 || len(q.Ranges) > 0 || len(q.Conditions) > 0 || q.Sort.Column != "" {
-		if sc, table, err = s.table(ctx, schemaName); err != nil {
-			return nil, err
-		}
 		if filters, err = typedFilters(sc, filters); err != nil {
 			return nil, err
 		}
@@ -682,7 +686,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	cached := s.listCache != nil && writeTx(ctx) == nil && len(paths) == 0
 	gen := s.gen.Load()
 	if cached {
-		key := cacheListKey(tenantID, schemaName, q)
+		key := cacheListKey(tenantID, sc.Name, q)
 		page, ok := s.listCache.Get(ctx, key)
 		if s.onListCacheRead != nil {
 			s.onListCacheRead(ok)
@@ -693,12 +697,6 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 			return cloneContents(page), nil
 		}
 		s.ListCacheMisses.Add(1)
-	}
-
-	if sc == nil {
-		if sc, table, err = s.table(ctx, schemaName); err != nil {
-			return nil, err
-		}
 	}
 
 	plan := s.listPlanFor(tenantID, schemaName, sc)
@@ -802,7 +800,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// Cache write: skip for oversized limits (abusive or direct-caller paths).
 	// The handler clamps to ≤200. This guard covers unclamped callers.
 	if cached && limit <= 200 {
-		key := cacheListKey(tenantID, schemaName, q)
+		key := cacheListKey(tenantID, sc.Name, q)
 		// The cache keeps its own copy so that what it holds stays as the
 		// database returned it, whatever the caller does to the page it got.
 		s.fillList(ctx, key, items, gen)
@@ -1072,16 +1070,14 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	// committed, so it neither reads the cache nor fills it.
 	tenantID := tenant.ID(ctx)
 	gen := s.gen.Load()
-	if s.itemCache != nil && writeTx(ctx) == nil {
-		key := cacheItemKey(tenantID, schemaName, id)
-		if cached, ok := s.itemCache.Get(ctx, key); ok {
-			return cloneContent(cached), nil
-		}
-	}
-
 	sc, table, err := s.table(ctx, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("content get: resolve table: %w", err)
+	}
+	if s.itemCache != nil && writeTx(ctx) == nil {
+		if cached, ok := s.itemCache.Get(ctx, cacheItemKey(tenantID, sc.Name, id)); ok {
+			return cloneContent(cached), nil
+		}
 	}
 
 	row, qErr := s.pool.QueryRow(ctx, fmt.Sprintf(`
@@ -1103,7 +1099,7 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	}
 	// Cache write
 	if s.itemCache != nil && writeTx(ctx) == nil {
-		s.fillItem(ctx, cacheItemKey(tenantID, schemaName, id), c, gen)
+		s.fillItem(ctx, cacheItemKey(tenantID, sc.Name, id), c, gen)
 	}
 	return c, nil
 }
@@ -1219,7 +1215,7 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateSchema(ctx, schemaName, id)
+	s.invalidateSchema(ctx, sc.Name, id)
 	return c, nil
 }
 
@@ -1329,7 +1325,7 @@ func (s *ContentStore) Delete(ctx context.Context, schemaName string, id uuid.UU
 	}
 	// The foreign keys pointing at the row delete or clear rows of other
 	// types, so every cached item of the tenant goes.
-	s.invalidateTenant(ctx, schemaName, id)
+	s.invalidateTenant(ctx, sc.Name, id)
 	return nil
 }
 
@@ -1649,7 +1645,7 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 	}
 	// The new ids are in no item cache, so the flush is for the lists, which
 	// would otherwise serve the rows from before the batch until they expire.
-	s.invalidateSchema(ctx, schemaName, uuid.Nil)
+	s.invalidateSchema(ctx, sc.Name, uuid.Nil)
 	return results, nil
 }
 
@@ -1681,7 +1677,7 @@ func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid
 	if n, _ := tag.RowsAffected(); n == 0 {
 		return domain.ErrNotFound
 	}
-	s.invalidateSchema(ctx, schemaName, id)
+	s.invalidateSchema(ctx, sc.Name, id)
 	return nil
 }
 
