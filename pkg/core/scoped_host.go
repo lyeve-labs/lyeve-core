@@ -366,8 +366,10 @@ func (h *ScopedHost) UpdateContent(ctx context.Context, schemaName string, id uu
 }
 
 // UpdateContentAs is UpdateContent under this plugin's name, whatever name
-// the caller passes. Implements PluginContentEditor.
+// the caller passes. Implements PluginContentEditor. The context names this
+// plugin too, which ContentWriterPlugin reads.
 func (h *ScopedHost) UpdateContentAs(ctx context.Context, _, schemaName string, id uuid.UUID, data map[string]any) error {
+	ctx = markContentWriter(ctx, h.name)
 	if pe, ok := h.inner.(PluginContentEditor); ok {
 		return pe.UpdateContentAs(ctx, h.name, schemaName, id, data)
 	}
@@ -954,11 +956,12 @@ func (h *ScopedHost) ConfigSections() []ConfigSection {
 // ContentEntryWriter forwards to inner if it implements
 // ContentEntryWriterProvider. Nil, and the log line, as for FlowDefinitionValidator: an
 // import on an install with no entry writer registered sees nil and writes
-// the generated table directly.
+// the generated table directly. Every call through the writer names this
+// plugin on its context, which ContentWriterPlugin reads.
 func (h *ScopedHost) ContentEntryWriter() ContentEntryWriter {
 	if p, ok := h.inner.(ContentEntryWriterProvider); ok {
 		if w := p.ContentEntryWriter(); w != nil {
-			return w
+			return markEntryWriter(w, h.name)
 		}
 	}
 	h.warnUnavailable("ContentEntryWriter")

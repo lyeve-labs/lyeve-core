@@ -309,6 +309,9 @@ func (r *Registry) Run(ctx context.Context, event Event) error {
 	all = append(all, specificFns...)
 	r.mu.RUnlock()
 
+	// A subscriber is not the plugin whose write it hears, so it never
+	// carries that plugin's name into a write of its own.
+	ctx = core.WithoutContentWriterPlugin(ctx)
 	for _, fn := range all {
 		if err := fn(ctx, event); err != nil {
 			return fmt.Errorf("hook %s/%s: %w", event.Schema, event.Type, err)
