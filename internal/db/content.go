@@ -767,9 +767,10 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	if len(whereClauses) > 0 {
 		where = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
-	orderBy := "created_at DESC, id DESC"
+	orderBy, pageOrder := "created_at DESC, id DESC", "r.created_at DESC, r.id DESC"
 	if q.Sort.Column != "" {
 		orderBy = q.Sort.orderBy(d)
+		pageOrder = orderBy
 	}
 	from := table
 	if q.Sort.Column != "" && !systemTimestamp(q.Sort.Column) {
@@ -783,13 +784,23 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		where = ""
 	}
 
+	// The inner query chooses the page's ids and the outer one projects
+	// those rows alone. In one select list the database projected every row
+	// before the offset dropped it, so a page at offset N built N objects.
+	// The outer order is the inner one over the same rows, and the id makes
+	// it total, so the page keeps its order.
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT id, created_at, updated_at,
+		SELECT r.id, r.created_at, r.updated_at,
 		       %s
-		FROM %s r
-		%s
-		ORDER BY %s
-		%s`, plan.selectExpr, from, where, orderBy, plan.pagination),
+		FROM (
+			SELECT r.id
+			FROM %s r
+			%s
+			ORDER BY %s
+			%s
+		) k
+		JOIN %s r ON r.id = k.id AND r.%s
+		ORDER BY %s`, plan.selectExpr, from, where, orderBy, plan.pagination, table, plan.tenantClause, pageOrder),
 		args...,
 	)
 	if err != nil {
