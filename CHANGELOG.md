@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- An audit entry recorded from a request stores the client's address without its port, for IPv4 and IPv6 clients. Before, a client that reached the engine directly was stored as address and port, and the export masked it into a value that kept the port. Entries already written keep their port, because the log is chained.
 - An empty string sent for an optional email, URL, UUID, date or datetime field, or for any optional unique text, slug, rich text or media field, is stored as null, so any number of entries can leave the field empty. Before, PostgreSQL refused an empty email, UUID or date with 422, MySQL answered 503 for an empty date, SQL Server stored an empty date as 1900-01-01, and a second empty value in a unique field was refused as a duplicate. A required field still refuses an empty string, and other optional text keeps it.
 
 ## [0.69.2] - 2026-12-23

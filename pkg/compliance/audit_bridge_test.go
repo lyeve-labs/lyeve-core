@@ -203,7 +203,7 @@ func TestRecordAuditFromRequest(t *testing.T) {
 
 	RecordAuditFromRequest(req, nil, "create", "content", "c1")
 	require.Equal(t, 1, w.asyncCalls)
-	assert.Equal(t, "10.0.0.5:4444", w.last.IP)
+	assert.Equal(t, "10.0.0.5", w.last.IP)
 	assert.Equal(t, "test-agent", w.last.UserAgent)
 	assert.Equal(t, "create", w.last.Action)
 
@@ -212,6 +212,32 @@ func TestRecordAuditFromRequest(t *testing.T) {
 	assert.Equal(t, 2, w.asyncCalls)
 	assert.JSONEq(t, `{"v":1}`, w.last.BeforeJSON)
 	assert.JSONEq(t, `{"v":2}`, w.last.AfterJSON)
+}
+
+// RemoteAddr carries the client's port. An entry stores the address alone,
+// so the export masker recognizes it and two requests from one client read
+// as one address.
+func TestRecordAuditFromRequest_StoresAddressWithoutPort(t *testing.T) {
+	cases := []struct{ remote, want string }{
+		{"127.0.0.1:32862", "127.0.0.1"},
+		{"[::1]:32862", "::1"},
+		{"203.0.113.9", "203.0.113.9"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.remote, func(t *testing.T) {
+			w := &captureAuditWriter{}
+			RegisterAuditWriter(w)
+			t.Cleanup(ClearAuditWriter)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/content", nil)
+			req.RemoteAddr = tc.remote
+
+			RecordAuditFromRequest(req, nil, "create", "content", "c1", WithSync())
+			assert.Equal(t, tc.want, w.last.IP)
+			RecordAuditFromRequestWithState(req, nil, "update", "content", "c1", nil, nil, WithSync())
+			assert.Equal(t, tc.want, w.last.IP)
+		})
+	}
 }
 
 // A change an admin token makes is recorded as its owner's, with the token

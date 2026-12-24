@@ -28,6 +28,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
 
 // Device sign-in follows the shape of the OAuth 2.0 device authorization
@@ -153,7 +154,7 @@ func (h *deviceLoginHandler) Start(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(logging.WithoutTenant(ctx), "device login prune failed", "err", err)
 	}
 
-	ip := clientIP(r)
+	ip := reqparse.RemoteIP(r)
 	caps := db.DeviceLoginCaps{PerNet: deviceLoginPendingPerAddress, PerBlock: deviceLoginPendingPerBlock, Install: deviceLoginPendingMax}
 
 	// A taken code is a unique violation, which rolls the capped insert back
@@ -259,7 +260,7 @@ func (h *deviceLoginHandler) Lookup(w http.ResponseWriter, r *http.Request) {
 		httpx.StoreError(w, r, err, "Could not read the sign-in.")
 		return
 	}
-	approver := clientIP(r)
+	approver := reqparse.RemoteIP(r)
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"user_code":          displayUserCode(d.UserCode),
 		"client_name":        d.ClientName,
@@ -361,7 +362,7 @@ func (h *deviceLoginHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		h.decisionFailed(w, r, err, "Could not approve the sign-in.")
 		return
 	}
-	h.audit(ctx, "auth.device_login.approve", d, clientIP(r), r.UserAgent())
+	h.audit(ctx, "auth.device_login.approve", d, reqparse.RemoteIP(r), r.UserAgent())
 	httpx.JSON(w, http.StatusOK, map[string]any{"status": domain.DeviceLoginApproved})
 }
 
@@ -380,7 +381,7 @@ func (h *deviceLoginHandler) Deny(w http.ResponseWriter, r *http.Request) {
 		h.decisionFailed(w, r, err, "Could not deny the sign-in.")
 		return
 	}
-	h.audit(r.Context(), "auth.device_login.deny", d, clientIP(r), r.UserAgent())
+	h.audit(r.Context(), "auth.device_login.deny", d, reqparse.RemoteIP(r), r.UserAgent())
 	httpx.JSON(w, http.StatusOK, map[string]any{"status": domain.DeviceLoginDenied})
 }
 
@@ -576,7 +577,7 @@ func (h *deviceLoginHandler) exchange(w http.ResponseWriter, r *http.Request, d 
 	}
 	actor := context.WithValue(core.WithTenantID(ctx, tenant), core.ClaimsKey,
 		&core.AuthClaims{UserID: user.ID.String(), Email: user.SignInEmail(), Roles: roles, TenantID: tenant})
-	h.audit(actor, "auth.device_login.exchange", d, clientIP(r), r.UserAgent())
+	h.audit(actor, "auth.device_login.exchange", d, reqparse.RemoteIP(r), r.UserAgent())
 	// The session starts on a device and an address the account may never
 	// have used, so the device risk history hears of it as it hears of a
 	// password login. The device may poll on another tenant's domain, so the
@@ -626,7 +627,7 @@ func (h *deviceLoginHandler) refuseExchange(w http.ResponseWriter, r *http.Reque
 		actor = context.WithValue(core.WithTenantID(ctx, tenant), core.ClaimsKey,
 			&core.AuthClaims{UserID: d.UserID.String(), TenantID: tenant})
 	}
-	h.auditWith(actor, "auth.device_login.refused", d, clientIP(r), r.UserAgent(), map[string]any{"reason": reason})
+	h.auditWith(actor, "auth.device_login.refused", d, reqparse.RemoteIP(r), r.UserAgent(), map[string]any{"reason": reason})
 	deviceTokenError(w, deviceErrDenied, "The sign-in was not approved by an account that can use it.", 0)
 }
 

@@ -223,7 +223,7 @@ type passwordAttempt struct {
 // credentialAttemptKey), so a reset lifts them.
 func (h *AuthHandler) reservePasswordAttempt(r *http.Request, u *domain.User) (passwordAttempt, bool, error) {
 	account := credentialAttemptKey(u)
-	return h.reserveAttempt(r.Context(), u.ID, account, networkAttemptKey(account, requesterNet(clientIP(r))))
+	return h.reserveAttempt(r.Context(), u.ID, account, networkAttemptKey(account, requesterNet(reqparse.RemoteIP(r))))
 }
 
 // reserveStepUpAttempt counts one password step-up before the password is
