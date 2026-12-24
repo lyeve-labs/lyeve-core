@@ -1241,6 +1241,20 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	return c, nil
 }
 
+// nextUpdatedAt is the expression a write to an existing row stamps
+// updated_at with. A writer that compares updated_at learns that the row moved
+// only when every write leaves a new value. PostgreSQL and MySQL stamp
+// microseconds. SQL Server's clocks can stand still for several milliseconds,
+// SYSUTCDATETIME() too, so a write in the same tick as the one before it takes
+// the stored value plus the 100 ns a DATETIME2(7) resolves.
+func nextUpdatedAt(d dialect.Dialect) string {
+	now := d.NowFunc()
+	if d.Name() != "mssql" {
+		return now
+	}
+	return "CASE WHEN updated_at >= " + now + " THEN DATEADD(NANOSECOND, 100, updated_at) ELSE " + now + " END"
+}
+
 // updateRow writes sets to one row of the caller's tenant and reads it back.
 func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaName, table string, id uuid.UUID, sets []string, args []any, expectedUpdatedAt time.Time) (*domain.Content, error) {
 	d := dialect.Must(s.pool.Engine())
@@ -1262,7 +1276,7 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 	}
 	// A body that changes only links sets no column, and still moves
 	// updated_at, so the entry reads as changed.
-	assign := strings.Join(append(sets, "updated_at = "+d.NowFunc()), ", ")
+	assign := strings.Join(append(sets, "updated_at = "+nextUpdatedAt(d)), ", ")
 
 	if s.pool.Engine() == "postgres" {
 		row, qErr := s.pool.QueryRow(ctx,
@@ -1690,7 +1704,7 @@ func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid
 	}
 	d := dialect.Must(s.pool.Engine())
 	tag, err := s.pool.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET _status = $1, updated_at = `+d.NowFunc()+` WHERE id = $2 AND tenant_id = $3`, table),
+		fmt.Sprintf(`UPDATE %s SET _status = $1, updated_at = `+nextUpdatedAt(d)+` WHERE id = $2 AND tenant_id = $3`, table),
 		status, id, tenant.ID(ctx),
 	)
 	if err != nil {
