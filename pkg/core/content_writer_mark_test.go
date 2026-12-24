@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -146,6 +147,36 @@ func TestScopedHost_UpdateContentAs_MarksPluginName(t *testing.T) {
 	require.NoError(t, sh.UpdateContentAs(ctx, "content", "posts", uuid.New(), map[string]any{"state": "approved"}))
 	require.NoError(t, sh.UpdateContent(ctx, "posts", uuid.New(), map[string]any{"state": "approved"}))
 	assert.Equal(t, []string{"review", "review"}, inner.seen)
+}
+
+// conditionalHost is an editorHost that also compares updated_at.
+type conditionalHost struct {
+	*editorHost
+	plugin string
+	at     time.Time
+}
+
+func (h *conditionalHost) UpdateContentAtAs(ctx context.Context, plugin, _ string, _ uuid.UUID, _ map[string]any, updatedAt time.Time) error {
+	h.plugin, h.at = plugin, updatedAt
+	return h.UpdateContentAs(ctx, "", "", uuid.Nil, nil)
+}
+
+// A conditional update through a plugin's scoped host names that plugin and
+// carries the updated_at on. A host that cannot compare it writes nothing,
+// because a plain update in its place would overwrite the edit it raced.
+func TestScopedHost_UpdateContentAt_NeverWritesWithoutTheComparison(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 123456700, time.UTC)
+	ctx := WithTenantID(context.Background(), "acme")
+	inner := &conditionalHost{editorHost: &editorHost{stubHost: &stubHost{}}}
+	sh := NewScopedHost(NewScopedHost(inner, "review", CapAll), "forms", CapAll)
+	require.NoError(t, sh.UpdateContentAt(ctx, "posts", uuid.New(), map[string]any{"state": "approved"}, at))
+	assert.Equal(t, []string{"review"}, inner.seen)
+	assert.Equal(t, "review", inner.plugin)
+	assert.Equal(t, at, inner.at)
+
+	plain := &editorHost{stubHost: &stubHost{}}
+	require.Error(t, NewScopedHost(plain, "review", CapAll).UpdateContentAt(ctx, "posts", uuid.New(), nil, at))
+	assert.Empty(t, plain.seen)
 }
 
 // A context no scoped writer touched names no plugin, and clearing a named

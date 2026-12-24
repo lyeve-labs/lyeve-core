@@ -1101,13 +1101,45 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 			return cloneContent(cached), nil
 		}
 	}
+	c, err := s.readRow(ctx, sc, schemaName, table, id)
+	if err != nil {
+		return nil, err
+	}
+	// Cache write
+	if s.itemCache != nil && writeTx(ctx) == nil {
+		s.fillItem(ctx, cacheItemKey(tenantID, sc.Name, id), c, gen)
+	}
+	return c, nil
+}
 
+// GetCurrent is GetByID read from the database and never from the item cache,
+// for a caller that compares the row's updated_at with one it holds. A cached
+// row can be older than the one the caller read, and would refuse a write
+// nothing raced.
+func (s *ContentStore) GetCurrent(ctx context.Context, schemaName string, id uuid.UUID) (*domain.Content, error) {
+	var out *domain.Content
+	err := retryOwnTx(ctx, "content get current", func() error {
+		sc, table, err := s.table(ctx, schemaName)
+		if err != nil {
+			return fmt.Errorf("content get: resolve table: %w", err)
+		}
+		out, err = s.readRow(ctx, sc, schemaName, table, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// readRow reads one live row of the caller's tenant from the database.
+func (s *ContentStore) readRow(ctx context.Context, sc *domain.Schema, schemaName, table string, id uuid.UUID) (*domain.Content, error) {
 	row, qErr := s.pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT id, created_at, updated_at,
 		       %s
 		FROM %s r
 		WHERE id = $1 AND tenant_id = $2%s`, dataColumnExpr(s.pool.Engine(), sc, "r"), table, softDeleteWhere(sc)),
-		id, tenantID,
+		id, tenant.ID(ctx),
 	)
 	if qErr != nil {
 		return nil, fmt.Errorf("content get: %w", qErr)
@@ -1118,10 +1150,6 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	}
 	if err != nil {
 		return nil, err
-	}
-	// Cache write
-	if s.itemCache != nil && writeTx(ctx) == nil {
-		s.fillItem(ctx, cacheItemKey(tenantID, sc.Name, id), c, gen)
 	}
 	return c, nil
 }

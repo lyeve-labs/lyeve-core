@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -45,6 +46,13 @@ var (
 type PluginContentEditor interface {
 	UpdateContentAs(ctx context.Context, plugin, schemaName string, id uuid.UUID, data map[string]any) error
 	DeleteContentAs(ctx context.Context, plugin, schemaName string, id uuid.UUID) error
+}
+
+// PluginContentConditionalUpdater is ContentConditionalUpdater on behalf of a
+// named plugin, with the subscribers, the refusals and the one exception
+// PluginContentEditor's update has.
+type PluginContentConditionalUpdater interface {
+	UpdateContentAtAs(ctx context.Context, plugin, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error
 }
 
 // PublishBeforeCreate asks the before_create subscribers of schema whether
