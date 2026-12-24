@@ -51,8 +51,11 @@ func newCompareBound(slots int, wait time.Duration, v passwordVerifier) *compare
 }
 
 // passwordCompares is the one bound every password compare in the engine
-// takes, whichever router serves it.
-var passwordCompares = newCompareBound(runtime.GOMAXPROCS(0), compareWait, hashVerifier{})
+// takes, whichever router serves it. It leaves one of the process's CPUs to
+// the rest of the engine. With a slot for every CPU, compares alone kept every
+// CPU busy, and a read that held a pool connection waited for a CPU to run on,
+// so the pool still filled.
+var passwordCompares = newCompareBound(runtime.GOMAXPROCS(0)-1, compareWait, hashVerifier{})
 
 // verify checks password against hash once a slot is free. It answers
 // errComparesBusy when none frees within the wait.
