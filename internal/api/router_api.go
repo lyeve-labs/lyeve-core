@@ -15,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/debug"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
+	"github.com/lyeve-labs/lyeve-core/internal/metrics"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
@@ -103,7 +104,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	}
 	schemaPresent := func() bool { return !schemaEngineAbsent(contentSchemas) }
 
-	contentStore := newContentStore(pool, contentSchemas, cfg.CacheTTL, cfg.CacheMaxEntries).
+	contentStore := newContentStore(pool, contentSchemas, cfg.CacheTTL, cfg.CacheMaxEntries, cfg.CacheListMaxBytes).
 		WithValueShaper(o.contentValueShaper)
 	// Hand the same instance to the plugin host: a plugin that writes content
 	// must invalidate the very caches these reads are served from.
@@ -319,10 +320,11 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 // passes whatever the store does with a cached row.
 //
 // The kernel's content caches stay in process memory whatever CACHE_DRIVER
-// says. A shared backend would not help: a write flushes the list cache whole,
-// which on a shared backend flushes every key in it. Replicas keep their
-// memory caches coherent through the instance bus.
-func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, maxEntries int) *db.ContentStore {
+// says. A write drops its tenant's lists by key prefix, which a shared backend
+// would have to scan for. Replicas keep their memory caches coherent through
+// the instance bus. The list cache is bounded in bytes, because pages differ
+// in size by their limit and their rows.
+func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, maxEntries int, listMaxBytes int64) *db.ContentStore {
 	cacheCfg := cache.CacheConfig{
 		Driver:     "memory",
 		TTL:        ttl,
@@ -333,10 +335,6 @@ func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, m
 		slog.Error("failed to init item cache; falling back to no-cache", "error", ierr)
 		itemCache = nil
 	}
-	listCache, lerr := cache.New[[]*domain.Content](cacheCfg, "content:list")
-	if lerr != nil {
-		slog.Error("failed to init list cache; falling back to no-cache", "error", lerr)
-		listCache = nil
-	}
-	return db.NewContentStoreWithCache(pool, schemas, itemCache, listCache)
+	listCache := cache.NewMemoryBytes[string, []*domain.Content](listMaxBytes, ttl, db.PageBytes)
+	return db.NewContentStoreWithCache(pool, schemas, itemCache, listCache).OnListCacheRead(metrics.RecordContentListCache)
 }

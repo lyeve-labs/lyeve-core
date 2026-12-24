@@ -783,6 +783,29 @@ func TestLoad_CacheMaxEntries_NonPositive(t *testing.T) {
 	assert.Contains(t, err.Error(), "positive")
 }
 
+// The cached list pages are bounded in bytes, 64 MiB unless set, and a value
+// that is not a positive number fails the boot.
+func TestLoad_CacheListMaxBytes(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/cms")
+	t.Setenv("JWT_SECRET", "test-secret-16+chars!")
+	t.Setenv("ENCRYPTION_KEY", "separate-encryption-key-128-bits-long")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, int64(64<<20), cfg.CacheListMaxBytes)
+
+	t.Setenv("CACHE_LIST_MAX_BYTES", "1048576")
+	cfg, err = config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1<<20), cfg.CacheListMaxBytes)
+
+	for _, v := range []string{"abc", "0", "-1"} {
+		t.Setenv("CACHE_LIST_MAX_BYTES", v)
+		_, err = config.Load()
+		assert.ErrorContains(t, err, "CACHE_LIST_MAX_BYTES", v)
+	}
+}
+
 // TestLoad_MalformedDotenv_Warns verifies that a malformed .env file
 // (not absent: actually present but containing parse errors) produces
 // a stderr warning so operators know their configuration is broken.

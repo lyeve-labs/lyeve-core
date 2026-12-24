@@ -292,12 +292,17 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 	result := make(map[uuid.UUID]*domain.Content, len(ids))
 	var uncached []uuid.UUID
 
-	// Check item cache first.
+	sc, table, err := s.table(ctx, schemaName)
+	if err != nil {
+		return nil, fmt.Errorf("content get by ids: resolve table: %w", err)
+	}
+
+	// Check item cache first, under the name the type is stored under.
 	tenantID := tenant.ID(ctx)
 	gen := s.gen.Load()
 	for _, id := range ids {
 		if s.itemCache != nil && writeTx(ctx) == nil {
-			key := cacheItemKey(tenantID, schemaName, id)
+			key := cacheItemKey(tenantID, sc.Name, id)
 			if cached, ok := s.itemCache.Get(ctx, key); ok {
 				c := cloneContent(cached)
 				if take != nil {
@@ -318,11 +323,6 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 
 	if len(uncached) == 0 {
 		return result, nil
-	}
-
-	sc, table, err := s.table(ctx, schemaName)
-	if err != nil {
-		return nil, fmt.Errorf("content get by ids: resolve table: %w", err)
 	}
 
 	dataExpr := dataColumnExpr(s.pool.Engine(), sc, "r")
@@ -371,7 +371,7 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 			}
 			result[c.ID] = c
 			if s.itemCache != nil && writeTx(ctx) == nil {
-				s.fillItem(ctx, cacheItemKey(tenantID, schemaName, c.ID), c, gen)
+				s.fillItem(ctx, cacheItemKey(tenantID, sc.Name, c.ID), c, gen)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -1192,6 +1192,10 @@ func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uu
 // does not hold refuses the whole set as a validation error naming the field.
 // Another tenant's row is refused exactly as a row nobody holds.
 func (s *ContentStore) SetRelations(ctx context.Context, schemaName string, id uuid.UUID, f domain.SchemaField, targetIDs []uuid.UUID) error {
+	sc, err := s.schema(ctx, schemaName)
+	if err != nil {
+		return fmt.Errorf("set relations: %w", err)
+	}
 	links, err := s.prepareLinks(ctx, schemaName, f, targetIDs)
 	if err != nil {
 		return fmt.Errorf("set relations: %w", err)
@@ -1211,7 +1215,7 @@ func (s *ContentStore) SetRelations(ctx context.Context, schemaName string, id u
 			return err
 		}
 		// A list can filter through the links, so the cached lists go.
-		s.invalidateSchema(ctx, schemaName, id)
+		s.invalidateSchema(ctx, sc.Name, id)
 		return nil
 	})
 }

@@ -593,11 +593,12 @@ func forEachDialectWithSchemas(t *testing.T, setIDs []string, fn func(t *testing
 }
 
 // newTestContentStore is the store an install serves content from, read
-// caches included, at the default CACHE_TTL and CACHE_MAX_ENTRIES. A handler
+// caches included, at the default CACHE_TTL, CACHE_MAX_ENTRIES and
+// CACHE_LIST_MAX_BYTES. A handler
 // test over an uncached store cannot see what a cached row does to a request
 // that shares it.
 func newTestContentStore(pool db.DB, src core.SchemaSource) *db.ContentStore {
-	return newContentStore(pool, src, 60*time.Second, 1000)
+	return newContentStore(pool, src, 60*time.Second, 1000, 64<<20)
 }
 
 // create posts one document to the content route and returns the response.

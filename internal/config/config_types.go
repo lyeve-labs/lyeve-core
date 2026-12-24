@@ -133,8 +133,9 @@ type Config struct {
 	PreStopDrainDelay time.Duration // PRESTOP_DRAIN_SECS (default 5)
 
 	// The engine's own content caches, which stay in process memory.
-	CacheTTL        time.Duration // CACHE_TTL (default 60s)
-	CacheMaxEntries int           // CACHE_MAX_ENTRIES (default 1000)
+	CacheTTL          time.Duration // CACHE_TTL (default 60s)
+	CacheMaxEntries   int           // CACHE_MAX_ENTRIES (default 1000), the cached entries by id
+	CacheListMaxBytes int64         // CACHE_LIST_MAX_BYTES (default 64 MiB), the cached list pages
 
 	// How long a browser and a shared cache may keep an answer of the public
 	// delivery routes.

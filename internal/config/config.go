@@ -506,6 +506,10 @@ func resolveConfig() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	cacheListMaxBytes, err := parseCacheListMaxBytes()
+	if err != nil {
+		return nil, err
+	}
 	deliveryMaxAge, err := parseDeliverySeconds("DELIVERY_MAX_AGE", 60)
 	if err != nil {
 		return nil, err
@@ -583,6 +587,7 @@ func resolveConfig() (*Config, error) {
 		PreStopDrainDelay:                 preStopDrain,
 		CacheTTL:                          cacheTTL,
 		CacheMaxEntries:                   cacheMaxEntries,
+		CacheListMaxBytes:                 cacheListMaxBytes,
 		DeliveryMaxAge:                    deliveryMaxAge,
 		DeliverySharedMaxAge:              deliverySharedMaxAge,
 		DatabaseDriver:                    envOr("DATABASE_DRIVER", db.EngineFromDSN(dbURL)),
@@ -712,6 +717,24 @@ func parseCacheMaxEntries() (int, error) {
 	}
 	if n <= 0 {
 		return 0, fmt.Errorf("CACHE_MAX_ENTRIES must be positive, got %d", n)
+	}
+	return n, nil
+}
+
+// parseCacheListMaxBytes reads the bound in bytes of the cached list pages,
+// which every tenant shares. A count would let a page of a hundred large rows
+// weigh the same as a page of one.
+func parseCacheListMaxBytes() (int64, error) {
+	v := lookup("CACHE_LIST_MAX_BYTES")
+	if v == "" {
+		return 64 << 20, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("CACHE_LIST_MAX_BYTES must be a number: %w", err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("CACHE_LIST_MAX_BYTES must be positive, got %d", n)
 	}
 	return n, nil
 }
