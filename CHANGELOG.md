@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - The release binary links go-chi/chi v5.5.0, which fixes GHSA-j6qf-3m9c-vwj3, a client address its forwarded-header middleware let a caller spoof, and GO-2026-6824, a route context its not-found middleware changed. The engine uses neither middleware. It linked v5.3.2 before.
+- The engine and its release binary require golang.org/x/net v0.64.0, golang.org/x/crypto v0.60.0 and andybalholm/brotli v1.2.7, which fix advisories published against the v0.58.0, v0.56.0 and v1.2.3 they named before.
 
 ### Fixed
 
