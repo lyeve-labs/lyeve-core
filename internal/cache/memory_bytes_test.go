@@ -58,3 +58,26 @@ func TestMemoryBytes_CountsEachEntry(t *testing.T) {
 	}
 	assert.Equal(t, 10, c.ll.Len())
 }
+
+// A value larger than the whole bound is not kept, and it evicts nothing: one
+// oversized page must not empty the cache every tenant shares. A key that
+// held a smaller value before loses it, since that value is out of date.
+func TestMemoryBytes_OversizedSetKeepsTheOthers(t *testing.T) {
+	ctx := context.Background()
+	c := NewMemoryBytes[string, string](3*(1000+entryOverhead), 0, func(v string) int64 { return int64(len(v)) })
+	page := strings.Repeat("x", 1000)
+	for _, k := range []string{"a", "b"} {
+		assert.NoError(t, c.Set(ctx, k, page, 0))
+	}
+
+	assert.NoError(t, c.Set(ctx, "huge", strings.Repeat("x", 10000), 0))
+	assert.NoError(t, c.Set(ctx, "b", strings.Repeat("x", 10000), 0))
+
+	_, ok := c.Get(ctx, "a")
+	assert.True(t, ok, "an oversized value evicts nothing")
+	_, ok = c.Get(ctx, "huge")
+	assert.False(t, ok, "an oversized value is not kept")
+	_, ok = c.Get(ctx, "b")
+	assert.False(t, ok, "the key's earlier value goes")
+	assert.Equal(t, int64(1000+entryOverhead), c.bytes)
+}

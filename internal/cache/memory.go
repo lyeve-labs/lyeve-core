@@ -53,7 +53,8 @@ func NewMemory[K comparable, V any](maxEntries int, defaultTTL time.Duration) *M
 
 // NewMemoryBytes returns a MemoryCache bounded by the bytes its entries hold
 // rather than by their count. size answers what a value holds, and each
-// entry counts entryOverhead more. An entry larger than maxBytes is not kept.
+// entry counts entryOverhead more. An entry larger than maxBytes is not kept
+// and evicts nothing.
 func NewMemoryBytes[K comparable, V any](maxBytes int64, defaultTTL time.Duration, size func(V) int64) *MemoryCache[K, V] {
 	c := NewMemory[K, V](math.MaxInt, defaultTTL)
 	c.maxBytes, c.size = maxBytes, size
@@ -96,6 +97,15 @@ func (c *MemoryCache[K, V]) Set(_ context.Context, key K, value V, ttl time.Dura
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// A value larger than the whole bound would evict every other entry and
+	// then itself. It is not kept, and the key's earlier value goes with it.
+	if c.maxBytes > 0 && size > c.maxBytes {
+		if el, ok := c.items[key]; ok {
+			c.remove(el)
+		}
+		return nil
+	}
 
 	if ttl == 0 {
 		ttl = c.defaultTTL
