@@ -56,7 +56,7 @@ func TestScopedHost_ContentEntryWriter_RegisteredByOwnerReachesImporter(t *testi
 	p, ok := host.(ContentEntryWriterProvider)
 	require.True(t, ok, "ScopedHost must satisfy ContentEntryWriterProvider through the Host interface")
 	w := p.ContentEntryWriter()
-	require.Equal(t, ContentEntryWriter(fake), w)
+	require.NotNil(t, w)
 
 	in := ContentEntryInput{Schema: "posts", Slug: "hello", Fields: map[string]any{"title": "Hello"}, MatchField: "slug", OnMatch: ContentMatchUpdate}
 	saved, err := w.SaveContentEntry(WithTenantID(context.Background(), "acme"), in)

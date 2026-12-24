@@ -262,6 +262,9 @@ func (r *Registry) RunSystem(ctx context.Context, event string, data map[string]
 		all = append(all, entry.fn)
 	}
 
+	// A handler is not the plugin whose request published the event, as a
+	// subscriber in Run is not.
+	ctx = core.WithoutContentWriterPlugin(ctx)
 	for _, fn := range all {
 		if err := fn(ctx, data); err != nil {
 			return fmt.Errorf("system event %s: %w", event, err)
@@ -309,6 +312,9 @@ func (r *Registry) Run(ctx context.Context, event Event) error {
 	all = append(all, specificFns...)
 	r.mu.RUnlock()
 
+	// A subscriber is not the plugin whose write it hears, so it never
+	// carries that plugin's name into a write of its own.
+	ctx = core.WithoutContentWriterPlugin(ctx)
 	for _, fn := range all {
 		if err := fn(ctx, event); err != nil {
 			return fmt.Errorf("hook %s/%s: %w", event.Schema, event.Type, err)
