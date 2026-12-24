@@ -302,43 +302,54 @@ var mysqlShared struct {
 	ready readyQueue
 }
 
+// mysqlStartupWait bounds how long the shared MySQL container may take to
+// initialize its data directory and start listening.
+const mysqlStartupWait = 90 * time.Second
+
+// mysqlContainerOptions are the options the shared MySQL container starts
+// with. The wait names its deadline, because a combined wait without one
+// stops after a minute, whatever timeout its condition carries.
+func mysqlContainerOptions() []testcontainers.ContainerCustomizer {
+	return []testcontainers.ContainerCustomizer{
+		mysql.WithDatabase("lyeve_test"),
+		mysql.WithUsername("lyeve"),
+		mysql.WithPassword("secret"),
+		// Use utf8mb4_unicode_ci, the collation plugin migrations name.
+		// Those plugins join against sys_ tables created by the server
+		// default, and a stock mysql:8 defaults to utf8mb4_0900_ai_ci, so
+		// the joins would fail in the harness with "illegal mix of
+		// collations". That would be coverage lost to the harness rather
+		// than a product fault.
+		//
+		// Every test creates a database and runs every migration in it,
+		// and InnoDB writes each DDL statement to disk before it returns,
+		// so the suite waited on fsync rather than on MySQL. The data
+		// directory lives in memory and the server skips the flushes and
+		// the binary log. A test database is thrown away when its test
+		// ends, so nothing that durability protects is lost.
+		testcontainers.WithCmd(
+			"--character-set-server=utf8mb4",
+			"--collation-server=utf8mb4_unicode_ci",
+			"--innodb-flush-log-at-trx-commit=0",
+			"--innodb-doublewrite=OFF",
+			"--sync-binlog=0",
+			"--skip-log-bin",
+		),
+		testcontainers.WithTmpfs(map[string]string{"/var/lib/mysql": "rw"}),
+		testcontainers.WithWaitStrategyAndDeadline(mysqlStartupWait,
+			wait.ForLog("port: 3306  MySQL Community Server").
+				WithStartupTimeout(mysqlStartupWait),
+		),
+	}
+}
+
 func ensureMySQL(t *testing.T) {
 	t.Helper()
 	testdialect.Require(t, "mysql")
 	mysqlShared.once.Do(func() {
 		ctx := context.Background()
 		mysqlShared.ctr, mysqlShared.err = mysql.Run(ctx,
-			containerImage("MYSQL", "mysql:8"),
-			mysql.WithDatabase("lyeve_test"),
-			mysql.WithUsername("lyeve"),
-			mysql.WithPassword("secret"),
-			// Use utf8mb4_unicode_ci, the collation plugin migrations name.
-			// Those plugins join against sys_ tables created by the server
-			// default, and a stock mysql:8 defaults to utf8mb4_0900_ai_ci, so
-			// the joins would fail in the harness with "illegal mix of
-			// collations". That would be coverage lost to the harness rather
-			// than a product fault.
-			//
-			// Every test creates a database and runs every migration in it,
-			// and InnoDB writes each DDL statement to disk before it returns,
-			// so the suite waited on fsync rather than on MySQL. The data
-			// directory lives in memory and the server skips the flushes and
-			// the binary log. A test database is thrown away when its test
-			// ends, so nothing that durability protects is lost.
-			testcontainers.WithCmd(
-				"--character-set-server=utf8mb4",
-				"--collation-server=utf8mb4_unicode_ci",
-				"--innodb-flush-log-at-trx-commit=0",
-				"--innodb-doublewrite=OFF",
-				"--sync-binlog=0",
-				"--skip-log-bin",
-			),
-			testcontainers.WithTmpfs(map[string]string{"/var/lib/mysql": "rw"}),
-			testcontainers.WithWaitStrategy(
-				wait.ForLog("port: 3306  MySQL Community Server").
-					WithStartupTimeout(90*time.Second),
-			),
-		)
+			containerImage("MYSQL", "mysql:8"), mysqlContainerOptions()...)
 		if mysqlShared.err != nil {
 			return
 		}
