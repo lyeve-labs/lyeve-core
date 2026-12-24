@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- The release binary links go-chi/chi v5.5.0, which fixes GHSA-j6qf-3m9c-vwj3, a client address its forwarded-header middleware let a caller spoof, and GO-2026-6824, a route context its not-found middleware changed. The engine uses neither middleware. It linked v5.3.2 before.
+
 ## [0.69.2] - 2026-12-23
 
 ### Fixed
