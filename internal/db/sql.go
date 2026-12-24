@@ -107,7 +107,7 @@ func (s *sqlDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, er
 		}
 		return rows, err
 	}
-	rows, err := onPoolConn(ctx, s.db, true, func(c *sql.Conn) (*sql.Rows, error) {
+	rows, err := onPoolConn(ctx, s.db, true, func(c runner) (*sql.Rows, error) {
 		return c.QueryContext(ctx, q, args...)
 	})
 	if err != nil {
@@ -138,7 +138,7 @@ func (s *sqlDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, er
 		}
 		return res, err
 	}
-	res, err := onPoolConn(ctx, s.db, false, func(c *sql.Conn) (sql.Result, error) {
+	res, err := onPoolConn(ctx, s.db, false, func(c runner) (sql.Result, error) {
 		return c.ExecContext(ctx, q, args...)
 	})
 	if err != nil {
@@ -282,7 +282,7 @@ func (r *readOnlyQuerier) Query(ctx context.Context, q string, args ...any) (*sq
 		}
 		return rows, err
 	}
-	rows, err := onPoolConn(ctx, r.db, true, func(c *sql.Conn) (*sql.Rows, error) {
+	rows, err := onPoolConn(ctx, r.db, true, func(c runner) (*sql.Rows, error) {
 		return c.QueryContext(ctx, q, args...)
 	})
 	if err != nil {
@@ -307,7 +307,7 @@ func tenantConn(ctx context.Context) (*sql.Conn, error) {
 // acquire bound. A refused acquire is returned as the error, and a query
 // error stays on the row for Scan to report, as it does on the pool.
 func queryRowOnPool(ctx context.Context, pool *sql.DB, q string, args []any) (*sql.Row, error) {
-	return onPoolConn(ctx, pool, true, func(c *sql.Conn) (*sql.Row, error) {
+	return onPoolConn(ctx, pool, true, func(c runner) (*sql.Row, error) {
 		row := c.QueryRowContext(ctx, q, args...)
 		if err := row.Err(); errors.Is(err, driver.ErrBadConn) {
 			return row, err
@@ -319,7 +319,7 @@ func queryRowOnPool(ctx context.Context, pool *sql.DB, q string, args []any) (*s
 // beginOnPool starts a transaction on a connection borrowed under the acquire
 // bound. The connection returns to the pool when the transaction ends.
 func beginOnPool(ctx context.Context, pool *sql.DB, opts *sql.TxOptions) (*sql.Tx, error) {
-	return onPoolConn(ctx, pool, true, func(c *sql.Conn) (*sql.Tx, error) {
+	return onPoolConn(ctx, pool, true, func(c runner) (*sql.Tx, error) {
 		return c.BeginTx(ctx, opts)
 	})
 }
@@ -327,7 +327,7 @@ func beginOnPool(ctx context.Context, pool *sql.DB, opts *sql.TxOptions) (*sql.T
 // pingOnPool checks the database on a connection borrowed under the acquire
 // bound.
 func pingOnPool(ctx context.Context, pool *sql.DB) error {
-	_, err := onPoolConn(ctx, pool, false, func(c *sql.Conn) (struct{}, error) {
+	_, err := onPoolConn(ctx, pool, false, func(c runner) (struct{}, error) {
 		return struct{}{}, c.PingContext(ctx)
 	})
 	return err

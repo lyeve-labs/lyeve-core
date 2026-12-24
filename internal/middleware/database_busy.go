@@ -29,6 +29,11 @@ func databaseBusy(bound time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx, scope := engine.WithAcquireScope(r.Context(), bound)
+			// Work the handler leaves running, on a context it derived
+			// with context.WithoutCancel, outlives the answer. It is
+			// neither bounded by the request's terms nor refused for the
+			// request's refusal.
+			defer scope.End()
 			r = r.WithContext(ctx)
 			next.ServeHTTP(&busyWriter{ResponseWriter: w, r: r, scope: scope}, r)
 		})

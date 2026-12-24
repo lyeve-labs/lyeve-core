@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -138,4 +139,53 @@ func TestDatabaseBusy_BoundsAtTheLimit(t *testing.T) {
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/content", nil))
 	require.Equal(t, db.AcquireWaitLimit, got)
+}
+
+// A handler that leaves a write running after it answers, on a context it
+// derived from the request's with context.WithoutCancel, gets that write
+// through even when the pool refused the request. The write waits for a
+// connection on its own terms once the handler has returned.
+func TestDatabaseBusy_WriteAfterTheHandlerReturnsLands(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	dialects := []struct {
+		name string
+		open func(*testing.T, int) db.DB
+	}{
+		{"postgres", testdb.PostgresWithMaxConns},
+		{"mysql", testdb.MySQLWithMaxConns},
+		{"mssql", testdb.MSSQLWithMaxConns},
+	}
+	for _, d := range dialects {
+		t.Run(d.name, func(t *testing.T) {
+			if !testdb.ShouldTest(d.name) {
+				t.Skipf("%s not enabled", d.name)
+			}
+			pool := d.open(t, 1)
+			_, err := pool.Exec(context.Background(), "CREATE TABLE late_rows (n INT)")
+			require.NoError(t, err)
+			held, err := pool.SQLDB().Conn(context.Background())
+			require.NoError(t, err)
+
+			var later context.Context
+			h := databaseBusy(200 * time.Millisecond)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				later = context.WithoutCancel(r.Context())
+				_, err := pool.Exec(r.Context(), "SELECT 1")
+				httpx.StoreError(w, r, err, "failed")
+			}))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/content", nil))
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+			time.AfterFunc(300*time.Millisecond, func() { _ = held.Close() })
+			_, err = pool.Exec(later, "INSERT INTO late_rows (n) VALUES ($1)", 1)
+			require.NoError(t, err)
+			var n int
+			row, err := pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM late_rows")
+			require.NoError(t, err)
+			require.NoError(t, row.Scan(&n))
+			assert.Equal(t, 1, n)
+		})
+	}
 }

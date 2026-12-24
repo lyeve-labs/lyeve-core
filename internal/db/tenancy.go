@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/sqlx"
 	mssql "github.com/microsoft/go-mssqldb"
 )
@@ -633,7 +635,58 @@ func (l *LazyTenantConn) Acquired() *sql.Conn {
 	return l.conn
 }
 
+// Release resets the tenant state of the connection Acquire took and hands
+// it back to the pool. It does nothing when no connection was taken.
+func (l *LazyTenantConn) Release(tenant string) {
+	conn := l.Acquired()
+	if conn == nil {
+		return
+	}
+	// Bounded context for cleanup so it runs even when the work's context
+	// was canceled.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := l.tenancy.Reset(ctx, conn); err != nil {
+		// Close does not close anything: it hands the connection back to the
+		// pool with its session state intact. A reset that failed leaves
+		// search_path (or the selected database) still naming this tenant,
+		// so the next borrower reads that tenant's rows under its own
+		// credential, and nothing would notice.
+		//
+		// Returning ErrBadConn from Raw is what keeps it out of the pool:
+		// database/sql closes a connection marked bad rather than reusing it.
+		// Losing a connection is the cheap outcome.
+		slog.ErrorContext(ctx, "tenant isolation reset failed, so the connection is discarded rather than returned to the pool",
+			"err", err, "tenant", tenant)
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+	_ = conn.Close() // err suppressed: best-effort cleanup
+}
+
 type lazyTenantConnKey struct{}
+
+func init() { engine.SetSessionDetacher(detachSession) }
+
+// detachSession takes the request's tenant session off ctx for work that
+// outlives the request. The request closes its session when it returns, and
+// the session keeps a refusal it met for the rest of the request, so work
+// that kept it would query a closed connection or get that refusal back.
+// With own set, ctx gets a fresh lazy session on the same pool and tenancy,
+// which release closes.
+func detachSession(ctx context.Context, own bool) (context.Context, func()) {
+	lc := LazyTenantConnFromCtx(ctx)
+	if lc == nil && TenantConn(ctx) == nil {
+		return ctx, func() {}
+	}
+	ctx = context.WithValue(ctx, tenantConnKey{}, (*sql.Conn)(nil))
+	ctx = context.WithValue(ctx, lazyTenantConnKey{}, (*LazyTenantConn)(nil))
+	if !own || lc == nil {
+		return ctx, func() {}
+	}
+	fresh := NewLazyTenantConn(lc.db, lc.tenancy)
+	tenant := core.TenantIDFromCtx(ctx)
+	return WithLazyTenantConn(ctx, fresh), func() { fresh.Release(tenant) }
+}
 
 // WithLazyTenantConn returns ctx carrying lc. Downstream DB methods use
 // LazyTenantConnFromCtx to lazily acquire a tenant-isolated conn.

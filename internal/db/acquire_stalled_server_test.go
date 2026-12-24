@@ -96,3 +96,25 @@ func TestAcquire_StalledServerRefusesWithinTheBound(t *testing.T) {
 		})
 	}
 }
+
+// A dial on a pool with room is not a wait in the queue. While the shedder
+// shortens a request's bound, a slow dial still gets the request's own
+// bound, and its time stays out of the shedder's signal.
+func TestAcquire_ShedBoundSparesADial(t *testing.T) {
+	addr := stalledServer(t)
+	pool := openStalledPool(t, "postgres", "postgres://u:p@"+addr+"/d?sslmode=disable")
+	const limit = 300 * time.Millisecond
+	ctx, scope := engine.WithAcquireScope(context.Background(), limit)
+	scope.Shed(20 * time.Millisecond)
+	TakeAcquireWaits()
+
+	start := time.Now()
+	_, err := pool.QueryRow(ctx, "SELECT 1")
+	elapsed := time.Since(start)
+
+	require.ErrorIs(t, err, core.ErrDatabaseBusy)
+	assert.GreaterOrEqual(t, elapsed, limit)
+	w := TakeAcquireWaits()
+	assert.Zero(t, w.Ended, "a dial is not a queued wait")
+	assert.Zero(t, w.Waiting)
+}

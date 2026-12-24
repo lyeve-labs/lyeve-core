@@ -97,7 +97,7 @@ func NewDBCollector(stats func() DBStats) *DBCollector {
 		),
 		acquireRefused: prometheus.NewDesc(
 			"lyeve_db_pool_acquire_refused_total",
-			"Total number of requests refused with 503 because no connection came free within the wait bound.",
+			"Total number of requests whose database acquire was refused because no connection came free within the wait bound.",
 			labels, nil,
 		),
 		utilizationRatio: prometheus.NewDesc(

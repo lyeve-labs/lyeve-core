@@ -91,6 +91,16 @@ func recordWait(d time.Duration) {
 	}
 }
 
+// requestScope returns the acquire scope of the request ctx belongs to, or
+// nil when ctx is outside a request or its handler has returned.
+func requestScope(ctx context.Context) *engine.AcquireScope {
+	scope := engine.AcquireScopeFrom(ctx)
+	if scope == nil || scope.Ended() {
+		return nil
+	}
+	return scope
+}
+
 // acquireConn takes a connection from pool. Inside a request it waits at most
 // the bound of the request's scope, and outside one as long as ctx allows.
 // The bound applies to the wait alone: the connection it returns carries no
@@ -100,23 +110,37 @@ func recordWait(d time.Duration) {
 // because a pool with room dials a new connection under the same context, and
 // the MySQL and SQL Server drivers answer a canceled dial with errors of their
 // own.
+//
+// Only an acquire that found every connection in use is a wait in the queue.
+// One that found room takes an idle connection or dials a new one, and the
+// dial's time says how slow the database answers a new session, not that
+// requests queue. So only the first kind feeds the shedder's signal, and the
+// shedder's short bound applies to it alone: a dial keeps the request's own
+// bound. Pending dials count as in use, so a database that stalls every dial
+// fills the pool and the acquires behind them are queued ones.
 func acquireConn(ctx context.Context, pool *sql.DB) (*sql.Conn, error) {
-	scope := engine.AcquireScopeFrom(ctx)
+	scope := requestScope(ctx)
 	if scope == nil {
 		return pool.Conn(ctx)
 	}
 	if scope.Refused() {
 		return nil, fmt.Errorf("%w: refused earlier in this request", core.ErrDatabaseBusy)
 	}
-	bound := scope.Bound()
+	st := pool.Stats()
+	queued := st.MaxOpenConnections > 0 && st.InUse >= st.MaxOpenConnections
+	bound := scope.Limit()
+	if queued {
+		bound = scope.Bound()
+		waitWaiting.Add(1)
+	}
 	actx, cancel := context.WithTimeoutCause(ctx, bound, errAcquireBound)
 	defer cancel()
-	waitWaiting.Add(1)
 	start := time.Now()
 	conn, err := pool.Conn(actx)
-	waited := time.Since(start)
-	waitWaiting.Add(-1)
-	recordWait(waited)
+	if queued {
+		waitWaiting.Add(-1)
+		recordWait(time.Since(start))
+	}
 	if err == nil {
 		return conn, nil
 	}
@@ -144,14 +168,30 @@ func countRefusal(bound time.Duration) {
 	}
 }
 
-// onPoolConn runs fn on a connection acquireConn took from pool.
+// runner is what a statement runs on: the pool itself, or one connection
+// taken from it.
+type runner interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+	PingContext(ctx context.Context) error
+}
+
+// onPoolConn runs fn on pool, inside a request on a connection acquireConn
+// took from it under the request's bound.
 //
-// held says whether fn's result goes on using the connection, as rows, a row
-// or a transaction do. Such a connection returns to the pool once that result
-// is closed, and any other returns when fn does. A statement the driver
-// refused on a dead connection before sending it runs again on another, as
-// database/sql does.
-func onPoolConn[T any](ctx context.Context, pool *sql.DB, held bool, fn func(*sql.Conn) (T, error)) (T, error) {
+// Outside a request fn runs on the pool itself, which acquires, retries a
+// dead connection and releases as database/sql always has, at no cost over
+// it. Inside one, held says whether fn's result goes on using the
+// connection, as rows, a row or a transaction do. Such a connection returns
+// to the pool once that result is closed, and any other returns when fn
+// does. A statement the driver refused on a dead connection before sending
+// it runs again on another, as database/sql does.
+func onPoolConn[T any](ctx context.Context, pool *sql.DB, held bool, fn func(runner) (T, error)) (T, error) {
+	if requestScope(ctx) == nil {
+		return fn(pool)
+	}
 	for attempt := 0; ; attempt++ {
 		conn, err := acquireConn(ctx, pool)
 		if err != nil {

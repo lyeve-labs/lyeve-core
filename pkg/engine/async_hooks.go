@@ -140,10 +140,13 @@ func (e *AsyncHookExecutor) Run(ctx context.Context, name string, hc HookContext
 	// went away while its hook was still queued would have that hook dropped and
 	// counted, which is the opposite of what this executor promises one line
 	// above. Values carry across Detach, so the tenant, user and trace
-	// identity are unchanged. The request's acquire scope does not: a hook
-	// waits for a connection on its own terms, and a refusal it meets is not
-	// charged to the request.
-	detached := Detach(ctx)
+	// identity are unchanged. The request's acquire scope and database
+	// session do not: a hook waits for a connection on its own terms, a
+	// refusal it meets is not charged to the request, and a refusal the
+	// request met is not handed to the hook. The hook opens a tenant session
+	// of its own on first use, closed when it returns. A hook that never runs
+	// never opens one, so the paths that drop it have nothing to close.
+	detached, release := DetachTask(ctx)
 
 	// The timeout is created inside the closure so it lives for the lifetime
 	// of the async task, not the lifetime of this Run call. The inner detach
@@ -152,8 +155,9 @@ func (e *AsyncHookExecutor) Run(ctx context.Context, name string, hc HookContext
 	// deadline, so a hook that cannot start in time is dropped and counted
 	// rather than parked forever.
 	_, accepted := e.pool.submit(detached, func(taskCtx context.Context) error {
-		hookCtx, cancel := context.WithTimeout(Detach(taskCtx), e.Timeout())
+		hookCtx, cancel := context.WithTimeout(context.WithoutCancel(taskCtx), e.Timeout())
 		defer cancel()
+		defer release()
 
 		if err := e.workers.Acquire(hookCtx); err != nil {
 			e.queue.Release()

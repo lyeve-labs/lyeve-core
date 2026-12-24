@@ -312,6 +312,7 @@ func Backpressure(cfg BackpressureConfig) (BackpressureResult, error) {
 			if queueStanding.Load() && !warming {
 				ctx, scope := engine.WithAcquireScope(r.Context(), db.AcquireWaitLimit)
 				scope.Shed(cfg.ShedWait)
+				defer scope.End()
 				r = r.WithContext(ctx)
 			}
 

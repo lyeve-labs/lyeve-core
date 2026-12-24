@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,9 +183,18 @@ func TestAcquire_NoScopeWaitsPastTheBound(t *testing.T) {
 	})
 }
 
+// countingTenancy isolates nothing and counts what the session did, so a
+// test sees a hook open its own tenant session and close it.
+type countingTenancy struct{ applied, reset atomic.Int64 }
+
+func (c *countingTenancy) Apply(context.Context, *sql.Conn) error { c.applied.Add(1); return nil }
+func (c *countingTenancy) Reset(context.Context, *sql.Conn) error { c.reset.Add(1); return nil }
+
 // A hook queued by a request that the shedder already refused runs on its
 // own terms: it outlives the request, waits past the request's short bound
-// for a connection, and writes its row.
+// for a connection, and writes its row. The request's tenant session keeps
+// the refusal for the rest of the request, so the hook opens a session of
+// its own, and closes it when it returns.
 func TestAcquire_HookFromAShedRequestWritesItsRow(t *testing.T) {
 	poolsOfSize(t, 1, func(t *testing.T, pool db.DB, _ string) {
 		_, err := pool.Exec(context.Background(), "CREATE TABLE hook_rows (n INT)")
@@ -196,7 +206,9 @@ func TestAcquire_HookFromAShedRequestWritesItsRow(t *testing.T) {
 		require.True(t, hooks.Enabled())
 
 		release := holdAll(t, pool, 1)
-		ctx, scope := engine.WithAcquireScope(context.Background(), db.AcquireWaitLimit)
+		tenancy := &countingTenancy{}
+		ctx := db.WithLazyTenantConn(core.WithTenantID(context.Background(), "acme"), db.NewLazyTenantConn(pool.SQLDB(), tenancy))
+		ctx, scope := engine.WithAcquireScope(ctx, db.AcquireWaitLimit)
 		scope.Shed(50 * time.Millisecond)
 		_, err = pool.Exec(ctx, "SELECT 1")
 		require.ErrorIs(t, err, core.ErrDatabaseBusy)
@@ -221,6 +233,29 @@ func TestAcquire_HookFromAShedRequestWritesItsRow(t *testing.T) {
 		require.NoError(t, row.Scan(&n))
 		assert.Equal(t, 1, n)
 		assert.True(t, scope.Refused(), "the request's own refusal stands")
+		assert.Equal(t, int64(1), tenancy.applied.Load(), "the hook opened its own tenant session")
+		assert.Eventually(t, func() bool { return tenancy.reset.Load() == 1 }, 5*time.Second, 10*time.Millisecond,
+			"the hook's session is closed when it returns")
+	})
+}
+
+// The acquires of a request feed the shedder's signal only when they found
+// every connection in use.
+func TestAcquire_WaitSignalCountsOnlyQueuedAcquires(t *testing.T) {
+	poolsOfSize(t, 2, func(t *testing.T, pool db.DB, _ string) {
+		ctx, _ := engine.WithAcquireScope(context.Background(), testBound)
+		db.TakeAcquireWaits()
+		_, err := pool.Exec(ctx, "SELECT 1")
+		require.NoError(t, err)
+		assert.Zero(t, db.TakeAcquireWaits().Ended, "a pool with room queues nothing")
+
+		holdAll(t, pool, 2)
+		ctx, _ = engine.WithAcquireScope(context.Background(), testBound)
+		_, err = pool.Exec(ctx, "SELECT 1")
+		require.ErrorIs(t, err, core.ErrDatabaseBusy)
+		w := db.TakeAcquireWaits()
+		assert.Equal(t, int64(1), w.Ended)
+		assert.GreaterOrEqual(t, w.Shortest, testBound)
 	})
 }
 
