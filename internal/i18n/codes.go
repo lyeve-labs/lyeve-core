@@ -88,6 +88,9 @@ const (
 	// CodeSignInBusy tells a client its password was not checked because the
 	// engine had no capacity to check it. It comes with Retry-After.
 	CodeSignInBusy Code = "AUTH_SIGN_IN_BUSY"
+	// CodeDatabaseBusy tells a client no database connection came free in
+	// time to serve its request. It comes with Retry-After.
+	CodeDatabaseBusy Code = "DATABASE_BUSY"
 
 	// Validation
 	CodeValidationRequired       Code = "VALIDATION_REQUIRED"

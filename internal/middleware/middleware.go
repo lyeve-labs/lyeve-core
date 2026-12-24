@@ -16,7 +16,6 @@ package middleware
 import (
 	"context"
 	"crypto/subtle"
-	"database/sql/driver"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -573,32 +572,7 @@ func TenancyConn(database db.DB, tenancy db.Tenancy) func(http.Handler) http.Han
 			ctx := r.Context()
 			lc := db.NewLazyTenantConn(database.SQLDB(), tenancy)
 			ctx = db.WithLazyTenantConn(ctx, lc)
-			defer func() {
-				conn := lc.Acquired()
-				if conn == nil {
-					return // never touched DB: nothing to clean up
-				}
-				// Bounded context for cleanup so it runs even when the
-				// request context was canceled mid-handler.
-				resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				if err := tenancy.Reset(resetCtx, conn); err != nil {
-					// Close does not close anything: it hands the connection
-					// back to the pool with its session state intact. A reset
-					// that failed leaves search_path (or the selected database)
-					// still naming this tenant, so the next request to borrow
-					// this connection reads that tenant's rows under its own
-					// credential, and nothing in the request path would notice.
-					//
-					// Returning ErrBadConn from Raw is what keeps it out of the
-					// pool: database/sql closes a connection marked bad rather
-					// than reusing it. Losing a connection is the cheap outcome.
-					slog.ErrorContext(resetCtx, "tenant isolation reset failed - discarding the connection rather than returning it to the pool",
-						"err", err, "tenant", TenantIDFromContext(r.Context()))
-					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-				}
-				_ = conn.Close() // err suppressed: best-effort cleanup in defer
-			}()
+			defer lc.Release(TenantIDFromContext(r.Context()))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

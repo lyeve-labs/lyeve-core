@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 
@@ -81,7 +82,7 @@ func (s *sqlDB) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, 
 	if conn != nil {
 		return conn.QueryRowContext(ctx, q, args...), nil
 	}
-	return s.db.QueryRowContext(ctx, q, args...), nil
+	return queryRowOnPool(ctx, s.db, q, args)
 }
 
 func (s *sqlDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
@@ -106,7 +107,9 @@ func (s *sqlDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, er
 		}
 		return rows, err
 	}
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := onPoolConn(ctx, s.db, true, func(c runner) (*sql.Rows, error) {
+		return c.QueryContext(ctx, q, args...)
+	})
 	if err != nil {
 		tracing.RecordError(span, err)
 	}
@@ -135,7 +138,9 @@ func (s *sqlDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, er
 		}
 		return res, err
 	}
-	res, err := s.db.ExecContext(ctx, q, args...)
+	res, err := onPoolConn(ctx, s.db, false, func(c runner) (sql.Result, error) {
+		return c.ExecContext(ctx, q, args...)
+	})
 	if err != nil {
 		tracing.RecordError(span, err)
 	}
@@ -155,7 +160,7 @@ func (s *sqlDB) Begin(ctx context.Context) (*sql.Tx, error) {
 	if conn != nil {
 		return conn.BeginTx(ctx, nil)
 	}
-	return s.db.BeginTx(ctx, nil)
+	return beginOnPool(ctx, s.db, nil)
 }
 
 // BeginIsolated starts a transaction at the given isolation level, on the
@@ -190,12 +195,12 @@ func (s *sqlDB) BeginIsolated(ctx context.Context, level sql.IsolationLevel) (*s
 	if conn != nil {
 		return conn.BeginTx(ctx, opts)
 	}
-	return s.db.BeginTx(ctx, opts)
+	return beginOnPool(ctx, s.db, opts)
 }
 
-func (s *sqlDB) Conn(ctx context.Context) (*sql.Conn, error) { return s.db.Conn(ctx) }
+func (s *sqlDB) Conn(ctx context.Context) (*sql.Conn, error) { return acquireConn(ctx, s.db) }
 
-func (s *sqlDB) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+func (s *sqlDB) Ping(ctx context.Context) error { return pingOnPool(ctx, s.db) }
 
 // Close closes the replica pool too, when ConnectReplica opened one.
 func (s *sqlDB) Close() error {
@@ -218,7 +223,7 @@ func (s *sqlDB) QuerierRO(ctx context.Context) (ReadOnlyQuerier, error) {
 	if rp == nil {
 		rp = s.db
 	}
-	if err := rp.PingContext(ctx); err != nil {
+	if err := pingOnPool(ctx, rp); err != nil {
 		return nil, fmt.Errorf("read replica ping: %w", err)
 	}
 	return &readOnlyQuerier{db: rp, dialect: s.dialect, dbTracer: s.dbTracer, dbName: s.dbName}, nil
@@ -259,7 +264,7 @@ func (r *readOnlyQuerier) QueryRow(ctx context.Context, q string, args ...any) (
 	if conn != nil {
 		return conn.QueryRowContext(ctx, q, args...), nil
 	}
-	return r.db.QueryRowContext(ctx, q, args...), nil
+	return queryRowOnPool(ctx, r.db, q, args)
 }
 
 func (r *readOnlyQuerier) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
@@ -277,7 +282,9 @@ func (r *readOnlyQuerier) Query(ctx context.Context, q string, args ...any) (*sq
 		}
 		return rows, err
 	}
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := onPoolConn(ctx, r.db, true, func(c runner) (*sql.Rows, error) {
+		return c.QueryContext(ctx, q, args...)
+	})
 	if err != nil {
 		tracing.RecordError(span, err)
 	}
@@ -294,4 +301,34 @@ func tenantConn(ctx context.Context) (*sql.Conn, error) {
 		return nil, nil // no tenant scope: use pool directly
 	}
 	return lc.Acquire(ctx)
+}
+
+// queryRowOnPool runs a single-row query on a connection borrowed under the
+// acquire bound. A refused acquire is returned as the error, and a query
+// error stays on the row for Scan to report, as it does on the pool.
+func queryRowOnPool(ctx context.Context, pool *sql.DB, q string, args []any) (*sql.Row, error) {
+	return onPoolConn(ctx, pool, true, func(c runner) (*sql.Row, error) {
+		row := c.QueryRowContext(ctx, q, args...)
+		if err := row.Err(); errors.Is(err, driver.ErrBadConn) {
+			return row, err
+		}
+		return row, nil
+	})
+}
+
+// beginOnPool starts a transaction on a connection borrowed under the acquire
+// bound. The connection returns to the pool when the transaction ends.
+func beginOnPool(ctx context.Context, pool *sql.DB, opts *sql.TxOptions) (*sql.Tx, error) {
+	return onPoolConn(ctx, pool, true, func(c runner) (*sql.Tx, error) {
+		return c.BeginTx(ctx, opts)
+	})
+}
+
+// pingOnPool checks the database on a connection borrowed under the acquire
+// bound.
+func pingOnPool(ctx context.Context, pool *sql.DB) error {
+	_, err := onPoolConn(ctx, pool, false, func(c runner) (struct{}, error) {
+		return struct{}{}, c.PingContext(ctx)
+	})
+	return err
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
@@ -270,7 +271,7 @@ func applyStoredConfig(ctx context.Context, store *db.PluginConfigStore, reloade
 	// Detached from the request: a plugin rebuilding a client should not be
 	// canceled because the operator's browser gave up on the response, and the
 	// save has already been committed either way.
-	reloaded, errs := reloader.ReloadConfig(context.WithoutCancel(ctx))
+	reloaded, errs := reloader.ReloadConfig(engine.Detach(ctx))
 	for _, err := range errs {
 		slog.ErrorContext(ctx, "plugin kept its previous configuration after a reload failure", "err", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/sys/unix"
 )
@@ -171,7 +172,7 @@ func (c *probeCache) get(ctx context.Context, maxAge time.Duration, eval func(co
 // detachProbeContext keeps ctx's values and deadline and drops its
 // cancellation.
 func detachProbeContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	base := context.WithoutCancel(ctx)
+	base := engine.Detach(ctx)
 	if deadline, ok := ctx.Deadline(); ok {
 		return context.WithDeadline(base, deadline)
 	}

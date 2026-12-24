@@ -12,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // bpOKHandler returns an http.Handler that writes 200 OK.
@@ -84,10 +87,9 @@ func TestBackpressure_HealthBypass(t *testing.T) {
 
 func TestBackpressure_GlobalConcurrencyCap(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           3,
-		TenantQuotaPct:        1.0, // each tenant gets ceil(3*1.0)=3 slots
-		RetryAfterSeconds:     2,
-		PoolPressureThreshold: 1.0, // disable pool pressure
+		MaxInflight:       3,
+		TenantQuotaPct:    1.0, // each tenant gets ceil(3*1.0)=3 slots
+		RetryAfterSeconds: 2,
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
@@ -140,9 +142,8 @@ func TestBackpressure_GlobalConcurrencyCap(t *testing.T) {
 
 func TestBackpressure_GlobalConcurrency_Stats(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           5,
-		TenantQuotaPct:        1.0,
-		PoolPressureThreshold: 1.0,
+		MaxInflight:    5,
+		TenantQuotaPct: 1.0,
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
@@ -173,79 +174,154 @@ func TestBackpressure_GlobalConcurrency_Stats(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 }
 
-func TestBackpressure_PoolPressure(t *testing.T) {
-	var stats atomic.Value
-	stats.Store(PoolStats{
-		MaxOpenConnections: 10,
-		OpenConnections:    5,
-		InUse:              3,
+// waitSource is a togglable AcquireWaits for the poller to read.
+type waitSource struct{ v atomic.Value }
+
+func (w *waitSource) set(v db.AcquireWaits) { w.v.Store(v) }
+func (w *waitSource) get() db.AcquireWaits  { return w.v.Load().(db.AcquireWaits) }
+
+// boundHandler answers 200 and records the acquire bound the request's
+// handler would wait under, or zero when the request carries no scope.
+func boundHandler(got *atomic.Int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, scope := engine.WithAcquireScope(r.Context(), 0)
+		got.Store(int64(scope.Bound()))
+		w.WriteHeader(http.StatusOK)
 	})
-
-	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           100,
-		TenantQuotaPct:        1.0,
-		PoolStats:             func() PoolStats { return stats.Load().(PoolStats) },
-		PoolPressureThreshold: 0.8,
-		PoolPollInterval:      50 * time.Millisecond,
-	})
-	require.NoError(t, err)
-	defer bp.Stop()
-
-	time.Sleep(100 * time.Millisecond) // let poller run
-	rec := doReq(t, bp.Middleware, "/api/v1/content")
-	assert.Equal(t, http.StatusOK, rec.Code)
-
-	stats.Store(PoolStats{
-		MaxOpenConnections: 10,
-		OpenConnections:    9,
-		InUse:              9,
-	})
-	time.Sleep(200 * time.Millisecond)
-
-	rec = doReq(t, bp.Middleware, "/api/v1/content")
-	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	assert.Equal(t, "pool_pressure", rec.Header().Get("X-Shedding-Reason"))
-	assert.Contains(t, rec.Body.String(), "database pool pressure")
 }
 
-func TestBackpressure_PoolPressureRecovery(t *testing.T) {
-	var stats atomic.Value
-	stats.Store(PoolStats{
-		MaxOpenConnections: 10,
-		OpenConnections:    9,
-		InUse:              9,
-	})
-
+// A pool that is full and moving is not overloaded: every connection is busy,
+// but a request still gets one at once. The shedder used to refuse on
+// occupancy alone and served half what the engine could.
+func TestBackpressure_FullMovingPoolRefusesNothing(t *testing.T) {
+	waits := &waitSource{}
+	waits.set(db.AcquireWaits{Shortest: 200 * time.Microsecond, Ended: 1000, Waiting: 25})
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           100,
-		TenantQuotaPct:        1.0,
-		PoolStats:             func() PoolStats { return stats.Load().(PoolStats) },
-		PoolPressureThreshold: 0.8,
-		PoolPollInterval:      50 * time.Millisecond,
+		MaxInflight:      100,
+		TenantQuotaPct:   1.0,
+		WarmUp:           -1,
+		PoolStats:        func() PoolStats { return PoolStats{MaxOpenConnections: 25, OpenConnections: 25, InUse: 25} },
+		AcquireWaits:     waits.get,
+		PoolPollInterval: 10 * time.Millisecond,
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
 
-	time.Sleep(150 * time.Millisecond)
+	require.Eventually(t, func() bool { return bp.Stats().PoolPressure == 1 }, 2*time.Second, 5*time.Millisecond)
+	var bound atomic.Int64
+	for i := 0; i < 200; i++ {
+		rec := httptest.NewRecorder()
+		ctx, _ := engine.WithAcquireScope(context.Background(), db.AcquireWaitLimit)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/content", nil).WithContext(ctx)
+		bp.Middleware(boundHandler(&bound)).ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "request %d", i)
+		require.Equal(t, db.AcquireWaitLimit, time.Duration(bound.Load()), "request %d", i)
+	}
+	assert.False(t, bp.Stats().Shedding)
+}
+
+// While a queue stands, a request waits only briefly for its connection, and
+// once the queue clears it waits the full bound again.
+func TestBackpressure_StandingQueueShortensTheWait(t *testing.T) {
+	waits := &waitSource{}
+	waits.set(db.AcquireWaits{Shortest: 400 * time.Millisecond, Ended: 300, Waiting: 600})
+	bp, err := Backpressure(BackpressureConfig{
+		MaxInflight:      100,
+		TenantQuotaPct:   1.0,
+		WarmUp:           -1,
+		AcquireWaits:     waits.get,
+		ShedWait:         70 * time.Millisecond,
+		PoolPollInterval: 10 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer bp.Stop()
+
+	var bound atomic.Int64
+	serve := func() time.Duration {
+		rec := httptest.NewRecorder()
+		ctx, _ := engine.WithAcquireScope(context.Background(), db.AcquireWaitLimit)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/content", nil).WithContext(ctx)
+		bp.Middleware(boundHandler(&bound)).ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return time.Duration(bound.Load())
+	}
+	require.Eventually(t, func() bool { return bp.Stats().Shedding }, 2*time.Second, 5*time.Millisecond)
+	assert.Equal(t, 70*time.Millisecond, serve())
+
+	// A stalled database ends no acquire at all while requests wait.
+	waits.set(db.AcquireWaits{Waiting: 40})
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, 70*time.Millisecond, serve())
+
+	waits.set(db.AcquireWaits{Shortest: time.Millisecond, Ended: 500})
+	require.Eventually(t, func() bool { return !bp.Stats().Shedding }, 2*time.Second, 5*time.Millisecond)
+	assert.Equal(t, db.AcquireWaitLimit, serve())
+}
+
+// Right after start the engine is slow while its caches fill, and the
+// shedder used to refuse most requests for about ten seconds at a rate the
+// engine serves at 2 ms once warm. During the warm-up a standing queue does
+// not shorten the wait, while the global cap still holds.
+func TestBackpressure_RefusesNothingRightAfterStart(t *testing.T) {
+	waits := &waitSource{}
+	waits.set(db.AcquireWaits{Shortest: 2 * time.Second, Ended: 100, Waiting: 2000})
+	bp, err := Backpressure(BackpressureConfig{
+		MaxInflight:      40,
+		TenantQuotaPct:   1.0,
+		AcquireWaits:     waits.get,
+		PoolStats:        func() PoolStats { return PoolStats{MaxOpenConnections: 25, OpenConnections: 25, InUse: 25} },
+		PoolPollInterval: 10 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer bp.Stop()
+	require.Eventually(t, func() bool { return bp.Stats().Shedding }, 2*time.Second, 5*time.Millisecond)
+
+	const callers = 40
+	release := make(chan struct{})
+	var bounds sync.Map
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		_, scope := engine.WithAcquireScope(r.Context(), 0)
+		bounds.Store(scope.Bound(), true)
+		w.WriteHeader(http.StatusOK)
+	})
+	codes := make(chan int, callers)
+	var wg sync.WaitGroup
+	serve := func() {
+		defer wg.Done()
+		rec := httptest.NewRecorder()
+		ctx, _ := engine.WithAcquireScope(context.Background(), db.AcquireWaitLimit)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/content", nil).WithContext(ctx)
+		bp.Middleware(handler).ServeHTTP(rec, req)
+		codes <- rec.Code
+	}
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go serve()
+	}
+	require.Eventually(t, func() bool { return bp.Stats().GlobalInflight == callers }, 2*time.Second, time.Millisecond)
+
+	// The caps are full, so one more is refused even during the warm-up.
 	rec := doReq(t, bp.Middleware, "/api/v1/content")
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, "tenant_quota", rec.Header().Get("X-Shedding-Reason"))
 
-	stats.Store(PoolStats{
-		MaxOpenConnections: 10,
-		OpenConnections:    5,
-		InUse:              2,
+	close(release)
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		assert.Equal(t, http.StatusOK, code)
+	}
+	bounds.Range(func(k, _ any) bool {
+		assert.Equal(t, db.AcquireWaitLimit, k.(time.Duration), "the warm-up left the wait at the limit")
+		return true
 	})
-	time.Sleep(200 * time.Millisecond)
-
-	rec = doReq(t, bp.Middleware, "/api/v1/content")
-	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
 func TestBackpressure_PerTenantFairShare(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           10,
-		TenantQuotaPct:        0.2, // each tenant gets 2 slots (10 * 0.2)
-		PoolPressureThreshold: 1.0, // disable
+		MaxInflight:    10,
+		TenantQuotaPct: 0.2, // each tenant gets 2 slots (10 * 0.2)
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
@@ -296,9 +372,8 @@ func TestBackpressure_PerTenantFairShare(t *testing.T) {
 
 func TestBackpressure_AnonymousTenant(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           10,
-		TenantQuotaPct:        0.3, // 3 slots per tenant
-		PoolPressureThreshold: 1.0,
+		MaxInflight:    10,
+		TenantQuotaPct: 0.3, // 3 slots per tenant
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
@@ -310,10 +385,9 @@ func TestBackpressure_AnonymousTenant(t *testing.T) {
 
 func TestBackpressure_CustomBypassPaths(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           1,
-		TenantQuotaPct:        1.0,
-		PoolPressureThreshold: 1.0,
-		BypassPaths:           []string{"/custom-health", "/internal"},
+		MaxInflight:    1,
+		TenantQuotaPct: 1.0,
+		BypassPaths:    []string{"/custom-health", "/internal"},
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
@@ -344,9 +418,8 @@ func TestBackpressure_StopIsIdempotent(t *testing.T) {
 
 func TestBackpressure_StatsEmpty(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           50,
-		TenantQuotaPct:        1.0,
-		PoolPressureThreshold: 1.0,
+		MaxInflight:    50,
+		TenantQuotaPct: 1.0,
 	})
 	require.NoError(t, err)
 	defer func() { _ = bp.Stats }() // just ensure it doesn't panic
@@ -360,9 +433,8 @@ func TestBackpressure_StatsEmpty(t *testing.T) {
 
 func TestBackpressure_ConcurrentAccess(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           50,
-		TenantQuotaPct:        0.5,
-		PoolPressureThreshold: 1.0,
+		MaxInflight:    50,
+		TenantQuotaPct: 0.5,
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
@@ -382,9 +454,8 @@ func TestBackpressure_ConcurrentAccess(t *testing.T) {
 
 func TestBackpressure_StatsDuringLoad(t *testing.T) {
 	bp, err := Backpressure(BackpressureConfig{
-		MaxInflight:           10,
-		TenantQuotaPct:        1.0,
-		PoolPressureThreshold: 1.0,
+		MaxInflight:    10,
+		TenantQuotaPct: 1.0,
 	})
 	require.NoError(t, err)
 	defer func() { _ = bp.Stats }()

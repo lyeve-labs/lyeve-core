@@ -207,6 +207,10 @@ var translations = map[Code]map[string]string{
 		"en": "Sign-in is busy. Please try again in a moment.",
 		"fr": "La connexion est momentanément saturée. Veuillez réessayer dans un instant.",
 	},
+	CodeDatabaseBusy: {
+		"en": "The server is busy. Please try again in a moment.",
+		"fr": "Le serveur est momentanément saturé. Veuillez réessayer dans un instant.",
+	},
 
 	// Validation
 	CodeValidationRequired: {

@@ -309,12 +309,13 @@ type Config struct {
 
 	// Backpressure / load-shedding middleware. Default off (conservative).
 	// When enabled, the middleware gates every request through three layers:
-	// global concurrency cap, per-tenant fair share, and DB pool pressure
-	// shedding. Health/ready/metrics endpoints are always bypassed.
+	// global concurrency cap, per-tenant fair share, and shedding while
+	// requests queue for a database connection. Health/ready/metrics
+	// endpoints are always bypassed.
 	BackpressureEnabled               bool    // BACKPRESSURE_ENABLED (default false)
 	BackpressureMaxInflight           int64   // BACKPRESSURE_MAX_INFLIGHT (default 200)
 	BackpressureTenantQuotaPct        float64 // BACKPRESSURE_TENANT_QUOTA_PCT: fraction of max inflight per tenant (default 0.4)
-	BackpressurePoolPressureThreshold float64 // BACKPRESSURE_POOL_PRESSURE_THRESHOLD: InUse/MaxOpen (default 0.85)
+	BackpressurePoolPressureThreshold float64 // BACKPRESSURE_POOL_PRESSURE_THRESHOLD: deprecated, read and checked but decides nothing
 
 	// MemoryLimitBytes is the limit Go's soft memory limit is 85% of, unless
 	// GOMEMLIMIT is set. MEMORY_LIMIT_BYTES overrides the cgroup's limit, and

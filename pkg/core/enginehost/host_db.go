@@ -73,6 +73,11 @@ func (h *engineHost) AdminQuerier(ctx context.Context) core.Querier {
 // In single-tenant mode (cfg.MultiTenant == false) or when tenantID is
 // empty, this is a transparent pass-through: returns (ctx, noop, nil)
 // with no connection acquisition.
+//
+// The acquire waits as the context's acquire scope says: at most its bound
+// when the caller set one with engine.WithAcquireScope, as a request does,
+// and otherwise as long as ctx allows. This method sets none, because it
+// cannot tell a request from background work.
 func (h *engineHost) AcquireTenantConn(ctx context.Context, tenantID string) (context.Context, func(), error) {
 	noop := func() {}
 	if !h.cfg.MultiTenant || tenantID == "" {

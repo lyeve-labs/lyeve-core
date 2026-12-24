@@ -150,7 +150,13 @@ func TestPasswordCompare_WaitingSignInsHoldNoConnection(t *testing.T) {
 							t.Fatal("the sign-ins never reached the compare")
 						}
 					}
+					// A read's connection goes back as its rows close, so
+					// what is still held while every compare waits is what
+					// the waiting sign-ins hold.
 					held := pool.SQLDB().Stats().InUse - before
+					for wait := time.Now().Add(2 * time.Second); held != 0 && time.Now().Before(wait); held = pool.SQLDB().Stats().InUse - before {
+						time.Sleep(time.Millisecond)
+					}
 					close(v.finish)
 					wg.Wait()
 					for _, lc := range conns {

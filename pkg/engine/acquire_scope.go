@@ -1,0 +1,131 @@
+package engine
+
+import (
+	"context"
+	"sync/atomic"
+	"time"
+)
+
+// AcquireScope is one request's terms with the database pool: how long each
+// of its acquires may wait for a connection, and whether one was already
+// refused. Only a request carries one. Work with no scope, such as a
+// scheduled job or a hook that outlived its request, waits for a connection
+// as long as its own context allows.
+//
+// A scope lasts as long as the request's handler. Work the handler leaves
+// running past its return, on a context derived from the request's with
+// context.WithoutCancel, finds the scope ended and waits on its own terms.
+type AcquireScope struct {
+	limit   time.Duration
+	bound   atomic.Int64 // nanoseconds
+	refused atomic.Bool
+	shed    atomic.Bool
+	ended   atomic.Bool
+}
+
+type acquireScopeKey struct{}
+
+// WithAcquireScope returns ctx carrying a scope whose acquires wait at most
+// bound. A scope already on ctx is returned as it is, so the middleware that
+// answers a refusal and the load shedder that shortens the wait share one
+// scope in whichever order they run.
+func WithAcquireScope(ctx context.Context, bound time.Duration) (context.Context, *AcquireScope) {
+	if s := AcquireScopeFrom(ctx); s != nil {
+		return ctx, s
+	}
+	s := &AcquireScope{limit: bound}
+	s.bound.Store(int64(bound))
+	return context.WithValue(ctx, acquireScopeKey{}, s), s
+}
+
+// AcquireScopeFrom returns the scope on ctx, or nil when ctx carries none.
+func AcquireScopeFrom(ctx context.Context) *AcquireScope {
+	s, _ := ctx.Value(acquireScopeKey{}).(*AcquireScope)
+	return s
+}
+
+// Detach returns a context for work that outlives the request ctx belongs
+// to: it keeps ctx's values, is not canceled with it, and carries no acquire
+// scope and none of the request's database session. The work then waits for
+// a connection on its own terms, a refusal it meets is not charged to a
+// request that has already answered, and a refusal the request met is not
+// handed to it. Its queries run on pooled connections in the engine's
+// database, where every table the engine stores keeps tenants apart by its
+// tenant_id column. Work that needs the tenant's own session, such as a hook,
+// uses DetachTask.
+func Detach(ctx context.Context) context.Context {
+	ctx, _ = detach(ctx, false)
+	return ctx
+}
+
+// DetachTask is Detach for one piece of work with an end, such as an async
+// hook. The context it returns opens a tenant session of its own on first
+// use, the way the request's did, and release closes it. Call release when
+// the work ends.
+func DetachTask(ctx context.Context) (detached context.Context, release func()) {
+	return detach(ctx, true)
+}
+
+func detach(ctx context.Context, own bool) (context.Context, func()) {
+	ctx = context.WithValue(context.WithoutCancel(ctx), acquireScopeKey{}, (*AcquireScope)(nil))
+	if f := sessionDetacher.Load(); f != nil {
+		return (*f)(ctx, own)
+	}
+	return ctx, func() {}
+}
+
+// SessionDetacher takes a request's database session off ctx. With own set it
+// gives ctx a session of its own, opened on first use, and returns the
+// function that closes it.
+type SessionDetacher func(ctx context.Context, own bool) (context.Context, func())
+
+var sessionDetacher atomic.Pointer[SessionDetacher]
+
+// SetSessionDetacher installs f for Detach and DetachTask. The database
+// layer, which owns the request's session, installs it once at start.
+// pkg/engine cannot import that layer, which is why it is installed rather
+// than called.
+func SetSessionDetacher(f SessionDetacher) { sessionDetacher.Store(&f) }
+
+// Detached reports whether ctx came from Detach, so a caller that would
+// give a request a scope leaves work that outlived its request without one.
+func Detached(ctx context.Context) bool {
+	s, ok := ctx.Value(acquireScopeKey{}).(*AcquireScope)
+	return ok && s == nil
+}
+
+// Shed lowers the scope's bound to d when d is shorter, and marks the scope
+// as shortened by the load shedder.
+func (s *AcquireScope) Shed(d time.Duration) {
+	s.shed.Store(true)
+	for {
+		cur := s.bound.Load()
+		if int64(d) >= cur || s.bound.CompareAndSwap(cur, int64(d)) {
+			return
+		}
+	}
+}
+
+// Bound is how long an acquire in this scope waits before it is refused.
+func (s *AcquireScope) Bound() time.Duration { return time.Duration(s.bound.Load()) }
+
+// Limit is the bound the scope was made with, before the load shedder
+// shortened it.
+func (s *AcquireScope) Limit() time.Duration { return s.limit }
+
+// End marks the request's handler as returned. Acquires on the scope then
+// wait as if there were none.
+func (s *AcquireScope) End() { s.ended.Store(true) }
+
+// Ended reports whether End was called.
+func (s *AcquireScope) Ended() bool { return s.ended.Load() }
+
+// Shedding reports whether the load shedder shortened this scope's bound.
+func (s *AcquireScope) Shedding() bool { return s.shed.Load() }
+
+// MarkRefused records that an acquire in this scope was refused, and reports
+// whether it is the first.
+func (s *AcquireScope) MarkRefused() bool { return s.refused.CompareAndSwap(false, true) }
+
+// Refused reports whether an acquire in this scope was refused.
+func (s *AcquireScope) Refused() bool { return s.refused.Load() }

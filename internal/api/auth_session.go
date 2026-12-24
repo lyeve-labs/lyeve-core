@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
@@ -323,7 +323,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// A refusal leaves the rotation in place: the session it refused stays
 	// ended.
 	restore := func() {
-		if err := h.refreshTokenStore.Unrotate(context.WithoutCancel(r.Context()), rotated, h.refreshTokenTTL); err != nil {
+		if err := h.refreshTokenStore.Unrotate(engine.Detach(r.Context()), rotated, h.refreshTokenTTL); err != nil {
 			slog.Warn("restore refresh token after a failed refresh", "err", err)
 		}
 	}

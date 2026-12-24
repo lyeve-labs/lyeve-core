@@ -1,13 +1,12 @@
 // Integration tests for backpressure middleware wiring:
 // adapter -> middleware -> chi router -> HTTP response.
-// Pool pressure is simulated: no real database is needed.
+// Pool state is simulated: no real database is needed.
 package runtime
 
 import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,49 +17,20 @@ import (
 	mw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 )
 
-// mockPoolStats is a thread-safe, togglable PoolStats source. The backpressure
-// poller reads it from a background goroutine while the test mutates it, so
-// access must be synchronized (the -race detector flags an unguarded var).
-type mockPoolStats struct {
-	mu    sync.Mutex
-	stats mw.PoolStats
-}
-
-func (m *mockPoolStats) get() mw.PoolStats {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.stats
-}
-
-func (m *mockPoolStats) set(s mw.PoolStats) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stats = s
-}
-
-func TestBackpressureWired_503UnderPoolPressure(t *testing.T) {
-	// Simulate a saturated pool: 9/10 connections in use.
-	poolFn := func() mw.PoolStats {
-		return mw.PoolStats{
-			MaxOpenConnections: 10,
-			OpenConnections:    9,
-			InUse:              9,
-		}
-	}
-
+// A pool with nine of its ten connections busy is not overloaded while they
+// keep moving, so requests are served and the occupancy is only reported.
+func TestBackpressureWired_FullPoolIsServed(t *testing.T) {
 	bp, err := mw.Backpressure(mw.BackpressureConfig{
-		MaxInflight:           100,
-		TenantQuotaPct:        1.0, // disable per-tenant: only test pool pressure
-		PoolStats:             poolFn,
-		PoolPressureThreshold: 0.8, // 80%
-		PoolPollInterval:      50 * time.Millisecond,
-		RetryAfterSeconds:     3,
+		MaxInflight:    100,
+		TenantQuotaPct: 1.0,
+		PoolStats: func() mw.PoolStats {
+			return mw.PoolStats{MaxOpenConnections: 10, OpenConnections: 9, InUse: 9}
+		},
+		PoolPollInterval: 10 * time.Millisecond,
 	})
 	require.NoError(t, err)
 	defer bp.Stop()
-
-	// Wait for the background poller to pick up the saturated stats.
-	time.Sleep(150 * time.Millisecond)
+	require.Eventually(t, func() bool { return bp.Stats().PoolPressure == 0.9 }, 2*time.Second, 5*time.Millisecond)
 
 	r := chi.NewRouter()
 	r.Use(bp.Middleware)
@@ -71,80 +41,19 @@ func TestBackpressureWired_503UnderPoolPressure(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	// Requests should be shed with 503 + Retry-After
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/content", nil)
-	r.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	assert.Equal(t, "3", rec.Header().Get("Retry-After"))
-	assert.Equal(t, "pool_pressure", rec.Header().Get("X-Shedding-Reason"))
-	assert.Contains(t, rec.Body.String(), "database pool pressure")
-
-	// Health endpoint should still bypass
-	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	r.ServeHTTP(rec2, req2)
-	assert.Equal(t, http.StatusOK, rec2.Code)
-}
-
-func TestBackpressureWired_RecoversAfterPressureDrop(t *testing.T) {
-	// Start saturated. The holder is thread-safe: the poller reads it from a
-	// background goroutine while the test mutates it below.
-	m := &mockPoolStats{stats: mw.PoolStats{
-		MaxOpenConnections: 10,
-		OpenConnections:    9,
-		InUse:              9,
-	}}
-
-	bp, err := mw.Backpressure(mw.BackpressureConfig{
-		MaxInflight:           100,
-		TenantQuotaPct:        1.0,
-		PoolStats:             m.get,
-		PoolPressureThreshold: 0.8,
-		PoolPollInterval:      50 * time.Millisecond,
-		RetryAfterSeconds:     2,
-	})
-	require.NoError(t, err)
-	defer bp.Stop()
-
-	r := chi.NewRouter()
-	r.Use(bp.Middleware)
-	r.Get("/api/v1/content", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	// Wait for poller to pick up saturation.
-	time.Sleep(150 * time.Millisecond)
-
-	// Confirm shedding.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/content", nil)
-	r.ServeHTTP(rec, req)
-	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-
-	// Drop pressure below threshold.
-	m.set(mw.PoolStats{
-		MaxOpenConnections: 10,
-		OpenConnections:    5,
-		InUse:              2,
-	})
-	time.Sleep(150 * time.Millisecond)
-
-	// Should recover.
-	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/content", nil)
-	r.ServeHTTP(rec2, req2)
-	assert.Equal(t, http.StatusOK, rec2.Code)
+	for _, path := range []string{"/api/v1/content", "/healthz"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		assert.Equal(t, http.StatusOK, rec.Code, path)
+	}
+	assert.False(t, bp.Stats().Shedding)
 }
 
 func TestBackpressureWired_DisabledByDefault(t *testing.T) {
-	// When PoolStats is nil, pool-pressure shedding is inactive.
+	// When AcquireWaits is nil, queue-aware shedding is inactive.
 	bp, err := mw.Backpressure(mw.BackpressureConfig{
-		MaxInflight:           100,
-		TenantQuotaPct:        1.0,
-		PoolStats:             nil,
-		PoolPressureThreshold: 0.8,
+		MaxInflight:    100,
+		TenantQuotaPct: 1.0,
 	})
 	require.NoError(t, err)
 	defer bp.Stop()

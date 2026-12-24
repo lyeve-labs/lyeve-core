@@ -284,6 +284,11 @@ func resolveConfig() (*Config, error) {
 	}
 	backpressurePoolPressureThreshold := 0.85
 	if v := lookup("BACKPRESSURE_POOL_PRESSURE_THRESHOLD"); v != "" {
+		// Deprecated: still read and checked, but it decides nothing. The
+		// shedder refused work the engine could serve whenever the pool was
+		// busy, so it now reads how long requests wait for a connection.
+		slog.Warn("deprecated config", "warning", "BACKPRESSURE_POOL_PRESSURE_THRESHOLD has no effect and stops being read after the next minor release. "+
+			"With BACKPRESSURE_ENABLED the shedder now acts on how long requests wait for a database connection, which needs no setting.")
 		n, err := strconv.ParseFloat(v, 64)
 		if err != nil {
 			return nil, fmt.Errorf("BACKPRESSURE_POOL_PRESSURE_THRESHOLD must be a number: %w", err)
