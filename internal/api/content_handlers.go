@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
@@ -281,22 +282,27 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.validatePatch(w, r, sc, input.Data, existing.Data) {
+	item, existing, err := h.saveRacing(r, schemaName, id, existing, func(current *domain.Content) (*domain.Content, error) {
+		if !h.validatePatch(w, r, sc, input.Data, current.Data) {
+			return nil, errAnswered
+		}
+
+		if err := h.hooks.Run(r.Context(), hooks.Event{
+			Type: hooks.BeforeUpdate, Schema: schemaName, Data: input.Data, OldData: current.Data,
+		}); err != nil {
+			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
+			return nil, errAnswered
+		}
+
+		// Snapshot the pre-update state so the revision history records every
+		// write and the restore path has something to restore.
+		h.snapshot(r, schemaName, id, current.Data)
+
+		return h.store.Update(r.Context(), schemaName, id, input.Data, current.UpdatedAt)
+	})
+	if errors.Is(err, errAnswered) {
 		return
 	}
-
-	if err := h.hooks.Run(r.Context(), hooks.Event{
-		Type: hooks.BeforeUpdate, Schema: schemaName, Data: input.Data, OldData: existing.Data,
-	}); err != nil {
-		httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
-		return
-	}
-
-	// Snapshot the pre-update state so the revision history records every
-	// write and the restore path has something to restore.
-	h.snapshot(r, schemaName, id, existing.Data)
-
-	item, err := h.store.Update(r.Context(), schemaName, id, input.Data, existing.UpdatedAt)
 	if err != nil {
 		storeError(w, r, err, "failed to update content")
 		return
@@ -307,6 +313,35 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	h.runAfterResponse(r, schemaName, "update", item.Data)
 	item.Data = mask(item.Data)
 	respond(w, http.StatusOK, item)
+}
+
+// errAnswered is what a save passed to saveRacing returns once it has
+// answered the request itself.
+var errAnswered = errors.New("content: request answered")
+
+// saveRacing runs save against existing, the entry as the handler read it.
+// The API carries no version for an entry, so a write that lands between that
+// read and the save's update is one the caller never judged. A save that
+// loses that race reads the entry again from the database, because the cache
+// can still hold the row the race replaced, and runs once more, so the later
+// writer wins. A second loss comes back as db.ErrContentConflict, which
+// answers 409. It returns the entry the last attempt saved against.
+//
+// No connection is held across the attempts: each store call takes and
+// returns its own, and no transaction is open between them. Each wait for a
+// connection keeps the request's bound, and once the pool refused a request
+// every later wait in it fails at once, so a busy pool never reaches the
+// retry.
+func (h *ContentHandler) saveRacing(r *http.Request, schemaName string, id uuid.UUID, existing *domain.Content, save func(existing *domain.Content) (*domain.Content, error)) (*domain.Content, *domain.Content, error) {
+	item, err := save(existing)
+	if !errors.Is(err, db.ErrContentConflict) {
+		return item, existing, err
+	}
+	if existing, err = h.store.GetCurrent(r.Context(), schemaName, id); err != nil {
+		return nil, nil, err
+	}
+	item, err = save(existing)
+	return item, existing, err
 }
 
 // Delete removes a content entry.
