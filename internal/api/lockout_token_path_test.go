@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
 
 // countingLockout records what each login path does to the counter, which is
@@ -73,7 +74,7 @@ func TestLockout_BothLoginPathsRecordAFailure(t *testing.T) {
 			// from the requester's network and one against the account's
 			// password from every network.
 			account := credentialAttemptKey(user)
-			want := []uuid.UUID{networkAttemptKey(account, requesterNet(clientIP(req))), account}
+			want := []uuid.UUID{networkAttemptKey(account, requesterNet(reqparse.RemoteIP(req))), account}
 			if len(lockout.recorded) != len(want) {
 				t.Fatalf("%s recorded %d failures, want %d: a path that checks the lockout must also feed it, or the control is absent while reporting as present",
 					tc.path, len(lockout.recorded), len(want))

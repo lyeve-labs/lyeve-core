@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 
 	"github.com/google/uuid"
 )
@@ -259,16 +260,16 @@ func writeAsync(ctx context.Context, host core.Host, w AuditLogWriter, entry Aud
 	}
 }
 
-// RecordAuditFromRequest is a convenience wrapper that reads IP and User-Agent
-// from the HTTP request.
+// RecordAuditFromRequest is a convenience wrapper that reads the client's
+// address, without its port, and User-Agent from the HTTP request.
 func RecordAuditFromRequest(r *http.Request, host core.Host, action, resourceType, resourceID string, opts ...AuditOption) {
 	RecordAudit(r.Context(), host, action, resourceType, resourceID,
-		r.RemoteAddr, r.UserAgent(), opts...)
+		reqparse.RemoteIP(r), r.UserAgent(), opts...)
 }
 
 // RecordAuditFromRequestWithState is a convenience wrapper that reads IP and
 // User-Agent from the HTTP request and captures before/after state snapshots.
 func RecordAuditFromRequestWithState(r *http.Request, host core.Host, action, resourceType, resourceID string, before, after any, opts ...AuditOption) {
 	RecordAuditWithState(r.Context(), host, action, resourceType, resourceID,
-		r.RemoteAddr, r.UserAgent(), before, after, opts...)
+		reqparse.RemoteIP(r), r.UserAgent(), before, after, opts...)
 }

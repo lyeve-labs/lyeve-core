@@ -17,6 +17,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
 
 // Plugin configuration.
@@ -206,7 +207,7 @@ func auditConfigWrite(r *http.Request, host core.Host, action, name string, befo
 	if after != nil {
 		a = auditedConfig(after)
 	}
-	compliance.RecordAuditWithState(r.Context(), host, action, "plugin_config", name, clientIP(r), r.UserAgent(), b, a)
+	compliance.RecordAuditWithState(r.Context(), host, action, "plugin_config", name, reqparse.RemoteIP(r), r.UserAgent(), b, a)
 }
 
 // auditedConfig is a stored configuration as an audit entry holds it. The

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
 
@@ -445,16 +445,7 @@ func (h *adminTokenHandler) audit(r *http.Request, action string, tok *core.Admi
 		opts = append(opts, compliance.WithoutTenant())
 	}
 	compliance.RecordAudit(r.Context(), h.host, action, "admin_token", tok.ID.String(),
-		clientIP(r), r.UserAgent(), opts...)
-}
-
-// clientIP is the caller's address as the ClientAddress middleware resolved
-// it onto the request.
-func clientIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+		reqparse.RemoteIP(r), r.UserAgent(), opts...)
 }
 
 // newAdminToken mints a token for owner and returns it with its row.
