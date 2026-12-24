@@ -226,8 +226,10 @@ func explain(t *testing.T, pool db.DB, query string, args []any) string {
 }
 
 // A deep page of a sorted list on MySQL sorts the keys of the rows before it,
-// not the rows, whether the field has an index or not, and sorts no more rows
-// than the list holds. MySQL copies and sorts whatever a derived table
+// not the rows, and sorts no more rows than the list holds, whether the
+// schema marks the field indexed or not. The marked field takes the reads of
+// a field with an index, though this schema engine builds an index only for a
+// unique field, so MySQL sorts it as it sorts the unmarked one. MySQL copies and sorts whatever a derived table
 // selects, so when the list read whole rows into one a page at offset N wrote
 // N rows, bodies included, to an internal table, and past tmp_table_size that
 // table went to disk. Merged from two halves by an outer ORDER BY, the keys

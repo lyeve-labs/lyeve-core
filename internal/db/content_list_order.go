@@ -151,7 +151,19 @@ func (o ListSort) page(d dialect.Dialect, where string, read func(where, order s
 	if err != nil {
 		return nil, err
 	}
-	return append(items, nulls...), nil
+	// Each read is a statement of its own, so a write between them can empty
+	// the column of a row the first read served, and the second then reads
+	// it again. A page answers each id once.
+	seen := make(map[uuid.UUID]bool, len(items))
+	for _, c := range items {
+		seen[c.ID] = true
+	}
+	for _, c := range nulls {
+		if !seen[c.ID] {
+			items = append(items, c)
+		}
+	}
+	return items, nil
 }
 
 // indexedField reports whether sc gives col an index that leads with it: the
