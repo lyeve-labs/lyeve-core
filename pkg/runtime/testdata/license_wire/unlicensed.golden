@@ -3102,6 +3102,9 @@ body (json, newline):
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"
+          },
           "422": {
             "description": "Validation failed"
           },
@@ -3400,6 +3403,9 @@ body (json, newline):
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"
           },
           "422": {
             "description": "Validation failed"
@@ -5576,6 +5582,9 @@ body (json, newline):
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"
+          },
           "422": {
             "description": "Validation failed"
           },
@@ -5874,6 +5883,9 @@ body (json, newline):
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"
           },
           "422": {
             "description": "Validation failed"

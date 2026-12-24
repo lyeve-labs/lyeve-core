@@ -120,6 +120,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	err400 := map[string]any{"description": "A query parameter that cannot be read"}
 	err503Locale := map[string]any{"description": "The translations could not be read"}
 	err422 := map[string]any{"description": "Validation failed"}
+	err409Race := map[string]any{"description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"}
 	err503Rules := map[string]any{"description": "The content rules could not be checked, so nothing was stored"}
 
 	const base = "/api/v1/content/{schema}"
@@ -183,7 +184,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
 			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
 			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
-			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "422": err422, "503": err503Rules},
+			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),
 		"delete": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Delete a record", Security: bearer,
@@ -215,7 +216,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Restore a revision", Description: "The record's current state becomes a new revision first, so a restore is itself undoable.", Security: bearer,
 			Parameters: []openAPIParameter{schema, id, {Name: "rev_id", In: "path", Required: true, Description: "Revision id", Schema: map[string]any{"type": "string", "format": "uuid"}}},
-			Responses:  map[string]any{"200": ok200, "401": err401, "404": err404, "422": err422, "503": err503Rules},
+			Responses:  map[string]any{"200": ok200, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),
 	}
 	paths[base+"/{id}/publish"] = openAPIPath{

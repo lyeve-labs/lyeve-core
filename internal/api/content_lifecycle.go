@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -207,30 +208,37 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to get content for restore")
 		return
 	}
-	// A revision can predate the content type's current rules, so it is
-	// checked as an update of every field it holds before anything is written.
-	restored := withoutStatus(rev.Data)
 	sc, ok := h.schemaForValidation(w, r, schemaName)
 	if !ok {
 		return
 	}
-	restored = keepReadOnly(sc, restored, existing.Data)
-	if err := coerceEveryNumber(sc, restored); err != nil {
-		httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "the revision holds a number out of range")
+	// A restore that loses a race to another write tries once more against
+	// the entry as it now stands, as an update does.
+	item, _, err := h.saveRacing(r, schemaName, id, existing, func(current *domain.Content) (*domain.Content, error) {
+		// A revision can predate the content type's current rules, so it is
+		// checked as an update of every field it holds before anything is
+		// written.
+		restored := keepReadOnly(sc, withoutStatus(rev.Data), current.Data)
+		if err := coerceEveryNumber(sc, restored); err != nil {
+			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "the revision holds a number out of range")
+			return nil, errAnswered
+		}
+		if !h.validatePatch(w, r, sc, restored, current.Data) {
+			return nil, errAnswered
+		}
+		// A restore is an update, so it asks the subscribers an update asks.
+		if err := h.hooks.Run(r.Context(), hooks.Event{
+			Type: hooks.BeforeUpdate, Schema: schemaName, Data: restored, OldData: current.Data,
+		}); err != nil {
+			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
+			return nil, errAnswered
+		}
+		h.snapshot(r, schemaName, id, current.Data)
+		return h.store.Update(r.Context(), schemaName, id, restored, current.UpdatedAt)
+	})
+	if errors.Is(err, errAnswered) {
 		return
 	}
-	if !h.validatePatch(w, r, sc, restored, existing.Data) {
-		return
-	}
-	// A restore is an update, so it asks the subscribers an update asks.
-	if err := h.hooks.Run(r.Context(), hooks.Event{
-		Type: hooks.BeforeUpdate, Schema: schemaName, Data: restored, OldData: existing.Data,
-	}); err != nil {
-		httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
-		return
-	}
-	h.snapshot(r, schemaName, id, existing.Data)
-	item, err := h.store.Update(r.Context(), schemaName, id, restored, existing.UpdatedAt)
 	if err != nil {
 		if !storeRefused(w, r, err) {
 			httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to restore revision")

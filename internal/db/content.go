@@ -25,8 +25,9 @@ import (
 )
 
 // ErrContentConflict is returned by Update when the record was modified by
-// another request since the caller last read it (optimistic concurrency).
-var ErrContentConflict = errors.New("content was modified by another request")
+// another request since the caller last read it (optimistic concurrency). It
+// wraps domain.ErrConflict, so a caller that answers it says 409, not 503.
+var ErrContentConflict = fmt.Errorf("content was modified by another request: %w", domain.ErrConflict)
 
 // ContentStore provides CRUD operations for content entries across all
 // configured content schemas. It uses the pool for all queries so that
@@ -1342,7 +1343,10 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 	if execErr != nil {
 		return nil, fmt.Errorf("content update: %w", execErr)
 	}
-	n, _ := tag.RowsAffected()
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("content update: rows affected: %w", err)
+	}
 	if n == 0 {
 		return nil, ErrContentConflict
 	}
