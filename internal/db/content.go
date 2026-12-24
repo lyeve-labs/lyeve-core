@@ -771,6 +771,17 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	if q.Sort.Column != "" {
 		orderBy = q.Sort.orderBy(d)
 	}
+	from := table
+	if q.Sort.Column != "" && !systemTimestamp(q.Sort.Column) {
+		// The page is among the first offset+limit rows of each half, which
+		// already meet every clause. A sum past the largest int reads every
+		// row, as an offset that large does.
+		col := "r." + d.QuoteIdentifier(q.Sort.Column)
+		args = append(args, min(offset, math.MaxInt-limit)+limit)
+		from = q.Sort.firstRows(d, table, strings.Join(whereClauses, " AND "),
+			col+" IS NOT NULL", col+" IS NULL", fmt.Sprintf("$%d", i))
+		where = ""
+	}
 
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, created_at, updated_at,
@@ -778,7 +789,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		FROM %s r
 		%s
 		ORDER BY %s
-		%s`, plan.selectExpr, table, where, orderBy, plan.pagination),
+		%s`, plan.selectExpr, from, where, orderBy, plan.pagination),
 		args...,
 	)
 	if err != nil {

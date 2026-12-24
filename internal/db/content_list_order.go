@@ -60,6 +60,10 @@ type ListQuery struct {
 // ascending one, so a nullable column leads with a term of its own. The id
 // breaks a tie in the same direction, so the order is total and a page
 // boundary inside a run of equal values neither repeats nor skips a row.
+//
+// No index holds that term, so a list that orders by it alone reads and sorts
+// every row its filters match. Such a list reads firstRows in place of its
+// table, and the term then sorts only those rows.
 func (o ListSort) orderBy(d dialect.Dialect) string {
 	dir := " ASC"
 	if o.Desc {
@@ -71,6 +75,35 @@ func (o ListSort) orderBy(d dialect.Dialect) string {
 		terms = "CASE WHEN " + col + " IS NULL THEN 1 ELSE 0 END, " + terms
 	}
 	return terms
+}
+
+// firstRows answers a derived table to read in place of table: of the rows
+// that match where, the first n with a value in o's order and the first n
+// with none in id order, n being a placeholder. valued and null narrow each
+// half further, and an empty valued keeps no row with a value. Each half
+// orders by what an index on the column serves, the value and then the id,
+// or the id alone, so each reads about n rows. The first n rows in orderBy's
+// order are all among them, because orderBy puts every row with a value
+// ahead of every row without and keeps each half in that half's order.
+func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n string) string {
+	dir := " ASC"
+	if o.Desc {
+		dir = " DESC"
+	}
+	col := "r." + d.QuoteIdentifier(o.Column)
+	limit := "LIMIT " + n
+	if d.Name() == "mssql" {
+		limit = "OFFSET 0 ROWS FETCH NEXT " + n + " ROWS ONLY"
+	}
+	half := func(cond, order string) string {
+		return "SELECT * FROM (SELECT r.* FROM " + table + " r WHERE " + where + " AND " + cond +
+			" ORDER BY " + order + " " + limit + ") p"
+	}
+	halves := half(null, "r.id"+dir)
+	if valued != "" {
+		halves = half(valued, col+dir+", r.id"+dir) + " UNION ALL " + halves
+	}
+	return "(" + halves + ")"
 }
 
 // systemTimestamp reports whether col is one of the two timestamps every
@@ -175,25 +208,34 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 	}
 	args := []any{limit, tenant.ID(ctx)}
 	where := "r.tenant_id = $2" + softDeleteWhere(sc) + draftWhere(sc, "r", drafts)
+	col := "r." + d.QuoteIdentifier(sort.Column)
+	valued, null := col+" IS NOT NULL", col+" IS NULL"
 	if cursor != "" {
 		cursorID, err := uuid.Parse(cursor)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid cursor", domain.ErrBadRequest)
 		}
 		args = append(args, cursorID)
-		after, err := s.afterCursor(ctx, d, sc, table, sort, cursorID, drafts)
-		if err != nil {
+		if valued, null, err = s.afterCursor(ctx, d, sc, table, sort, cursorID, drafts); err != nil {
 			return nil, err
 		}
-		where += " AND " + after
+	}
+	from := table
+	switch {
+	case !systemTimestamp(sort.Column):
+		from, where = sort.firstRows(d, table, where, valued, null, "$1"), ""
+	case cursor != "":
+		where = "WHERE " + where + " AND " + valued
+	default:
+		where = "WHERE " + where
 	}
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, created_at, updated_at,
 		       %s
 		FROM %s r
-		WHERE %s
+		%s
 		ORDER BY %s
-		%s`, dataColumnExpr(engine, sc, "r"), table, where, sort.orderBy(d), limitClause), args...)
+		%s`, dataColumnExpr(engine, sc, "r"), from, where, sort.orderBy(d), limitClause), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list cursor %s: %w", table, err)
 	}
@@ -210,32 +252,36 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 	return items, rows.Err()
 }
 
-// afterCursor answers the predicate that keeps the rows after the cursor row
-// in sort's order, with $2 the tenant and $3 the cursor's id. The cursor
-// row's value is read by a subquery, so it is compared as stored: a number
-// read back through JSON is a float64 and would lose digits. Whether that
-// value is NULL picks the predicate, because the rows after a NULL are the
-// NULLs with a later id, and the rows after a value include every NULL.
+// afterCursor answers the predicates that keep the rows after the cursor row
+// in sort's order, with $2 the tenant and $3 the cursor's id: valued over the
+// rows with a value and null over the rows without, empty when it keeps none.
+// A system timestamp holds no NULL, so null is empty and valued keeps every
+// row after the cursor. The cursor row's value is read by a subquery, so it
+// is compared as stored: a number read back through JSON is a float64 and
+// would lose digits. Whether that value is NULL picks the predicates, because
+// the rows after a NULL are the NULLs with a later id, and the rows after a
+// value include every NULL. The value bounds the column on its own as well,
+// so an index on the column can start the read at the cursor.
 //
 // Both reads of the cursor row see only a row the list would serve this
 // caller. A deleted row, or a draft for a caller who cannot read drafts,
 // answers as an id that names nothing, or the next page would say where the
 // hidden row's value falls.
-func (s *ContentStore) afterCursor(ctx context.Context, d dialect.Dialect, sc *domain.Schema, table string, sort ListSort, cursorID uuid.UUID, drafts bool) (string, error) {
+func (s *ContentStore) afterCursor(ctx context.Context, d dialect.Dialect, sc *domain.Schema, table string, sort ListSort, cursorID uuid.UUID, drafts bool) (valued, null string, err error) {
 	qcol := d.QuoteIdentifier(sort.Column)
 	visible := softDeleteWhere(sc) + draftWhere(sc, "c", drafts)
 	row, err := s.pool.QueryRow(ctx, fmt.Sprintf(
 		`SELECT CASE WHEN c.%s IS NULL THEN 1 ELSE 0 END FROM %s c WHERE c.id = $1 AND c.tenant_id = $2%s`, qcol, table, visible),
 		cursorID, tenant.ID(ctx))
 	if err != nil {
-		return "", fmt.Errorf("list cursor %s: %w", table, err)
+		return "", "", fmt.Errorf("list cursor %s: %w", table, err)
 	}
 	var isNull int
 	if err := row.Scan(&isNull); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("%w: the cursor names no entry", domain.ErrBadRequest)
+			return "", "", fmt.Errorf("%w: the cursor names no entry", domain.ErrBadRequest)
 		}
-		return "", fmt.Errorf("list cursor %s: %w", table, err)
+		return "", "", fmt.Errorf("list cursor %s: %w", table, err)
 	}
 	cmp := ">"
 	if sort.Desc {
@@ -243,12 +289,12 @@ func (s *ContentStore) afterCursor(ctx context.Context, d dialect.Dialect, sc *d
 	}
 	col := "r." + qcol
 	if isNull == 1 {
-		return fmt.Sprintf("%s IS NULL AND r.id %s $3", col, cmp), nil
+		return "", fmt.Sprintf("%s IS NULL AND r.id %s $3", col, cmp), nil
 	}
 	value := fmt.Sprintf("(SELECT c.%s FROM %s c WHERE c.id = $3 AND c.tenant_id = $2%s)", qcol, table, visible)
-	after := fmt.Sprintf("%s %s %s OR (%s = %s AND r.id %s $3)", col, cmp, value, col, value, cmp)
-	if !systemTimestamp(sort.Column) {
-		after = col + " IS NULL OR " + after
+	valued = fmt.Sprintf("%s %s= %s AND (%s %s %s OR r.id %s $3)", col, cmp, value, col, cmp, value, cmp)
+	if systemTimestamp(sort.Column) {
+		return valued, "", nil
 	}
-	return "(" + after + ")", nil
+	return valued, col + " IS NULL", nil
 }
