@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,11 +53,16 @@ func holdAll(t *testing.T, pool db.DB, n int) func() {
 		require.NoError(t, err)
 		held = append(held, c)
 	}
+	// A test may release from a timer goroutine while the cleanup releases
+	// from the test's own, so the connections are closed once, by whichever
+	// comes first, and the other waits for it.
+	var once sync.Once
 	release := func() {
-		for _, c := range held {
-			_ = c.Close()
-		}
-		held = nil
+		once.Do(func() {
+			for _, c := range held {
+				_ = c.Close()
+			}
+		})
 	}
 	t.Cleanup(release)
 	return release
