@@ -23,6 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - An empty string sent for an optional email, URL, UUID, date or datetime field, or for any optional unique text, slug, rich text or media field, is stored as null, so any number of entries can leave the field empty. Before, PostgreSQL refused an empty email, UUID or date with 422, MySQL answered 503 for an empty date, SQL Server stored an empty date as 1900-01-01, and a second empty value in a unique field was refused as a duplicate. A required field still refuses an empty string, and other optional text keeps it.
+- On SQL Server, two edits of an entry always get different `updated_at` values, so an edit that lost a race is refused as a conflict. The server's clock moves in steps of several milliseconds, so two edits in one step held the same value, and an edit that raced the second could overwrite it. A write in the same step now moves the stored value forward, and times are no longer rounded to 3.3 ms.
+
+### Added
+
+- A plugin can update a content entry only while the entry still holds the `updated_at` the plugin read. An entry that changed since answers a conflict and nothing is written. The plugin holds no lock for it, so the checks other plugins run before an update may take their own.
 
 ## [0.69.2] - 2026-12-23
 

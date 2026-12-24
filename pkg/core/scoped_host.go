@@ -380,6 +380,28 @@ func (h *ScopedHost) UpdateContentAs(ctx context.Context, _, schemaName string, 
 	return cu.UpdateContent(ctx, schemaName, id, data)
 }
 
+// UpdateContentAt forwards an update conditioned on updatedAt to the inner
+// host under this plugin's name. Implements ContentConditionalUpdater.
+func (h *ScopedHost) UpdateContentAt(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error {
+	return h.UpdateContentAtAs(ctx, h.name, schemaName, id, data, updatedAt)
+}
+
+// UpdateContentAtAs is UpdateContentAt under this plugin's name, whatever name
+// the caller passes. Implements PluginContentConditionalUpdater. The context
+// names this plugin too, as UpdateContentAs has it. A host that cannot compare
+// the row answers an error and never writes without the comparison.
+func (h *ScopedHost) UpdateContentAtAs(ctx context.Context, _, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error {
+	ctx = markContentWriter(ctx, h.name)
+	if pu, ok := h.inner.(PluginContentConditionalUpdater); ok {
+		return pu.UpdateContentAtAs(ctx, h.name, schemaName, id, data, updatedAt)
+	}
+	cu, ok := h.inner.(ContentConditionalUpdater)
+	if !ok {
+		return fmt.Errorf("conditional content updater not available")
+	}
+	return cu.UpdateContentAt(ctx, schemaName, id, data, updatedAt)
+}
+
 // DeleteContent forwards content deletes to the inner host under this
 // plugin's name. Implements ContentWriter. It asks the before_delete
 // subscribers first, and the event names this plugin.
@@ -440,13 +462,15 @@ func (h *ScopedHost) FlushContentCache(ctx context.Context, schemaName string) {
 }
 
 var (
-	_ ContentWriter          = (*ScopedHost)(nil)
-	_ ContentProjector       = (*ScopedHost)(nil)
-	_ PluginContentWriter    = (*ScopedHost)(nil)
-	_ ContentUpdater         = (*ScopedHost)(nil)
-	_ ContentStatusProjector = (*ScopedHost)(nil)
-	_ ContentReader          = (*ScopedHost)(nil)
-	_ ContentCacheFlusher    = (*ScopedHost)(nil)
+	_ ContentWriter                   = (*ScopedHost)(nil)
+	_ ContentProjector                = (*ScopedHost)(nil)
+	_ PluginContentWriter             = (*ScopedHost)(nil)
+	_ ContentUpdater                  = (*ScopedHost)(nil)
+	_ ContentConditionalUpdater       = (*ScopedHost)(nil)
+	_ PluginContentConditionalUpdater = (*ScopedHost)(nil)
+	_ ContentStatusProjector          = (*ScopedHost)(nil)
+	_ ContentReader                   = (*ScopedHost)(nil)
+	_ ContentCacheFlusher             = (*ScopedHost)(nil)
 )
 
 // Config returns the host configuration. Without CapConfigSecret,

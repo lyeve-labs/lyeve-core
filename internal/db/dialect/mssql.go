@@ -17,8 +17,11 @@ func (MSSQL) Name() string { return "mssql" }
 // Placeholder returns an MSSQL-style named parameter (@pN).
 func (MSSQL) Placeholder(n int) string { return fmt.Sprintf("@p%d", n) }
 
-// NowFunc returns a SQL expression for the current UTC timestamp in MSSQL.
-func (MSSQL) NowFunc() string { return "GETUTCDATE()" }
+// NowFunc returns a SQL expression for the current UTC timestamp in MSSQL, a
+// DATETIME2(7) as the columns it lands in are. GETUTCDATE() is a DATETIME,
+// rounded to a three-hundredth of a second. Two calls close together can still
+// answer one value, because the server's clock moves in ticks.
+func (MSSQL) NowFunc() string { return "SYSUTCDATETIME()" }
 
 // QuoteIdentifier wraps an MSSQL identifier in square brackets.
 // Delegates to sqldialect.QuoteIdentifier for the mssql dialect.
