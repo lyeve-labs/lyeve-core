@@ -121,7 +121,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		streamCredential: streamCredential(tokenVersionGetter(userStore), o.apiKeyAuth)}
 
 	secureCook := cfg.SecureCookie
-	authHandler := NewAuthHandler(userStore, o.mfaStore, pool, cfg.JWTSecret, cfg.JWTExpirySecs, secureCook)
+	authHandler := NewAuthHandler(userStore, o.mfaStore, pool, cfg.JWTSecret, cfg.JWTExpirySecs, secureCook, cfg.PasswordHashAlgo)
 	authHandler.WithSharedLockoutBackend(o.lockoutBackend)
 	authHandler.WithMemberships(o.memberships)
 	authHandler.host = o.scalingHost
