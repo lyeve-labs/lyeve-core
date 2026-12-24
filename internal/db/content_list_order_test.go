@@ -132,13 +132,16 @@ func assertPagedOnce(t *testing.T, created []*domain.Content, page func(offset i
 // order is written here as SQL and read back on each dialect, so the store is
 // held to it whatever statement it sends. Every offset page and every cursor
 // page is checked, so each page boundary falls once across the step from the
-// last value to the first null, across ties and inside the nulls.
+// last value to the first null, across ties and inside the nulls. A field
+// with an index and one without are each sorted, because the store reads
+// them with different statements.
 func TestContentStore_SortedListKeepsNullsLastOnEveryPage(t *testing.T) {
 	eachDialect(t, func(t *testing.T, pool db.DB) {
 		ctx := tenant.WithID(context.Background(), "t1")
 		reg := newTestRegistry(t, pool)
 		sc := &domain.Schema{Name: "nulls_last_entries", Fields: []domain.SchemaField{
-			{Name: "label", FieldType: "text"}, {Name: "kind", FieldType: "text"}, {Name: "score", FieldType: "integer"}}}
+			{Name: "label", FieldType: "text"}, {Name: "kind", FieldType: "text"}, {Name: "score", FieldType: "integer"},
+			{Name: "ranked", FieldType: "integer", Indexed: true}}}
 		if err := reg.Upsert(ctx, sc); err != nil {
 			t.Fatalf("upsert schema: %v", err)
 		}
@@ -153,7 +156,7 @@ func TestContentStore_SortedListKeepsNullsLastOnEveryPage(t *testing.T) {
 			if i%4 != 0 {
 				score = i % 3
 			}
-			rows[i] = map[string]any{"label": fmt.Sprintf("e%02d", i), "kind": []string{"a", "b"}[i%5/4], "score": score}
+			rows[i] = map[string]any{"label": fmt.Sprintf("e%02d", i), "kind": []string{"a", "b"}[i%5/4], "score": score, "ranked": score}
 		}
 		if _, err := store.BulkInsert(ctx, sc.Name, rows); err != nil {
 			t.Fatalf("BulkInsert: %v", err)
@@ -162,8 +165,8 @@ func TestContentStore_SortedListKeepsNullsLastOnEveryPage(t *testing.T) {
 			t.Fatalf("BulkInsert t2: %v", err)
 		}
 
-		for _, desc := range []bool{false, true} {
-			sort := db.ListSort{Column: "score", Desc: desc}
+		for _, sort := range []db.ListSort{{Column: "score"}, {Column: "score", Desc: true}, {Column: "ranked"}, {Column: "ranked", Desc: true}} {
+			desc := sort.Desc
 			for _, kind := range []string{"", "a"} {
 				want := nullsLastLabels(t, pool, domain.TableName(sc.Name), kind, desc)
 				var filters map[string]any

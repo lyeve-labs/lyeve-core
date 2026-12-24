@@ -62,8 +62,8 @@ type ListQuery struct {
 // boundary inside a run of equal values neither repeats nor skips a row.
 //
 // No index holds that term, so a list that orders by it alone reads and sorts
-// every row its filters match. Such a list reads firstRows in place of its
-// table, and the term then sorts only those rows.
+// every row its filters match. A list on a column with an index reads
+// firstRows in place of its table, and the term then sorts only those rows.
 func (o ListSort) orderBy(d dialect.Dialect) string {
 	dir := " ASC"
 	if o.Desc {
@@ -85,7 +85,12 @@ func (o ListSort) orderBy(d dialect.Dialect) string {
 // or the id alone, so each reads about n rows. The first n rows in orderBy's
 // order are all among them, because orderBy puts every row with a value
 // ahead of every row without and keeps each half in that half's order.
-func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n string) string {
+//
+// With keysOnly each half carries the id and the column alone, which is all
+// orderBy reads, for a caller that projects its page's rows by id afterward.
+// MySQL copies and sorts whatever a half selects, so a deep page that carried
+// whole rows sorted every one of them on disk.
+func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n string, keysOnly bool) string {
 	dir := " ASC"
 	if o.Desc {
 		dir = " DESC"
@@ -95,8 +100,12 @@ func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n str
 	if d.Name() == "mssql" {
 		limit = "OFFSET 0 ROWS FETCH NEXT " + n + " ROWS ONLY"
 	}
+	cols := "r.*"
+	if keysOnly {
+		cols = "r.id, " + col
+	}
 	half := func(cond, order string) string {
-		return "SELECT * FROM (SELECT r.* FROM " + table + " r WHERE " + where + " AND " + cond +
+		return "SELECT * FROM (SELECT " + cols + " FROM " + table + " r WHERE " + where + " AND " + cond +
 			" ORDER BY " + order + " " + limit + ") p"
 	}
 	halves := half(null, "r.id"+dir)
@@ -104,6 +113,22 @@ func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n str
 		halves = half(valued, col+dir+", r.id"+dir) + " UNION ALL " + halves
 	}
 	return "(" + halves + ")"
+}
+
+// indexedField reports whether sc gives col an index that leads with it: the
+// field's own index, its unique index, or an index over several fields that
+// names it first. Without one each half of firstRows reads every row its
+// filters match, so a list reads the table once rather than twice.
+func indexedField(sc *domain.Schema, col string) bool {
+	if f, ok := filterField(sc, col); ok && (f.Indexed || f.Unique) {
+		return true
+	}
+	for _, idx := range sc.Indexes {
+		if len(idx.Fields) > 0 && idx.Fields[0] == col {
+			return true
+		}
+	}
+	return false
 }
 
 // systemTimestamp reports whether col is one of the two timestamps every
@@ -223,7 +248,7 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 	from := table
 	switch {
 	case !systemTimestamp(sort.Column):
-		from, where = sort.firstRows(d, table, where, valued, null, "$1"), ""
+		from, where = sort.firstRows(d, table, where, valued, null, "$1", false), ""
 	case cursor != "":
 		where = "WHERE " + where + " AND " + valued
 	default:
