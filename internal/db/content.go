@@ -1243,10 +1243,19 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	}
 	if len(sets) == 0 && len(rel.links) == 0 {
 		// Nothing to write. A has_one or has_many value is still compared, so
-		// one that would change the entries pointing back is refused.
-		c, err := s.GetByID(ctx, schemaName, id)
+		// one that would change the entries pointing back is refused. No UPDATE
+		// carries the updated_at check here, so the row is read past the cache
+		// and compared.
+		read := s.GetByID
+		if !expectedUpdatedAt.IsZero() {
+			read = s.GetCurrent
+		}
+		c, err := read(ctx, schemaName, id)
 		if err != nil {
 			return nil, err
+		}
+		if !expectedUpdatedAt.IsZero() && !c.UpdatedAt.Equal(expectedUpdatedAt) {
+			return nil, ErrContentConflict
 		}
 		if err := rel.apply(ctx, s, id); err != nil {
 			return nil, err

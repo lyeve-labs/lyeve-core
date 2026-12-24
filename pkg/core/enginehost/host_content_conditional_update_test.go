@@ -42,7 +42,8 @@ func TestPluginContentUpdateAt_WritesOnlyTheRowItWasReadAt(t *testing.T) {
 			default:
 				pool = testdb.Postgres(t)
 			}
-			ctx := core.WithTenantID(context.Background(), "tenant-a")
+			const tenantID = "tenant-a"
+			ctx := core.WithTenantID(context.Background(), tenantID)
 			h := NewHost(pool, pool.SQLDB(), nil, hooks.NewRegistry(), "test").(*engineHost)
 			engine := schemaengine.New(h)
 			h.RegisterSchemaEngine(engine)
@@ -63,7 +64,7 @@ func TestPluginContentUpdateAt_WritesOnlyTheRowItWasReadAt(t *testing.T) {
 			// read answers the row as a plugin's own SQL reads it.
 			read := func(id uuid.UUID) (string, time.Time) {
 				t.Helper()
-				row, err := pool.QueryRow(context.Background(), `SELECT title, updated_at FROM `+core.TableName(schema)+` WHERE id = $1`, id)
+				row, err := pool.QueryRow(context.Background(), `SELECT title, updated_at FROM `+core.TableName(schema)+` WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 				require.NoError(t, err)
 				var title string
 				var at time.Time
@@ -80,6 +81,14 @@ func TestPluginContentUpdateAt_WritesOnlyTheRowItWasReadAt(t *testing.T) {
 				t.Helper()
 				_, err := h.contentStore.Update(ctx, schema, id, map[string]any{"title": "raced"}, time.Time{})
 				require.NoError(t, err)
+			}
+			// cacheReads gives the host a store that caches reads and answers one
+			// that writes past that cache, as another replica does.
+			cacheReads := func() *db.ContentStore {
+				h.WithContentStore(db.NewContentStoreWithCache(pool, h.SchemaSource(),
+					cache.NewMemory[string, *domain.Content](100, time.Minute),
+					cache.NewMemory[string, []*domain.Content](100, time.Minute)))
+				return db.NewContentStore(pool, h.SchemaSource())
 			}
 			flow := core.NewScopedHost(h, "flow", core.CapAll)
 			patch := map[string]any{"title": "patched"}
@@ -173,13 +182,10 @@ func TestPluginContentUpdateAt_WritesOnlyTheRowItWasReadAt(t *testing.T) {
 			})
 
 			t.Run("a cached row older than the caller's read refuses nothing", func(t *testing.T) {
-				h.WithContentStore(db.NewContentStoreWithCache(pool, h.SchemaSource(),
-					cache.NewMemory[string, *domain.Content](100, time.Minute),
-					cache.NewMemory[string, []*domain.Content](100, time.Minute)))
+				uncached := cacheReads()
 				id := insert()
 				_, err := h.contentStore.GetByID(ctx, schema, id)
 				require.NoError(t, err)
-				uncached := db.NewContentStore(pool, h.SchemaSource())
 				_, err = uncached.Update(ctx, schema, id, map[string]any{"title": "written elsewhere"}, time.Time{})
 				require.NoError(t, err)
 
@@ -188,6 +194,25 @@ func TestPluginContentUpdateAt_WritesOnlyTheRowItWasReadAt(t *testing.T) {
 				got, err := h.contentStore.GetByID(ctx, schema, id)
 				require.NoError(t, err)
 				assert.Equal(t, "patched", got.Data["title"], "the write left the old row cached")
+			})
+
+			t.Run("an empty patch is a conflict when the row moves while a subscriber runs", func(t *testing.T) {
+				uncached := cacheReads()
+				id := insert()
+				_, at := read(id)
+				require.NoError(t, flow.UpdateContentAt(ctx, schema, id, map[string]any{}, at), "an unmoved row")
+				onUpdate = func(ctx context.Context) error {
+					// The cache holds the row from before the write.
+					if _, err := h.contentStore.GetByID(ctx, schema, id); err != nil {
+						return err
+					}
+					_, err := uncached.Update(ctx, schema, id, map[string]any{"title": "raced"}, time.Time{})
+					return err
+				}
+				defer func() { onUpdate = func(context.Context) error { return nil } }()
+				require.ErrorIs(t, flow.UpdateContentAt(ctx, schema, id, map[string]any{}, at), core.ErrConflict)
+				title, _ := read(id)
+				assert.Equal(t, "raced", title)
 			})
 		})
 	}
