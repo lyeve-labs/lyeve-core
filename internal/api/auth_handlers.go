@@ -260,8 +260,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// NUL in a text parameter outright, so the lookup is skipped and the
 	// request gets the dummy compare and the answer any unknown email gets.
 	if hasControlChars(body.Email) {
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 
@@ -272,8 +273,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			// the configured algorithm against a decoy hash so the timing is
 			// identical to a known-email+wrong-password path. The error
 			// message is the same generic text.
-			_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+			if h.decoyCompare(w, r, body.Password) {
+				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+			}
 			return
 		}
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
@@ -301,8 +303,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
 	if lerr != nil {
 		slog.Warn("lockout check failed, failing closed", "err", lerr, "user_id", user.ID)
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 	if !reserved {
@@ -318,12 +321,19 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			"max_attempts", lock.limit,
 			"window", h.LockoutWindow,
 			"note", h.lockoutScopeNote())
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 
-	if err := auth.VerifyPassword(h.passwordHashAlgo, user.PasswordHash, body.Password); err != nil {
+	if err := h.checkPassword(user.PasswordHash, body.Password); err != nil {
+		if errors.Is(err, errComparesBusy) {
+			// The password was not checked, so the attempt does not count.
+			h.releasePasswordAttempt(r.Context(), user.ID, lock)
+			respondComparesBusy(w, r)
+			return
+		}
 		// A failed password check has to reach the operator. Five of them in the
 		// window lock their network out of the account, and the refusal after that is
 		// indistinguishable from this one, so without this line a lockout

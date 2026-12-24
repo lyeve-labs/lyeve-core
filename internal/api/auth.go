@@ -89,6 +89,10 @@ type AuthHandler struct {
 	// host is the engine host the audit writer stores each sign-in through.
 	// Nil records nothing.
 	host core.Host
+
+	// compares bounds the password compares in flight, shared by every
+	// handler the engine builds.
+	compares *compareBound
 }
 
 // NewAuthHandler constructs an AuthHandler with the given user store, MFA
@@ -116,6 +120,7 @@ func NewAuthHandler(users userStore, mfaStore security.MFAStore, pool db.DB, jwt
 		LockoutWindow:     lockoutWindow,
 		mfaLockoutChecker: processMFALockout{mem: NewInMemoryMFALockout(0, 0)},
 		lockoutChecker:    NewInMemoryLockout(0, 0),
+		compares:          passwordCompares,
 	}
 }
 

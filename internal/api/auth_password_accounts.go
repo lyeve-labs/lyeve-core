@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/i18n"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -32,7 +33,13 @@ import (
 // On a tenant's mapped domain an account the domain's tenant does not admit is
 // not found, so it takes the unknown-address path before its password or its
 // lockout is read (see hostAdmitsAccount).
+//
+// The reads borrow a pool connection each and give it back, rather than take
+// the request's tenant connection, which the request would then hold through
+// the password compare that follows. Signing in reads only the engine's own
+// tables, which keep tenants apart by their tenant_id column.
 func (h *AuthHandler) passwordAccount(ctx context.Context, email, bodyTenant string) (*domain.User, error) {
+	ctx = db.WithoutTakingTenantConn(ctx)
 	u, err := h.findPasswordAccount(ctx, email, bodyTenant)
 	if err != nil {
 		return nil, err

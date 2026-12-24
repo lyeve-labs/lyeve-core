@@ -674,7 +674,12 @@ func (h *AuthHandler) stepUpPassword(r *http.Request, u *domain.User, password s
 			"failures", lock.failures, "max_attempts", lock.limit, "window", h.LockoutWindow)
 		return http.StatusTooManyRequests, "Too many failed password attempts. Try again later."
 	}
-	if err := auth.VerifyPassword(h.passwordHashAlgo, u.PasswordHash, password); err != nil {
+	if err := h.checkPassword(u.PasswordHash, password); err != nil {
+		if errors.Is(err, errComparesBusy) {
+			// The password was not checked, so the attempt does not count.
+			h.releasePasswordAttempt(ctx, u.ID, lock)
+			return http.StatusServiceUnavailable, "account check unavailable"
+		}
 		return http.StatusForbidden, "The password is not valid."
 	}
 	h.releasePasswordAttempt(ctx, u.ID, lock)

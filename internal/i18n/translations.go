@@ -203,6 +203,10 @@ var translations = map[Code]map[string]string{
 		"en": "The session store is temporarily unavailable. Please try again.",
 		"fr": "Le magasin de sessions est temporairement indisponible. Veuillez réessayer.",
 	},
+	CodeSignInBusy: {
+		"en": "Sign-in is busy. Please try again in a moment.",
+		"fr": "La connexion est momentanément saturée. Veuillez réessayer dans un instant.",
+	},
 
 	// Validation
 	CodeValidationRequired: {

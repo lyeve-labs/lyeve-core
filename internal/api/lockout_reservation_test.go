@@ -161,6 +161,9 @@ func TestLockout_ConcurrentWrongPasswordsReachTheCheckAtMostTheLimit(t *testing.
 }
 
 func testPasswordBurst(t *testing.T, backend, route string, addr func(int) string, size, limit int) {
+	// The burst is about the count, not capacity: every request reaches the
+	// lockout and none is refused for want of a CPU.
+	patientCompares(t)
 	rg := newLockoutRigFor(t, backend, []RouterOption{burstLimits()})
 	u, session := rg.user("admin")
 	logs := captureStampedLogs(t)
