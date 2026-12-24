@@ -119,8 +119,9 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	// the database sees it, and answering 503 there would turn malformed input into
 	// a reported outage.
 	if hasControlChars(body.Email) {
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 
@@ -128,8 +129,9 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			// Enumeration prevention: unknown email -> decoy compare.
-			_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password)
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+			if h.decoyCompare(w, r, body.Password) {
+				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+			}
 			return
 		}
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
@@ -145,8 +147,9 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
 	if lerr != nil {
 		slog.Warn("lockout check failed in Token, failing closed", "err", lerr, "user_id", user.ID)
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 	if !reserved {
@@ -161,12 +164,19 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 			"max_attempts", lock.limit,
 			"window", h.LockoutWindow,
 			"note", h.lockoutScopeNote())
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 
-	if err := auth.VerifyPassword(h.passwordHashAlgo, user.PasswordHash, body.Password); err != nil {
+	if err := h.checkPassword(r.Context(), user.PasswordHash, body.Password); err != nil {
+		if errors.Is(err, errComparesBusy) {
+			// The password was not checked, so the attempt does not count.
+			h.releasePasswordAttempt(r.Context(), user.ID, lock)
+			respondComparesBusy(w, r)
+			return
+		}
 		attemptCtx := failedAttemptContext(r.Context(), user)
 		slog.InfoContext(attemptCtx, "token login failed: password did not verify",
 			"user_id", user.ID,

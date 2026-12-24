@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
@@ -101,7 +102,9 @@ func (h *AuthHandler) stepUpAccount(r *http.Request) (*domain.User, error) {
 	if err != nil {
 		return nil, core.ErrStepUpUnavailable
 	}
-	u, err := h.users.GetByID(r.Context(), uid)
+	// A borrowed connection, so the request does not hold one through the
+	// password compare that follows.
+	u, err := h.users.GetByID(db.WithoutTakingTenantConn(r.Context()), uid)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, core.ErrStepUpUnavailable
 	}

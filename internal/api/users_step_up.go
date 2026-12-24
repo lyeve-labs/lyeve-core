@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
@@ -47,7 +48,9 @@ func (h *AuthHandler) confirmCaller(r *http.Request, mfaCode, password string) (
 	if err != nil {
 		return http.StatusUnauthorized, "session invalidated"
 	}
-	u, err := h.users.GetByID(r.Context(), uid)
+	// A borrowed connection, so the request does not hold one through the
+	// password compare that follows.
+	u, err := h.users.GetByID(db.WithoutTakingTenantConn(r.Context()), uid)
 	if errors.Is(err, domain.ErrNotFound) {
 		return http.StatusUnauthorized, "session invalidated"
 	}

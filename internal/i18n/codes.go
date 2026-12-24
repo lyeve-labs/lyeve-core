@@ -85,6 +85,9 @@ const (
 	// from the unauthorized codes on purpose: a client must retry rather than
 	// discard the session.
 	CodeSessionStoreUnavailable Code = "SESSION_STORE_UNAVAILABLE"
+	// CodeSignInBusy tells a client its password was not checked because the
+	// engine had no capacity to check it. It comes with Retry-After.
+	CodeSignInBusy Code = "AUTH_SIGN_IN_BUSY"
 
 	// Validation
 	CodeValidationRequired       Code = "VALIDATION_REQUIRED"
