@@ -8,6 +8,8 @@ To start, run the [quick start](#quick-start).
 
 The engine stores your content on PostgreSQL, MySQL or SQL Server.
 
+![In LyEve Console, a Trip content type is built with five fields and saved, then the API reference sends a request to the content list route and shows the answer.](https://lyeve.com/docs/readme/lyeve-core.gif)
+
 | | |
 |---|---|
 | **Status** | Pre-1.0. A minor release can change behavior, and its [CHANGELOG](CHANGELOG.md) entry says what to do before you upgrade |
