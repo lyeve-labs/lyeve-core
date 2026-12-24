@@ -262,6 +262,9 @@ func (r *Registry) RunSystem(ctx context.Context, event string, data map[string]
 		all = append(all, entry.fn)
 	}
 
+	// A handler is not the plugin whose request published the event, as a
+	// subscriber in Run is not.
+	ctx = core.WithoutContentWriterPlugin(ctx)
 	for _, fn := range all {
 		if err := fn(ctx, data); err != nil {
 			return fmt.Errorf("system event %s: %w", event, err)
