@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -42,15 +44,14 @@ func (v *heldVerifier) VerifyPassword(_, hash, _ string) error {
 	return errors.New("wrong password")
 }
 
-// patientCompares gives the engine, for one test, a bound that waits as long
-// as the test runs. It is for a test whose subject is not capacity but that
-// sends more compares at once than the host's CPUs hash within the wait. The
-// test must not run in parallel with another.
-func patientCompares(t *testing.T) {
-	t.Helper()
-	prev := passwordCompares
-	passwordCompares = newCompareBound(cpuSlots, time.Minute, hashVerifier{})
-	t.Cleanup(func() { passwordCompares = prev })
+// TestMain lifts the engine's bound on password compares for this package's
+// tests. Many of them run real compares in parallel to test what a sign-in
+// answers, and on a runner with two CPUs the bound has one slot, so they
+// would be refused for capacity. The tests whose subject is the bound build
+// their own.
+func TestMain(m *testing.M) {
+	passwordCompares = newCompareBound(fixedSlots(math.MaxInt32), time.Minute, hashVerifier{})
+	os.Exit(m.Run())
 }
 
 // fixedSlots is a slot count that does not follow the CPUs.
