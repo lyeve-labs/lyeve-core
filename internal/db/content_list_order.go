@@ -62,8 +62,9 @@ type ListQuery struct {
 // boundary inside a run of equal values neither repeats nor skips a row.
 //
 // No index holds that term, so a list that orders by it alone reads and sorts
-// every row its filters match. A list on a column with an index reads
-// firstRows in place of its table, and the term then sorts only those rows.
+// every row its filters match. A list on a column with an index reads the
+// rows with a value apart from the rows without one, through page or
+// firstRows, and the term then sorts only the rows those read.
 func (o ListSort) orderBy(d dialect.Dialect) string {
 	dir := " ASC"
 	if o.Desc {
@@ -85,12 +86,7 @@ func (o ListSort) orderBy(d dialect.Dialect) string {
 // or the id alone, so each reads about n rows. The first n rows in orderBy's
 // order are all among them, because orderBy puts every row with a value
 // ahead of every row without and keeps each half in that half's order.
-//
-// With keysOnly each half carries the id and the column alone, which is all
-// orderBy reads, for a caller that projects its page's rows by id afterward.
-// MySQL copies and sorts whatever a half selects, so a deep page that carried
-// whole rows sorted every one of them on disk.
-func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n string, keysOnly bool) string {
+func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n string) string {
 	dir := " ASC"
 	if o.Desc {
 		dir = " DESC"
@@ -100,12 +96,8 @@ func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n str
 	if d.Name() == "mssql" {
 		limit = "OFFSET 0 ROWS FETCH NEXT " + n + " ROWS ONLY"
 	}
-	cols := "r.*"
-	if keysOnly {
-		cols = "r.id, " + col
-	}
 	half := func(cond, order string) string {
-		return "SELECT * FROM (SELECT " + cols + " FROM " + table + " r WHERE " + where + " AND " + cond +
+		return "SELECT * FROM (SELECT r.* FROM " + table + " r WHERE " + where + " AND " + cond +
 			" ORDER BY " + order + " " + limit + ") p"
 	}
 	halves := half(null, "r.id"+dir)
@@ -115,10 +107,57 @@ func (o ListSort) firstRows(d dialect.Dialect, table, where, valued, null, n str
 	return "(" + halves + ")"
 }
 
+// page answers one offset page of a list sorted by a column with an index.
+// where is the list's WHERE clause. read answers one window, by limit and
+// offset, of the rows that match a WHERE clause in an order, and count
+// answers how many rows match one. The list holds the rows with a value in
+// o's order and then the rows without one in id order. So the page reads the
+// window of the rows with a value, which the index serves, and reads the
+// rows without one only when the values run out before the page fills. Each
+// window sorts at most its own half. Merged from a union of both halves,
+// MySQL copied the halves into temporary tables and sorted every row of them
+// a second time.
+//
+// A page that starts past the last value first asks whether any row has no
+// value, and only then counts the values to find where among the rows
+// without one it starts.
+func (o ListSort) page(d dialect.Dialect, where string, read func(where, order string, limit, offset int) ([]*domain.Content, error),
+	count func(where string) (int, error), limit, offset int) ([]*domain.Content, error) {
+	dir := " ASC"
+	if o.Desc {
+		dir = " DESC"
+	}
+	col := "r." + d.QuoteIdentifier(o.Column)
+	valued, null := where+" AND "+col+" IS NOT NULL", where+" AND "+col+" IS NULL"
+	items, err := read(valued, col+dir+", r.id"+dir, limit, offset)
+	if err != nil || len(items) == limit {
+		return items, err
+	}
+	nullOffset := 0
+	if len(items) == 0 && offset > 0 {
+		first, err := read(null, "r.id"+dir, 1, 0)
+		if err != nil || len(first) == 0 {
+			return items, err
+		}
+		values, err := count(valued)
+		if err != nil {
+			return nil, err
+		}
+		// A write between the statements can leave more values than the
+		// offset, and the page then starts at the first row without one.
+		nullOffset = max(offset-values, 0)
+	}
+	nulls, err := read(null, "r.id"+dir, limit-len(items), nullOffset)
+	if err != nil {
+		return nil, err
+	}
+	return append(items, nulls...), nil
+}
+
 // indexedField reports whether sc gives col an index that leads with it: the
 // field's own index, its unique index, or an index over several fields that
-// names it first. Without one each half of firstRows reads every row its
-// filters match, so a list reads the table once rather than twice.
+// names it first. Without one each half reads every row its filters match,
+// so a list reads the table once rather than twice.
 func indexedField(sc *domain.Schema, col string) bool {
 	if f, ok := filterField(sc, col); ok && (f.Indexed || f.Unique) {
 		return true
@@ -248,7 +287,7 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 	from := table
 	switch {
 	case !systemTimestamp(sort.Column):
-		from, where = sort.firstRows(d, table, where, valued, null, "$1", false), ""
+		from, where = sort.firstRows(d, table, where, valued, null, "$1"), ""
 	case cursor != "":
 		where = "WHERE " + where + " AND " + valued
 	default:
