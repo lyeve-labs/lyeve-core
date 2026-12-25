@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,4 +300,45 @@ func TestScopedHookBus_AfterEventFailureNamesSubscriberPlugin(t *testing.T) {
 	defer refusal.Unsubscribe()
 	require.ErrorIs(t, reg.Run(context.Background(), hooks.Event{Type: hooks.BeforeCreate, Schema: "articles"}), refused,
 		"a refusal must still match through the plugin's name on it")
+}
+
+// A plugin hears license.changed through its host whether or not it holds
+// CapHooks, so the warning a failed handler logs names that plugin either way,
+// once per interval however often the license changes.
+func TestScopedHookBus_SystemEventFailureNamesSubscriberPlugin(t *testing.T) {
+	var buf bytes.Buffer
+	previous, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(logOut)
+		log.SetFlags(logFlags)
+	})
+
+	reg := hooks.NewRegistry()
+	for _, host := range []*core.ScopedHost{
+		core.NewScopedHost(&engineHost{registry: reg}, "ai", core.CapHooks),
+		core.NewScopedHost(&engineHost{registry: reg}, "waf", 0),
+	} {
+		sub := host.Hooks().On(core.EventLicenseChanged, func(context.Context, core.HookEvent) error {
+			return errors.New("gate store down")
+		})
+		defer sub.Unsubscribe()
+	}
+
+	for range 3 {
+		err := reg.RunSystem(context.Background(), core.EventLicenseChanged, nil)
+		require.EqualError(t, err, "system event license.changed: gate store down\nsystem event license.changed: gate store down")
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 2, "each plugin's failing handler logs once per interval")
+	var subscribers []string
+	for _, line := range lines {
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		assert.Equal(t, core.EventLicenseChanged, entry["event"])
+		subscribers = append(subscribers, entry["subscriber"].(string))
+	}
+	assert.Equal(t, []string{"ai", "waf"}, subscribers)
 }

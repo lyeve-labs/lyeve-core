@@ -732,3 +732,28 @@ func TestRunSystem_FiresInRegistrationOrder(t *testing.T) {
 		}
 	}
 }
+
+// Each gated plugin re-reads its gates in its license.changed handler, and the
+// runtime's route refresh is registered last. A failing handler must leave
+// neither the plugins after it on their old gates nor the routes unrebuilt.
+func TestRunSystem_FailingHandlerDoesNotSkipLaterOnes(t *testing.T) {
+	r := hooks.NewRegistry()
+
+	failed := errors.New("gate store down")
+	var ran []string
+	for _, name := range []string{"plugin-a", "plugin-b", "plugin-c", "route-refresh"} {
+		n := name
+		r.RegisterSystem("license.changed", func(context.Context, map[string]any) error {
+			ran = append(ran, n)
+			if n == "plugin-b" {
+				return failed
+			}
+			return nil
+		})
+	}
+
+	err := r.RunSystem(context.Background(), "license.changed", nil)
+	require.ErrorIs(t, err, failed)
+	assert.Equal(t, []string{"plugin-a", "plugin-b", "plugin-c", "route-refresh"}, ran,
+		"a failing handler must not hide the license change from the ones after it")
+}
