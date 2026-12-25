@@ -150,6 +150,9 @@ func (s *UserStore) CreateFirstAdmin(ctx context.Context, email, passwordHash, t
 	); err != nil {
 		return nil, fmt.Errorf("create first admin: insert: %w", err)
 	}
+	if err := startCommit(ctx); err != nil {
+		return nil, fmt.Errorf("create first admin: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("create first admin: commit: %w", err)
 	}

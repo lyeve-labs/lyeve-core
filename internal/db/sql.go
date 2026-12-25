@@ -11,6 +11,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db/dialect"
 	"github.com/lyeve-labs/lyeve-core/internal/tracing"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // sqlDB is the *sql.DB-backed implementation of DB. The dialect field drives
@@ -75,6 +76,9 @@ func (s *sqlDB) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, 
 	if tx := writeTx(ctx); tx != nil {
 		return tx.QueryRowContext(ctx, q, args...), nil
 	}
+	if err := s.startOwnCommit(ctx, q); err != nil {
+		return nil, err
+	}
 	conn, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
@@ -95,6 +99,9 @@ func (s *sqlDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, er
 			tracing.RecordError(span, err)
 		}
 		return rows, err
+	}
+	if err := s.startOwnCommit(ctx, q); err != nil {
+		return nil, err
 	}
 	conn, err := tenantConn(ctx)
 	if err != nil {
@@ -126,6 +133,10 @@ func (s *sqlDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, er
 			tracing.RecordError(span, err)
 		}
 		return res, err
+	}
+	// A statement outside a transaction commits on its own.
+	if err := startCommit(ctx); err != nil {
+		return nil, err
 	}
 	conn, err := tenantConn(ctx)
 	if err != nil {
@@ -196,6 +207,22 @@ func (s *sqlDB) BeginIsolated(ctx context.Context, level sql.IsolationLevel) (*s
 		return conn.BeginTx(ctx, opts)
 	}
 	return beginOnPool(ctx, s.db, opts)
+}
+
+// startCommit lifts the request's write bound right before a commit, which
+// then runs to its end. Several callers name a local variable engine, which
+// is why it has a name of its own here.
+func startCommit(ctx context.Context) error { return engine.StartCommit(ctx) }
+
+// startOwnCommit lifts the request's write bound before a query outside a
+// transaction that writes, such as an INSERT with RETURNING, because that
+// statement commits on its own. A read leaves the bound in place, and is
+// only parsed while the bound still applies.
+func (s *sqlDB) startOwnCommit(ctx context.Context, q string) error {
+	if !engine.CommitPending(ctx) || s.dialect == nil || !IsDMLOn(s.dialect.Name(), q) {
+		return nil
+	}
+	return startCommit(ctx)
 }
 
 func (s *sqlDB) Conn(ctx context.Context) (*sql.Conn, error) { return acquireConn(ctx, s.db) }

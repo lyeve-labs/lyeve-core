@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
+
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // TenantPurgeHandler is invoked during tenant deletion for GDPR-compliant
@@ -104,7 +106,14 @@ type tenantPurgeOutcomes struct {
 // A purge handler runs inside the delete's transaction, so whatever it does
 // outside the database, such as dropping an external index, stays done when
 // the delete rolls back. This is how such a handler learns the outcome.
+//
+// A tenant delete runs every handler in one transaction, which on a loaded
+// server runs past a request's write bound, and a bound that cut it would
+// roll it back on every retry. So a delete begun in a request is released
+// from the bound here and its answer from the listener's write deadline. It
+// still ends when its request's context does.
 func WithTenantPurgeOutcomes(ctx context.Context) (context.Context, func(ctx context.Context, committed bool)) {
+	engine.ReleaseWriteBound(ctx)
 	o := &tenantPurgeOutcomes{}
 	end := func(ctx context.Context, committed bool) {
 		o.mu.Lock()

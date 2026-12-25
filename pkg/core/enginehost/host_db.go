@@ -11,6 +11,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // Pool exposes the underlying connection pool to engine code in the same
@@ -194,7 +195,7 @@ func (q *poolQuerier) Begin(ctx context.Context) (core.Tx, error) {
 	// transaction are rewritten the same way the pool rewrites the ones outside
 	// it: placeholders, and sys_* qualification for a transaction that inherited
 	// a tenant-scoped connection.
-	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool)}, nil
+	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool), bound: engine.WriteBoundFrom(ctx)}, nil
 }
 
 // BeginIsolated implements core.IsolatedTxBeginner. A pool that cannot honor
@@ -211,7 +212,7 @@ func (q *poolQuerier) BeginIsolated(ctx context.Context, level core.IsolationLev
 	if err != nil {
 		return nil, err
 	}
-	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool)}, nil
+	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool), bound: engine.WriteBoundFrom(ctx)}, nil
 }
 
 // sqlIsolation maps the levels core names to database/sql's.
@@ -282,6 +283,10 @@ func (q *adminDBQuerier) Query(ctx context.Context, sql string, args ...any) (co
 }
 
 func (q *adminDBQuerier) Exec(ctx context.Context, sql string, args ...any) (core.CommandTag, error) {
+	// The statement commits on its own.
+	if err := engine.StartCommit(ctx); err != nil {
+		return core.CommandTag{}, err
+	}
 	res, err := q.db.ExecContext(ctx, sql, args...)
 	if err != nil {
 		return core.CommandTag{}, err
@@ -297,7 +302,7 @@ func (q *adminDBQuerier) Begin(ctx context.Context) (core.Tx, error) {
 	}
 	// No engine, so no rewriting: the same contract as this querier's own
 	// methods, which hand SQL to the raw pool in the engine's own dialect.
-	return &pgxTx{tx: tx}, nil
+	return &pgxTx{tx: tx, bound: engine.WriteBoundFrom(ctx)}, nil
 }
 
 // pgxRows: wraps *sql.Rows to implement core.Rows

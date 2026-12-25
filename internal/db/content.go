@@ -1444,6 +1444,9 @@ func (s *ContentStore) deleteApplyingActions(ctx context.Context, schemaName str
 	if err != nil {
 		return 0, err
 	}
+	if err := startCommit(ctx); err != nil {
+		return 0, fmt.Errorf("delete %s: %w", schemaName, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("delete %s: commit: %w", schemaName, err)
 	}
