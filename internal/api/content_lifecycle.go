@@ -214,7 +214,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	}
 	// A restore that loses a race to another write tries once more against
 	// the entry as it now stands, as an update does.
-	item, _, err := h.saveRacing(r, schemaName, id, existing, func(current *domain.Content) (*domain.Content, error) {
+	item, existing, err := h.saveRacing(r, schemaName, id, existing, func(current *domain.Content) (*domain.Content, error) {
 		// A revision can predate the content type's current rules, so it is
 		// checked as an update of every field it holds before anything is
 		// written.
@@ -245,6 +245,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
+	h.publishAfter(r, core.AfterUpdate, schemaName, id.String(), existing.Data, item.Data)
 	item.Data = mask(item.Data)
 	respond(w, http.StatusOK, item)
 }

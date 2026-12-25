@@ -243,8 +243,9 @@ func (h *ContentHandler) runBeforeRequest(w http.ResponseWriter, r *http.Request
 // publishAfter fires the after-write lifecycle event through the one builder
 // every content writer shares, so a plugin subscribed to the event sees the
 // same shape whichever transport carried the write. The write has committed,
-// so the response still answers when a subscriber fails, and the registry
-// logs each failure with the plugin it belongs to.
+// so the response still answers when a subscriber fails. The registry logs
+// the failure with the plugin it belongs to, at most one line per plugin and
+// event every ten seconds, with the count of failures since the last line.
 func (h *ContentHandler) publishAfter(r *http.Request, action core.EventType, schema, id string, before, after map[string]any) {
 	_ = core.PublishContentEvent(r.Context(), h.hooks, core.SourceEngine, action, schema, id, before, after)
 }

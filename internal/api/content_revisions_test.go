@@ -309,17 +309,84 @@ func TestContentHandler_RestoreRevision_AsksBeforeUpdate(t *testing.T) {
 		require.Equal(t, http.StatusOK, wired.update(t, "notes", id, map[string]any{"body": "second"}).Code)
 		require.Len(t, revs.rows, 1)
 
-		var asked []hooks.Event
+		var asked, told []hooks.Event
 		h.hooks.Register("notes", hooks.BeforeUpdate, func(_ context.Context, e hooks.Event) error {
 			asked = append(asked, e)
 			return errors.New("not here")
 		})
+		h.hooks.Register("notes", hooks.AfterUpdate, func(_ context.Context, e hooks.Event) error {
+			told = append(told, e)
+			return nil
+		})
 		rr := fx.restoreRevision(t, &h, "notes", id, revs.rows[0].ID.String())
 		assert.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 		require.Len(t, asked, 1, "the restore asked no before_update subscriber")
+		assert.Empty(t, told, "a refused restore published an after_update event")
 		assert.Equal(t, "first", asked[0].Data["body"])
 		assert.Equal(t, "second", asked[0].OldData["body"])
 		assert.Equal(t, "second", dataOf(t, fx.get(t, "notes", id))["body"], "a refused restore wrote the revision back")
 		assert.Len(t, revs.rows, 1, "a refused restore recorded the state it did not replace")
+	})
+}
+
+// A restore changes what a reader sees as an update does, so a subscriber
+// that keeps a copy (a search index, a webhook, a response cache) hears of
+// it with the document as a read returns it and the data it replaced.
+func TestContentHandler_RestoreRevision_PublishesAfterUpdate(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"notes"}, func(t *testing.T, fx schemaContentFixture) {
+		id := createdID(t, fx.create(t, "notes", map[string]any{
+			"title": "First", "body": "first",
+		}))
+		revs := &memRevisions{}
+		h := *fx.content
+		h.revisions = &revisionProvider{s: revs}
+		wired := fx
+		wired.content = &h
+		require.Equal(t, http.StatusOK, wired.update(t, "notes", id, map[string]any{"body": "second"}).Code)
+		require.Len(t, revs.rows, 1)
+
+		var told []hooks.Event
+		h.hooks.Register("notes", hooks.AfterUpdate, func(_ context.Context, e hooks.Event) error {
+			told = append(told, e)
+			return nil
+		})
+		rr := fx.restoreRevision(t, &h, "notes", id, revs.rows[0].ID.String())
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		require.Len(t, told, 1, "the restore published no after_update event")
+		ev := told[0]
+		assert.Equal(t, "notes", ev.Schema)
+		assert.Equal(t, id, ev.RecordID)
+		assert.Equal(t, "first", ev.Data["body"], "the event carries the restored data")
+		assert.Equal(t, "second", ev.OldData["body"], "the event carries the data the restore replaced")
+		assert.Equal(t, sortedKeys(readDocument(t, fx, "notes", id)), sortedKeys(ev.Data))
+	})
+}
+
+// The restore has committed before its after_update subscribers run, so one
+// that fails is logged and the caller still gets the restored entry.
+func TestContentHandler_RestoreRevision_FailingAfterUpdateStillAnswers(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"notes"}, func(t *testing.T, fx schemaContentFixture) {
+		id := createdID(t, fx.create(t, "notes", map[string]any{
+			"title": "First", "body": "first",
+		}))
+		revs := &memRevisions{}
+		h := *fx.content
+		h.revisions = &revisionProvider{s: revs}
+		wired := fx
+		wired.content = &h
+		require.Equal(t, http.StatusOK, wired.update(t, "notes", id, map[string]any{"body": "second"}).Code)
+		require.Len(t, revs.rows, 1)
+
+		calls := 0
+		h.hooks.Register("notes", hooks.AfterUpdate, func(context.Context, hooks.Event) error {
+			calls++
+			return errors.New("index unavailable")
+		})
+		rr := fx.restoreRevision(t, &h, "notes", id, revs.rows[0].ID.String())
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 1, calls, "the failing subscriber was never called")
+		assert.Equal(t, "first", dataOf(t, rr)["body"], "the answer is the restored entry")
+		assert.Equal(t, "first", dataOf(t, fx.get(t, "notes", id))["body"], "the restore stands")
 	})
 }
