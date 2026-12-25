@@ -334,7 +334,15 @@ func discardConn(conn *sql.Conn) {
 // once that tenant is deleted. The engine's own schema work does this for
 // itself. This is the same guarantee, offered to a plugin that cannot
 // reach the database name to do it.
+//
+// A plugin commits on this connection where the engine cannot see the
+// commit, so taking it lifts the request's write bound: the bound would
+// otherwise cut the work after that commit and answer that nothing was
+// stored.
 func (h *engineHost) EngineDBConn(ctx context.Context) (*sql.Conn, error) {
+	if err := engine.StartCommit(ctx); err != nil {
+		return nil, fmt.Errorf("engine database connection: %w", err)
+	}
 	if h.rawDB == nil {
 		return nil, errors.New("engine database connection: no pool on this host")
 	}

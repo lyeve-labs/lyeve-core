@@ -17,6 +17,8 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
@@ -26,9 +28,14 @@ import (
 // keeps inside a longer timeout would leave one second here.
 const boundWriteTimeout = 3 * time.Second
 
-// pastTheWriteTimeout is a moment every test here waits until, after the
-// listener's write timeout has passed.
+// pastTheWriteTimeout is when the cut test lets go of the key it holds, after
+// the listener's write timeout has passed.
 const pastTheWriteTimeout = boundWriteTimeout + time.Second
+
+// pastTheAnswerMargin is how long a committed write works before it answers.
+// It lies past the write deadline the request starts with, the bound plus
+// five seconds, so only the deadline a commit restores lets the answer out.
+const pastTheAnswerMargin = 7 * time.Second
 
 // The table is named like an engine table so that it is found in the
 // engine's own database from a connection scoped to a tenant.
@@ -68,8 +75,9 @@ func newBoundRig(t *testing.T, pool db.DB) *boundRig {
 		w.WriteHeader(http.StatusCreated)
 	})
 	// writeThenWork stores one row and then works past the listener's write
-	// timeout before it reads the row back and answers, as a write whose
-	// after-commit subscribers run in the request does on a loaded host.
+	// timeout and the request's first write deadline before it reads the row
+	// back and answers, as a write whose after-commit subscribers run in the
+	// request does on a loaded host.
 	writeThenWork := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { rig.done <- struct{}{} }()
 		id := r.URL.Query().Get("id")
@@ -77,7 +85,7 @@ func newBoundRig(t *testing.T, pool db.DB) *boundRig {
 			httpx.Error(w, httpx.StoreStatusFor(err), "write failed")
 			return
 		}
-		time.Sleep(pastTheWriteTimeout)
+		time.Sleep(pastTheAnswerMargin)
 		if n, err := rig.count(r.Context(), id); err != nil || n != 1 {
 			httpx.Error(w, http.StatusServiceUnavailable, "read back failed")
 			return
@@ -88,12 +96,32 @@ func newBoundRig(t *testing.T, pool db.DB) *boundRig {
 	cfg := testConfig()
 	cfg.DatabaseDriver = pool.Engine()
 	cfg.MultiTenant = true
+	// engineConnWrite commits on a connection from the engine host, where
+	// the engine cannot see the commit, and then works past the bound before
+	// it reads the row back through the request, as a plugin that owns its
+	// tables does.
+	host := enginehost.NewHost(pool, pool.SQLDB(), cfg, hooks.NewRegistry(), "test")
+	engineConnWrite := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { rig.done <- struct{}{} }()
+		id := r.URL.Query().Get("id")
+		if err := commitOnEngineConn(r.Context(), host.(core.EngineDBConnProvider), id); err != nil {
+			httpx.Error(w, httpx.StoreStatusFor(err), "write failed")
+			return
+		}
+		time.Sleep(2 * time.Second)
+		if n, err := rig.count(r.Context(), id); err != nil || n != 1 {
+			httpx.Error(w, http.StatusServiceUnavailable, "read back failed")
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
 	router, err := NewAPIRouter(pool, cfg, hooks.NewRegistry(), WithLifetime(testLifetime(t)),
 		WithPluginRoutes([]plugin.PluginRoutes{{
 			Name: "bound-probe",
 			Routes: []plugin.RouteDecl{
 				{Method: http.MethodPost, Pattern: "/api/v1/bound-probe/write", Group: plugin.GroupAuth, Handler: write},
 				{Method: http.MethodPost, Pattern: "/api/v1/bound-probe/write-then-work", Group: plugin.GroupAuth, Handler: writeThenWork},
+				{Method: http.MethodPost, Pattern: "/api/v1/bound-probe/engine-conn", Group: plugin.GroupAuth, Handler: engineConnWrite},
 			},
 		}}))
 	require.NoError(t, err)
@@ -109,6 +137,26 @@ func newBoundRig(t *testing.T, pool db.DB) *boundRig {
 	rig.token, err = auth.Sign(cfg.JWTSecret, 3600, u.ID, u.Email, u.Roles, "bound_a", u.TokenVersion, time.Time{})
 	require.NoError(t, err)
 	return rig
+}
+
+// commitOnEngineConn inserts id in a transaction of its own on a connection
+// the engine host hands out. The id is a generated UUID, so it is written
+// into the statement rather than bound in each dialect's placeholder form.
+func commitOnEngineConn(ctx context.Context, p core.EngineDBConnProvider, id string) error {
+	conn, err := p.EngineDBConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op once committed
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+boundTable+` (id) VALUES ('`+id+`')`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (b *boundRig) count(ctx context.Context, id string) (int, error) {
@@ -168,9 +216,9 @@ func TestWriteBound_CommittedWriteAnswersPastTheWriteTimeout(t *testing.T) {
 }
 
 // A commit that starts inside the bound and ends after the listener's write
-// timeout is not canceled partway, and its answer goes out. A deferred
-// trigger that sleeps makes the commit itself slow. Only Postgres defers a
-// trigger to the commit.
+// timeout and the request's first write deadline is not canceled partway,
+// and its answer goes out. A deferred trigger that sleeps makes the commit
+// itself slow. Only Postgres defers a trigger to the commit.
 func TestWriteBound_SlowCommitAnswersPastTheWriteTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test requires Docker (testcontainers)")
@@ -182,7 +230,7 @@ func TestWriteBound_SlowCommitAnswersPastTheWriteTimeout(t *testing.T) {
 	rig := newBoundRig(t, pool)
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `CREATE FUNCTION write_bound_slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_sleep(4); RETURN NULL; END $$`)
+		BEGIN PERFORM pg_sleep(7); RETURN NULL; END $$`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `CREATE CONSTRAINT TRIGGER write_bound_slow_commit AFTER INSERT ON `+boundTable+`
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION write_bound_slow_commit()`)
@@ -194,10 +242,27 @@ func TestWriteBound_SlowCommitAnswersPastTheWriteTimeout(t *testing.T) {
 	rig.waitHandler(t)
 	require.NoError(t, err, "the client got no answer for a write that committed")
 	assert.Equal(t, http.StatusCreated, res.StatusCode, string(body))
-	assert.Greater(t, time.Since(start), boundWriteTimeout, "the commit ended after the write timeout")
+	assert.Greater(t, time.Since(start), pastTheAnswerMargin, "the commit ended after the first write deadline")
 	n, err := rig.count(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "the row the answer reports")
+}
+
+// A plugin that commits on the engine's own connection commits where the
+// engine cannot see it. Taking that connection lifts the bound, so work after
+// the commit is not cut and answered as if nothing was stored.
+func TestWriteBound_CommitOnTheEngineConnectionAnswersItsStatus(t *testing.T) {
+	pinDialects(t, func(t *testing.T, pool db.DB) {
+		rig := newBoundRig(t, pool)
+		id := uuid.NewString()
+		res, body, err := rig.post(t, "/api/v1/bound-probe/engine-conn", id)
+		rig.waitHandler(t)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusCreated, res.StatusCode, "answered %s for a stored row", body)
+		n, err := rig.count(context.Background(), id)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n, "the row the answer reports")
+	})
 }
 
 // A write still waiting inside its transaction when the bound passes is
