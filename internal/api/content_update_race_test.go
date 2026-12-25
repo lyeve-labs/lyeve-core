@@ -120,23 +120,42 @@ func TestContentHandler_RestoreRevision_LostRace(t *testing.T) {
 			return "", ""
 		}
 
+		// restoreEvents subscribes to after_update on h and keeps the events
+		// that carry the restored title, leaving out the rivals' own saves.
+		// It runs after rivalSaves, which replaces the registry.
+		restoreEvents := func() *[]hooks.Event {
+			seen := new([]hooks.Event)
+			h.hooks.Register("fixtures", hooks.AfterUpdate, func(_ context.Context, ev hooks.Event) error {
+				if ev.Data["title"] == "first" {
+					*seen = append(*seen, ev)
+				}
+				return nil
+			})
+			return seen
+		}
+
 		t.Run("a restore that loses once retries and wins", func(t *testing.T) {
 			id, revID := revisionOfFirst(t)
 			attempts, rivals := rivalSaves(t, fx, &h, id, 1)
+			seen := restoreEvents()
 
 			rr := fx.restoreRevision(t, &h, "fixtures", id, revID)
 			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 			assert.Equal(t, []int{http.StatusOK}, *rivals)
 			assert.Equal(t, int32(2), attempts.Load(), "the restore did not retry once")
 			assert.Equal(t, "first", dataOf(t, fx.get(t, "fixtures", id))["title"], "the restore did not win")
+			require.Len(t, *seen, 1, "the restore published no after_update event")
+			assert.Equal(t, "rival 1", (*seen)[0].OldData["title"], "the event's before is not the entry the retry replaced")
 		})
 
 		t.Run("a restore that loses twice answers 409", func(t *testing.T) {
 			id, revID := revisionOfFirst(t)
 			attempts, rivals := rivalSaves(t, fx, &h, id, 2)
+			seen := restoreEvents()
 
 			rr := fx.restoreRevision(t, &h, "fixtures", id, revID)
 			assert.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+			assert.Empty(t, *seen, "a restore that answered 409 published an after_update event")
 			assert.Equal(t, []int{http.StatusOK, http.StatusOK}, *rivals)
 			assert.Equal(t, int32(2), attempts.Load(), "the restore retried other than once")
 			assert.Equal(t, "rival 2", dataOf(t, fx.get(t, "fixtures", id))["title"])
