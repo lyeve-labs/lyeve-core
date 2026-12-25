@@ -350,9 +350,9 @@ func (e *panickingExporter) ExportSubject(ctx context.Context, identifier string
 
 // An exporter that panics on a worker reaches the caller, where the request's
 // recovery handles it, rather than ending the process. The value names the
-// worker's frame, and no tenant starts after the panic. t2 runs on the other
-// worker until well after t1 panicked, so the feeder has seen the panic by
-// the time that worker is free.
+// worker's frame. t2 holds the other worker until 50 ms after t1 panicked, so
+// that worker is free while t3 to t8 remain, and the stop channel keeps it
+// from taking them. The worker's check and the feeder's each stop it alone.
 func TestRunSubjectExportAcrossTenantsConcurrently_RaisesAnExporterPanicOnTheCaller(t *testing.T) {
 	resetRegistry(t)
 	exporter := &panickingExporter{panicking: make(chan struct{}), afterPanic: 50 * time.Millisecond}
@@ -370,5 +370,34 @@ func TestRunSubjectExportAcrossTenantsConcurrently_RaisesAnExporterPanicOnTheCal
 	assert.Contains(t, text, "exporter failed in t1")
 	assert.Contains(t, text, "(*panickingExporter).ExportSubject", "the value carries the worker's stack")
 	assert.Contains(t, exporter.visited, "t1")
-	assert.Subset(t, []string{"t1", "t2"}, exporter.visited, "a worker that took t2 after the panic skips it")
+	assert.Subset(t, []string{"t1", "t2"}, exporter.visited, "no tenant starts after the panic")
+}
+
+// allPanicExporter panics in every tenant, after a pause long enough for the
+// sweep to be waiting to hand out the next tenant.
+type allPanicExporter struct{}
+
+func (allPanicExporter) ExportSubject(ctx context.Context, identifier string) (map[string]any, error) {
+	time.Sleep(20 * time.Millisecond)
+	panic("exporter failed in " + core.TenantIDFromCtx(ctx))
+}
+
+// When every worker panics, no worker is left to take the next tenant, so the
+// sweep stops handing them out instead of waiting for good.
+func TestRunSubjectExportAcrossTenantsConcurrently_EndsWhenEveryWorkerPanics(t *testing.T) {
+	resetRegistry(t)
+	RegisterSubjectExporter(allPanicExporter{})
+
+	recovered := make(chan any, 1)
+	go func() {
+		defer func() { recovered <- recover() }()
+		_, _ = RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com",
+			[]string{"t1", "t2", "t3", "t4"}, passthroughScope, NewTenantSlots(2))
+	}()
+	select {
+	case p := <-recovered:
+		assert.Contains(t, fmt.Sprint(p), "exporter failed in t")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep still waits 5 s after both workers panicked")
+	}
 }

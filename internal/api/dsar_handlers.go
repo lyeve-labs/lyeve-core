@@ -114,6 +114,17 @@ const erasureRunLimit = 15 * time.Minute
 // is stuck rather than slow, before it holds its share of the pool for good.
 const exportRunLimit = 5 * time.Minute
 
+// exportAnswerWindow is how long a cross-tenant export's answer may take to
+// write once its sweep ends: the write timeout of the listener the request
+// came in on. A request that names no listener, or one with no timeout, gets
+// the 30 seconds the engine's admin listener allows.
+func exportAnswerWindow(r *http.Request) time.Duration {
+	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.WriteTimeout > 0 {
+		return srv.WriteTimeout
+	}
+	return 30 * time.Second
+}
+
 // EraseRequest is the JSON body for POST /api/admin/gdpr/erase.
 type EraseRequest struct {
 	Identifier string `json:"identifier" validate:"required,min=1,max=320"`
@@ -161,10 +172,14 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 		}
 		// A sweep over many tenants can take longer than the listener's write
 		// timeout, which does not cancel the request, so the sweep would run
-		// on and its answer would be lost. This response alone has no write
-		// deadline, and the run limit ends the sweep instead. A client that
-		// leaves still stops it, because it runs under the request's context.
-		if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		// on and its answer would be lost. This response's write deadline
+		// moves out by the run limit, which ends the sweep, plus the
+		// listener's own write timeout to write the bundle. A client that
+		// stops reading cannot hold the connection past it, and a client that
+		// leaves still stops the sweep, because it runs under the request's
+		// context.
+		deadline := time.Now().Add(h.exportRunLimit + exportAnswerWindow(r))
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil {
 			slog.WarnContext(r.Context(), "cross-tenant export answer keeps the listener write timeout", "err", err)
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), h.exportRunLimit)

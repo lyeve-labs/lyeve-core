@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -129,13 +131,14 @@ func TestDSARExport_DoesNotSweepUnlessAsked(t *testing.T) {
 	assert.False(t, swept, "an export that did not ask for every tenant must not enumerate them")
 }
 
-// sweepExporter answers for every tenant. It waits for its context to end
-// when block is set, sleeps for hold, and counts how many tenants run at
-// once. With a barrier set, each call waits until that many run together or
+// sweepExporter answers for every tenant, with blob in its rows when set. It
+// waits for its context to end when block is set, sleeps for hold, and counts
+// how many tenants run at once. With a barrier set, each call waits until that many run together or
 // the barrier's timeout passes.
 type sweepExporter struct {
 	block bool
 	hold  time.Duration
+	blob  string
 
 	barrier int
 	timeout time.Duration
@@ -176,7 +179,7 @@ func (e *sweepExporter) ExportSubject(ctx context.Context, _ string) (map[string
 		return nil, ctx.Err()
 	}
 	time.Sleep(e.hold)
-	return map[string]any{"rows": []map[string]any{{"tenant": core.TenantIDFromCtx(ctx)}}}, nil
+	return map[string]any{"rows": []map[string]any{{"tenant": core.TenantIDFromCtx(ctx), "blob": e.blob}}}, nil
 }
 
 func sweepHandler(t *testing.T, e *sweepExporter, slots *compliance.TenantSlots) *DSARHandler {
@@ -241,6 +244,36 @@ func TestDSARExport_AllTenantsSweepOutlastsTheWriteTimeout(t *testing.T) {
 	var got compliance.SubjectExportResult
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&got), "the answer has no readable body")
 	assert.Equal(t, 3, got.Scope.Covered)
+}
+
+// A client that keeps the connection open and stops reading cannot hold the
+// connection, the handler and the bundle past the run limit plus the
+// listener's write timeout. The bundle is far larger than the socket buffers,
+// so the write blocks until its deadline.
+func TestDSARExport_AllTenantsAnswerEndsWhenTheClientStopsReading(t *testing.T) {
+	h := sweepHandler(t, &sweepExporter{blob: strings.Repeat("x", 16<<20)}, nil)
+	h.exportRunLimit = 100 * time.Millisecond
+	done := make(chan struct{})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		h.Export(w, r)
+	}))
+	srv.Config.WriteTimeout = 100 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	body := `{"identifier": "sam@example.com", "all_tenants": true}`
+	_, err = fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: engine\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	require.NoError(t, err)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler still holds the answer 5 s after its 200 ms write deadline")
+	}
 }
 
 // The slots the handler is built with reach the sweep, so tenants run at
