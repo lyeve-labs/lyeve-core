@@ -177,7 +177,6 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 			respondComparesBusy(w, r)
 			return
 		}
-		h.settlePasswordAttempt(r.Context(), user.ID, lock)
 		attemptCtx := failedAttemptContext(r.Context(), user)
 		slog.InfoContext(attemptCtx, "token login failed: password did not verify",
 			"user_id", user.ID,

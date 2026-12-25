@@ -24,9 +24,10 @@ const sharedLockoutKeyspace = "lockout:"
 // than dropping the failure silently.
 const maxCounterCASAttempts = 16
 
-// flightTTL is how long a count of checks in flight outlives its last
-// change. A check that never settles, as when its replica stops during the
-// compare, holds the count up only this long.
+// flightTTL is how long a count of checks in flight lives from the move that
+// created it. Later moves keep that expiry, so a check that never settles, as
+// when its replica stops during the compare, holds the count up at most this
+// long however many attempts follow.
 const flightTTL = time.Minute
 
 // errCounterContended is returned when every compare-and-set attempt lost.
@@ -186,12 +187,21 @@ func (c windowCounter) release(ctx context.Context, key string, window time.Dura
 	return errCounterContended
 }
 
-// add moves the plain count stored at key by delta, never below zero, and
-// returns the count after the move. A delta of zero only reads it. A missing
-// or unreadable value reads as zero.
+// add moves the count stored at key by delta, never below zero, and returns
+// the count after the move. A delta of zero only reads it. The value is
+// "count:expiry", and the expiry is set by the move that finds no live count,
+// ttl after it, and kept by every later move. A missing, unreadable or
+// expired value reads as zero.
+//
+// A move down retries a lost compare-and-set until ctx ends rather than
+// giving up after maxCounterCASAttempts. A lost decrement would hold the
+// count up for every attempt until the expiry.
 func (c windowCounter) add(ctx context.Context, key string, delta int, ttl time.Duration) (int, error) {
 	cas, hasCAS := c.backend.(auth.CASBackend)
-	for attempt := 0; attempt < maxCounterCASAttempts; attempt++ {
+	for attempt := 0; attempt < maxCounterCASAttempts || delta < 0; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return 0, fmt.Errorf("write in-flight count: %w", err)
+		}
 		raw, err := c.backend.Get(ctx, key)
 		if err != nil {
 			if c.unreachable(ctx) {
@@ -199,21 +209,27 @@ func (c windowCounter) add(ctx context.Context, key string, delta int, ttl time.
 			}
 			raw = nil
 		}
-		n, _ := strconv.Atoi(string(raw))
-		if delta == 0 {
-			return max(n, 0), nil
+		now := time.Now().UnixNano()
+		st, ok := decodeWindowState(raw)
+		// st.start holds the expiry in this value.
+		if !ok || st.start <= now {
+			st = windowState{start: now + int64(ttl)}
 		}
-		n = max(n+delta, 0)
-		next := []byte(strconv.Itoa(n))
+		if delta == 0 {
+			return int(st.count), nil
+		}
+		st.count = max(st.count+int64(delta), 0)
+		next := st.encode()
+		left := time.Duration(st.start - now)
 		if !hasCAS {
-			if err := c.backend.Set(ctx, key, next, ttl); err != nil {
+			if err := c.backend.Set(ctx, key, next, left); err != nil {
 				return 0, fmt.Errorf("write in-flight count: %w", err)
 			}
-			return n, nil
+			return int(st.count), nil
 		}
-		err = cas.CompareAndSet(ctx, key, raw, next, ttl)
+		err = cas.CompareAndSet(ctx, key, raw, next, left)
 		if err == nil {
-			return n, nil
+			return int(st.count), nil
 		}
 		if !errors.Is(err, auth.ErrCASFailed) && c.unreachable(ctx) {
 			return 0, fmt.Errorf("write in-flight count: %w", err)

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -174,9 +175,9 @@ type LockoutChecker interface {
 	ReleaseAttempt(ctx context.Context, userID uuid.UUID, r Reservation) error
 }
 
-// attemptFlights counts an account's password checks still in flight. Both
+// attemptFlights counts an account's password step-ups still in flight. Both
 // lockouts the engine ships keep the count, the shared one for every
-// replica. A refused attempt reads it to tell a reservation whose check may
+// replica. A refused step-up reads it to tell a reservation whose check may
 // yet give it back from a failure that has settled. A checker without it
 // refuses at once.
 type attemptFlights interface {
@@ -185,16 +186,31 @@ type attemptFlights interface {
 	AddInFlight(ctx context.Context, key uuid.UUID, delta int) (int, error)
 }
 
-// attemptSettleWait bounds how long a refused attempt waits for the checks
-// in flight to settle. A waiting attempt stops as soon as nothing is in
+// attemptSettleWait bounds how long a refused step-up waits for the checks
+// in flight to settle. A waiting step-up stops as soon as nothing is in
 // flight, which is one compare after the last check started, so the bound
 // only ends a wait on a count that a check left behind without settling, as
 // when its replica stopped during the compare. A compare on a slow host can
 // take over a second, and the bound stays well above it.
 const attemptSettleWait = 5 * time.Second
 
-// attemptPoll is how often a waiting attempt asks for a reservation again.
+// attemptPoll is how often a waiting step-up asks for a reservation again.
 const attemptPoll = 10 * time.Millisecond
+
+// flightSettleTimeout bounds the write that takes a check out of flight. It
+// runs apart from the request, so a client that leaves during the compare
+// still settles its check.
+const flightSettleTimeout = 2 * time.Second
+
+// flightLogEvery is the least time between two warnings that the count of
+// checks in flight could not be read or written, so an outage of the shared
+// backend logs one line per interval rather than several per request.
+const flightLogEvery = 10 * time.Second
+
+var (
+	flightFailuresSinceLog atomic.Int64
+	flightFailureLoggedAt  atomic.Int64 // unix nanoseconds of the last warning
+)
 
 // WithLockoutChecker wires an optional lockout checker. When set, the Login
 // handler reserves an attempt before password verification and refuses once
@@ -257,55 +273,46 @@ func (h *AuthHandler) reservePasswordAttempt(r *http.Request, u *domain.User) (p
 // reaches a step-up, so an outsider cannot spend its count, and counting it
 // per network would let a stolen session guess five times from every network
 // it switched to.
+//
+// A reservation is held until its check settles: a correct password gives it
+// back, a wrong one keeps it. Correct step-ups checked at once can therefore
+// fill the count, so a refused step-up waits while the account has step-ups
+// in flight on any replica, asking again as they settle, and is refused once
+// none is left. It is still counted only below the limit, so the bound on
+// wrong passwords checked holds. Sign-in never waits: only an account that
+// exists has checks in flight, so a wait there would time an existing account
+// apart from an unknown one. A step-up runs behind the account's own session
+// and tells an outsider nothing.
 func (h *AuthHandler) reserveStepUpAttempt(ctx context.Context, u *domain.User) (passwordAttempt, bool, error) {
 	account := credentialAttemptKey(u)
-	return h.reserveAttempt(ctx, u.ID, account, stepUpAttemptKey(account))
-}
-
-// reserveAttempt reserves the attempt against both counts. A reservation is
-// held until its check settles: a correct password gives it back, a wrong
-// one keeps it. Correct passwords checked at once can therefore fill a count,
-// so a refused attempt waits while the account has checks in flight on any
-// replica, asking again as they settle, and is refused only once they have.
-// It is still counted only below the limit, so the bound on wrong passwords
-// checked holds. An attempt that finds nothing in flight is refused at once,
-// so a settled lockout answers as fast as it did before.
-func (h *AuthHandler) reserveAttempt(ctx context.Context, userID, accountKey, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
+	narrow := stepUpAttemptKey(account)
 	flights, _ := h.lockoutChecker.(attemptFlights)
 	if flights == nil {
-		return h.reserveOnce(ctx, userID, accountKey, narrowKey)
+		return h.reserveAttempt(ctx, u.ID, account, narrow)
 	}
-	// The attempt is in flight before it reserves, so no attempt reads a
-	// count full of reservations with nothing in flight behind them.
-	h.moveInFlight(ctx, flights, userID, accountKey, 1)
-	a, ok, err := h.reserveOnce(ctx, userID, accountKey, narrowKey)
-	if ok {
-		a.flights = flights
-		return a, true, nil
-	}
-	others := h.moveInFlight(ctx, flights, userID, accountKey, -1)
 	deadline := time.Now().Add(attemptSettleWait)
-	for err == nil && others > 0 && ctx.Err() == nil && time.Now().Before(deadline) {
-		time.Sleep(attemptPoll)
-		if a, ok, err = h.reserveOnce(ctx, userID, accountKey, narrowKey); ok || err != nil {
-			break
+	for settled := false; ; {
+		// The step-up is in flight before it reserves, so no attempt reads
+		// a count full of reservations with nothing in flight behind them.
+		h.moveInFlight(ctx, flights, u.ID, account, 1)
+		a, ok, err := h.reserveAttempt(ctx, u.ID, account, narrow)
+		if ok {
+			a.flights = flights
+			return a, true, nil
 		}
-		others = h.moveInFlight(ctx, flights, userID, accountKey, 0)
+		others := h.moveInFlight(ctx, flights, u.ID, account, -1)
+		if err != nil || settled || ctx.Err() != nil || !time.Now().Before(deadline) {
+			return a, false, err
+		}
+		// Once nothing is in flight, ask once more: the check that settled
+		// last may have given its reservation back after this ask.
+		if settled = others == 0; !settled {
+			time.Sleep(attemptPoll)
+		}
 	}
-	// The check that settled last may have given its reservation back after
-	// the last ask.
-	if !ok && err == nil {
-		a, ok, err = h.reserveOnce(ctx, userID, accountKey, narrowKey)
-	}
-	if ok {
-		h.moveInFlight(ctx, flights, userID, accountKey, 1)
-		a.flights = flights
-	}
-	return a, ok, err
 }
 
-// reserveOnce asks each count for the attempt once.
-func (h *AuthHandler) reserveOnce(ctx context.Context, userID, accountKey, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
+func (h *AuthHandler) reserveAttempt(ctx context.Context, userID, accountKey, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
 	a := passwordAttempt{narrowKey: narrowKey, accountKey: accountKey}
 	if h.lockoutChecker == nil {
 		return a, true, nil
@@ -349,12 +356,25 @@ func (h *AuthHandler) settlePasswordAttempt(ctx context.Context, userID uuid.UUI
 }
 
 // moveInFlight moves the account's count of checks in flight and returns
-// the count after the move. A failure is logged and reads as nothing in
-// flight, which refuses as the lockout did before it waited.
+// the count after the move. A move out of flight runs apart from the
+// request, so a client that leaves cannot drop it. A failure reads as
+// nothing in flight, which refuses as the lockout did before it waited, and
+// is logged at most once per flightLogEvery.
 func (h *AuthHandler) moveInFlight(ctx context.Context, flights attemptFlights, userID, key uuid.UUID, delta int) int {
+	if delta < 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), flightSettleTimeout)
+		defer cancel()
+	}
 	n, err := flights.AddInFlight(ctx, key, delta)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to count lockout attempt in flight", "err", err, "user_id", userID)
+		flightFailuresSinceLog.Add(1)
+		now := time.Now().UnixNano()
+		last := flightFailureLoggedAt.Load()
+		if now-last >= int64(flightLogEvery) && flightFailureLoggedAt.CompareAndSwap(last, now) {
+			slog.WarnContext(ctx, "failed to count lockout attempts in flight",
+				"err", err, "user_id", userID, "failures", flightFailuresSinceLog.Swap(0))
+		}
 		return 0
 	}
 	return n

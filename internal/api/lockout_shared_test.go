@@ -412,3 +412,37 @@ func TestAuthHandler_WithSharedLockoutBackendNilKeepsInProcess(t *testing.T) {
 	_, ok = h.mfaLockoutChecker.(processMFALockout)
 	assert.True(t, ok)
 }
+
+// The shared count of checks in flight expires a fixed time after the move
+// that created it. Later moves keep that expiry, so a count a check left
+// behind cannot be kept alive by the attempts that follow it, and a move
+// down from a request that has ended still lands.
+func TestSharedLockout_InFlightCountKeepsItsFirstExpiry(t *testing.T) {
+	backend := auth.NewMemoryBackend()
+	l := NewSharedLockout(backend, 0)
+	key := uuid.New()
+	stored := func() windowState {
+		raw, err := backend.Get(context.Background(), sharedLockoutKeyspace+"flight:"+key.String())
+		require.NoError(t, err)
+		st, ok := decodeWindowState(raw)
+		require.True(t, ok, "stored value %q", raw)
+		return st
+	}
+
+	n, err := l.AddInFlight(context.Background(), key, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	first := stored()
+	assert.InDelta(t, time.Now().Add(flightTTL).UnixNano(), first.start, float64(time.Second))
+
+	time.Sleep(2 * time.Millisecond)
+	_, err = l.AddInFlight(context.Background(), key, 1)
+	require.NoError(t, err)
+	assert.Equal(t, first.start, stored().start, "a later move changed the expiry")
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	h := &AuthHandler{}
+	assert.Equal(t, 1, h.moveInFlight(ended, l, uuid.New(), key, -1))
+	assert.Equal(t, windowState{count: 1, start: first.start}, stored())
+}

@@ -334,7 +334,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			respondComparesBusy(w, r)
 			return
 		}
-		h.settlePasswordAttempt(r.Context(), user.ID, lock)
 		// A failed password check has to reach the operator. Five of them in the
 		// window lock their network out of the account, and the refusal after that is
 		// indistinguishable from this one, so without this line a lockout
