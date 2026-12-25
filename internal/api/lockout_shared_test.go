@@ -443,6 +443,56 @@ func TestSharedLockout_InFlightCountKeepsItsFirstExpiry(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	h := &AuthHandler{}
-	assert.Equal(t, 1, h.moveInFlight(ended, l, uuid.New(), key, -1))
+	n, ok := h.moveInFlight(ended, l, uuid.New(), key, -1)
+	assert.True(t, ok)
+	assert.Equal(t, 1, n)
 	assert.Equal(t, windowState{count: 1, start: first.start}, stored())
+}
+
+// losingCASBackend is the in-memory backend whose next lose compare-and-sets
+// fail as lost races.
+type losingCASBackend struct {
+	*auth.MemoryBackend
+	lose atomic.Int64
+}
+
+func (b *losingCASBackend) CompareAndSet(ctx context.Context, key string, oldVal, newVal []byte, ttl time.Duration) error {
+	if b.lose.Add(-1) >= 0 {
+		return auth.ErrCASFailed
+	}
+	return b.MemoryBackend.CompareAndSet(ctx, key, oldVal, newVal, ttl)
+}
+
+// A check leaves flight even when its move loses more compare-and-sets than
+// a move into flight may retry, because a lost move out would hold the count
+// up for every step-up until it expires. A move out that never wins ends with
+// its timeout instead of retrying for good.
+func TestSharedLockout_MoveOutOfFlightRetriesUntilItsTimeout(t *testing.T) {
+	ctx := context.Background()
+	backend := &losingCASBackend{MemoryBackend: auth.NewMemoryBackend()}
+	l := NewSharedLockout(backend, 0)
+	h := &AuthHandler{}
+	key := uuid.New()
+
+	_, err := l.AddInFlight(ctx, key, 1)
+	require.NoError(t, err)
+	backend.lose.Store(2 * maxCounterCASAttempts)
+	n, ok := h.moveInFlight(ctx, l, uuid.New(), key, -1)
+	require.True(t, ok, "a move out of flight gave up after losing %d compare-and-sets", 2*maxCounterCASAttempts)
+	assert.Equal(t, 0, n)
+
+	_, err = l.AddInFlight(ctx, key, 1)
+	require.NoError(t, err)
+	backend.lose.Store(1 << 62)
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := h.moveInFlight(ctx, l, uuid.New(), key, -1)
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		assert.False(t, ok, "a move out of flight won a compare-and-set that always loses")
+	case <-time.After(2 * flightSettleTimeout):
+		t.Fatalf("a move out of flight that never wins was still retrying after %s", 2*flightSettleTimeout)
+	}
 }

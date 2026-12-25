@@ -188,14 +188,22 @@ type attemptFlights interface {
 
 // attemptSettleWait bounds how long a refused step-up waits for the checks
 // in flight to settle. A waiting step-up stops as soon as nothing is in
-// flight, which is one compare after the last check started, so the bound
-// only ends a wait on a count that a check left behind without settling, as
-// when its replica stopped during the compare. A compare on a slow host can
-// take over a second, and the bound stays well above it.
+// flight, which is one compare after the last check started. The bound ends
+// every other wait: on a count that a check left behind without settling,
+// as when its replica stopped during the compare, on a count that cannot be
+// read, on a correct step-up still queued behind more checks than one bound
+// covers, and on refused step-ups whose polls keep each other in flight. A
+// compare on a slow host can take over a second, and the bound stays well
+// above it.
 const attemptSettleWait = 5 * time.Second
 
-// attemptPoll is how often a waiting step-up asks for a reservation again.
-const attemptPoll = 10 * time.Millisecond
+// attemptPoll is the first pause before a waiting step-up asks for a
+// reservation again. Each pause doubles up to attemptPollMax, so step-ups
+// left waiting together ask the backend less and less often.
+const (
+	attemptPoll    = 10 * time.Millisecond
+	attemptPollMax = 50 * time.Millisecond
+)
 
 // flightSettleTimeout bounds the write that takes a check out of flight. It
 // runs apart from the request, so a client that leaves during the compare
@@ -291,6 +299,7 @@ func (h *AuthHandler) reserveStepUpAttempt(ctx context.Context, u *domain.User) 
 		return h.reserveAttempt(ctx, u.ID, account, narrow)
 	}
 	deadline := time.Now().Add(attemptSettleWait)
+	pause := attemptPoll
 	for settled := false; ; {
 		// The step-up is in flight before it reserves, so no attempt reads
 		// a count full of reservations with nothing in flight behind them.
@@ -300,14 +309,17 @@ func (h *AuthHandler) reserveStepUpAttempt(ctx context.Context, u *domain.User) 
 			a.flights = flights
 			return a, true, nil
 		}
-		others := h.moveInFlight(ctx, flights, u.ID, account, -1)
+		others, read := h.moveInFlight(ctx, flights, u.ID, account, -1)
 		if err != nil || settled || ctx.Err() != nil || !time.Now().Before(deadline) {
 			return a, false, err
 		}
 		// Once nothing is in flight, ask once more: the check that settled
-		// last may have given its reservation back after this ask.
-		if settled = others == 0; !settled {
-			time.Sleep(attemptPoll)
+		// last may have given its reservation back after this ask. A count
+		// that could not be read is not settled, so the step-up keeps
+		// waiting until the bound.
+		if settled = read && others == 0; !settled {
+			time.Sleep(pause)
+			pause = min(2*pause, attemptPollMax)
 		}
 	}
 }
@@ -356,11 +368,10 @@ func (h *AuthHandler) settlePasswordAttempt(ctx context.Context, userID uuid.UUI
 }
 
 // moveInFlight moves the account's count of checks in flight and returns
-// the count after the move. A move out of flight runs apart from the
-// request, so a client that leaves cannot drop it. A failure reads as
-// nothing in flight, which refuses as the lockout did before it waited, and
-// is logged at most once per flightLogEvery.
-func (h *AuthHandler) moveInFlight(ctx context.Context, flights attemptFlights, userID, key uuid.UUID, delta int) int {
+// the count after the move, and whether the move succeeded. A move out of
+// flight runs apart from the request, so a client that leaves cannot drop
+// it. A failure is logged at most once per flightLogEvery.
+func (h *AuthHandler) moveInFlight(ctx context.Context, flights attemptFlights, userID, key uuid.UUID, delta int) (int, bool) {
 	if delta < 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), flightSettleTimeout)
@@ -375,9 +386,9 @@ func (h *AuthHandler) moveInFlight(ctx context.Context, flights attemptFlights, 
 			slog.WarnContext(ctx, "failed to count lockout attempts in flight",
 				"err", err, "user_id", userID, "failures", flightFailuresSinceLog.Swap(0))
 		}
-		return 0
+		return 0, false
 	}
-	return n
+	return n, true
 }
 
 func (h *AuthHandler) releaseReservation(ctx context.Context, userID, key uuid.UUID, r Reservation) {

@@ -188,9 +188,9 @@ func TestLockout_ConcurrentWrongPasswordsReachTheCheckAtMostTheLimit(t *testing.
 
 // Concurrent wrong passwords for one account split between two replicas
 // reach the password check no more often than the limit of one network.
-// The replicas share the backend, so the limit is the deployment's, and a
-// refused attempt that waits for the checks in flight on the other replica
-// still finds their failures counted.
+// The replicas share the backend, so the limit is the deployment's. A
+// refused sign-in answers at once, and a refused step-up that waits for the
+// checks in flight on the other replica still finds their failures counted.
 func TestLockout_ConcurrentWrongPasswordsAcrossReplicasReachTheCheckAtMostTheLimit(t *testing.T) {
 	for _, route := range []string{"login", "admin token step-up"} {
 		t.Run(route, func(t *testing.T) {
