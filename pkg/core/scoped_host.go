@@ -486,18 +486,20 @@ func (h *ScopedHost) Config() Config {
 // Hooks returns the hook bus for subscribing to events.
 // Denied without CapHooks.
 //
-// A bus that also publishes is handed out wrapped, so a type assertion of it
-// to HookPublisher reaches the publisher HookPublisher returns, which names
-// this plugin on every event.
+// The bus names this plugin on every error its subscribers return. A bus
+// that also publishes is handed out wrapped, so a type assertion of it to
+// HookPublisher reaches the publisher HookPublisher returns, which names this
+// plugin on every event.
 func (h *ScopedHost) Hooks() HookBus {
 	if !h.has(CapHooks) {
 		return deniedHookBus{host: h}
 	}
 	bus := h.inner.Hooks()
+	subscribing := subscriberNamingBus{HookBus: bus, name: h.name}
 	if pub, ok := bus.(HookPublisher); ok {
-		return namedHookBus{HookBus: bus, pub: namedPublisher{inner: pub, name: h.name}}
+		return namedHookBus{subscriberNamingBus: subscribing, pub: namedPublisher{inner: pub, name: h.name}}
 	}
-	return bus
+	return subscribing
 }
 
 // HookPublisher returns the hook bus for publishing events, which sets each
@@ -525,13 +527,46 @@ func (p namedPublisher) Publish(ctx context.Context, event Event) error {
 // namedHookBus is a hook bus whose Publish names the plugin, so publishing
 // through a type assertion of Hooks() names it too.
 type namedHookBus struct {
-	HookBus
+	subscriberNamingBus
 	pub namedPublisher
 }
 
 func (b namedHookBus) Publish(ctx context.Context, event Event) error {
 	return b.pub.Publish(ctx, event)
 }
+
+// subscriberNamingBus names the plugin it was handed to on every error a
+// handler subscribed through it returns, so the engine's warning about a
+// failed subscriber says whose it was.
+type subscriberNamingBus struct {
+	HookBus
+	name string
+}
+
+func (b subscriberNamingBus) Subscribe(schema string, event EventType, handler EventHandler) Subscription {
+	name := b.name
+	return b.HookBus.Subscribe(schema, event, func(ctx context.Context, e Event) error {
+		if err := handler(ctx, e); err != nil {
+			return subscriberError{plugin: name, err: err}
+		}
+		return nil
+	})
+}
+
+// subscriberError is a subscriber's error with the name of the plugin that
+// subscribed. Its text is the subscriber's own, so a publisher that shows or
+// matches the error sees what the subscriber returned.
+type subscriberError struct {
+	plugin string
+	err    error
+}
+
+func (e subscriberError) Error() string { return e.err.Error() }
+
+func (e subscriberError) Unwrap() error { return e.err }
+
+// SubscriberPlugin names the plugin whose subscriber returned the error.
+func (e subscriberError) SubscriberPlugin() string { return e.plugin }
 
 // Logger returns the structured logger from the inner host.
 // Unconditionally delegated.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -299,9 +298,9 @@ func (h *engineHost) SetContentStatus(ctx context.Context, schemaName string, id
 	if h.registry != nil {
 		pub = h.HookPublisher()
 	}
-	if err := core.PublishContentEvent(ctx, pub, core.SourceEngine, core.AfterUpdate, schemaName, id.String(), before.Data, after.Data); err != nil {
-		slog.WarnContext(ctx, "content: after-write hook failed", "schema", schemaName, "event", core.AfterUpdate, "err", err)
-	}
+	// The status has changed, so a subscriber's failure does not fail it, and
+	// the registry logs that failure with the plugin it belongs to.
+	_ = core.PublishContentEvent(ctx, pub, core.SourceEngine, core.AfterUpdate, schemaName, id.String(), before.Data, after.Data)
 	return nil
 }
 

@@ -1,7 +1,12 @@
 package enginehost
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -257,4 +262,33 @@ func TestHookBusAdapter_Subscribe_CarriesTimestampAndInstance(t *testing.T) {
 	}
 	assert.Equal(t, stamped, got[2].Timestamp)
 	assert.Equal(t, "replica-a", got[2].InstanceID)
+}
+
+// A plugin subscribes through the host it was started with, so the warning a
+// failed after-event logs names that plugin, and the error the publisher gets
+// back reads as the subscriber wrote it.
+func TestScopedHookBus_AfterEventFailureNamesSubscriberPlugin(t *testing.T) {
+	var buf bytes.Buffer
+	previous, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(logOut)
+		log.SetFlags(logFlags)
+	})
+
+	reg := hooks.NewRegistry()
+	audit := core.NewScopedHost(&engineHost{registry: reg}, "audit", core.CapHooks)
+	sub := audit.Hooks().Subscribe("articles", core.AfterDelete, func(context.Context, core.Event) error {
+		return errors.New("audit store down")
+	})
+	defer sub.Unsubscribe()
+
+	err := reg.Run(context.Background(), hooks.Event{Type: hooks.AfterDelete, Schema: "articles"})
+	require.EqualError(t, err, "hook articles/after_delete: audit store down")
+
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
+	assert.Equal(t, "audit", entry["subscriber"])
+	assert.Equal(t, "after_delete", entry["event"])
 }

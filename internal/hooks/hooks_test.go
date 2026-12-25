@@ -1,10 +1,13 @@
 package hooks_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -50,25 +53,76 @@ func TestRegistry_Run_NoMatchingHooks(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestRegistry_Run_StopsOnFirstError(t *testing.T) {
+func TestRegistry_Run_BeforeEventStopsOnFirstError(t *testing.T) {
 	r := hooks.NewRegistry()
 
 	firstErr := errors.New("first hook error")
 	secondCalled := false
 
-	r.Register("articles", hooks.AfterCreate, func(ctx context.Context, e hooks.Event) error {
+	r.Register("articles", hooks.BeforeCreate, func(ctx context.Context, e hooks.Event) error {
 		return firstErr
 	})
-	r.Register("articles", hooks.AfterCreate, func(ctx context.Context, e hooks.Event) error {
+	r.Register("articles", hooks.BeforeCreate, func(ctx context.Context, e hooks.Event) error {
 		secondCalled = true
 		return nil
 	})
 
-	ev := hooks.Event{Type: hooks.AfterCreate, Schema: "articles"}
+	ev := hooks.Event{Type: hooks.BeforeCreate, Schema: "articles"}
 	err := r.Run(context.Background(), ev)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "first hook error")
-	assert.False(t, secondCalled, "second hook should not run after error")
+	require.ErrorIs(t, err, firstErr)
+	assert.False(t, secondCalled, "a refusal ends the before-event")
+}
+
+func TestRegistry_Run_AfterEventReachesEverySubscriber(t *testing.T) {
+	r := hooks.NewRegistry()
+
+	failed := errors.New("audit store down")
+	var ran []int
+	r.Register("articles", hooks.AfterCreate, func(ctx context.Context, e hooks.Event) error {
+		ran = append(ran, 1)
+		return nil
+	})
+	r.Register("articles", hooks.AfterCreate, func(ctx context.Context, e hooks.Event) error {
+		ran = append(ran, 2)
+		return failed
+	})
+	r.Register("articles", hooks.AfterCreate, func(ctx context.Context, e hooks.Event) error {
+		ran = append(ran, 3)
+		return nil
+	})
+
+	err := r.Run(context.Background(), hooks.Event{Type: hooks.AfterCreate, Schema: "articles"})
+	require.ErrorIs(t, err, failed)
+	assert.Equal(t, []int{1, 2, 3}, ran, "a failing subscriber must not hide the event from the ones after it")
+}
+
+func TestRegistry_Run_AfterEventFailureLogsOncePerInterval(t *testing.T) {
+	var buf bytes.Buffer
+	previous, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(logOut)
+		log.SetFlags(logFlags)
+	})
+
+	r := hooks.NewRegistry()
+	r.Register("articles", hooks.AfterUpdate, func(ctx context.Context, e hooks.Event) error {
+		return errors.New("audit store down")
+	})
+	for range 3 {
+		_ = r.Run(context.Background(), hooks.Event{Type: hooks.AfterUpdate, Schema: "articles"})
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 1, "a subscriber failing on every write logs once per interval")
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
+	assert.Equal(t, "WARN", entry["level"])
+	assert.Equal(t, "engine", entry["subscriber"])
+	assert.Equal(t, "after_update", entry["event"])
+	assert.Equal(t, "articles", entry["schema"])
+	assert.Contains(t, entry["err"], "audit store down")
 }
 
 func TestRegistry_Run_WildcardHooks(t *testing.T) {
