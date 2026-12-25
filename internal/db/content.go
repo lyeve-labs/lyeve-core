@@ -773,24 +773,14 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		orderBy = q.Sort.orderBy(d)
 		pageOrder = orderBy
 	}
-	from := table
-	if q.Sort.Column != "" && !systemTimestamp(q.Sort.Column) && indexedField(sc, q.Sort.Column) {
-		// The page is among the first offset+limit rows of each half, which
-		// already meet every clause. A sum past the largest int reads every
-		// row, as an offset that large does.
-		col := "r." + d.QuoteIdentifier(q.Sort.Column)
-		args = append(args, min(offset, math.MaxInt-limit)+limit)
-		from = q.Sort.firstRows(d, table, strings.Join(whereClauses, " AND "),
-			col+" IS NOT NULL", col+" IS NULL", fmt.Sprintf("$%d", i), true)
-		where = ""
-	}
-
 	// The inner query chooses the page's ids and the outer one projects
 	// those rows alone. In one select list the database projected every row
 	// before the offset dropped it, so a page at offset N built N objects.
 	// The outer order is the inner one over the same rows, and the id makes
 	// it total, so the page keeps its order.
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+	page := func(where, order string, limit, offset int) ([]*domain.Content, error) {
+		args[1], args[2] = limit, offset
+		rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT r.id, r.created_at, r.updated_at,
 		       %s
 		FROM (
@@ -801,23 +791,45 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 			%s
 		) k
 		JOIN %s r ON r.id = k.id AND r.%s
-		ORDER BY %s`, plan.selectExpr, from, where, orderBy, plan.pagination, table, plan.tenantClause, pageOrder),
-		args...,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("content list %s: %w", table, err)
-	}
-	defer rows.Close()
-
-	items := make([]*domain.Content, 0)
-	for rows.Next() {
-		c, err := scanFullRow(s.pool.Engine(), rows, schemaName, sc)
+		ORDER BY %s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder),
+			args...,
+		)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("content list %s: %w", table, err)
 		}
-		items = append(items, c)
+		defer rows.Close()
+
+		items := make([]*domain.Content, 0)
+		for rows.Next() {
+			c, err := scanFullRow(s.pool.Engine(), rows, schemaName, sc)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, c)
+		}
+		return items, rows.Err()
 	}
-	if err := rows.Err(); err != nil {
+	// The count binds the page's arguments, limit and offset included, so it
+	// closes with an order and a window that keep its one row.
+	count := func(where string) (int, error) {
+		args[1], args[2] = 1, 0
+		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination, args...)
+		if err != nil {
+			return 0, fmt.Errorf("content list %s: %w", table, err)
+		}
+		var n int
+		if err := row.Scan(&n); err != nil {
+			return 0, fmt.Errorf("content list %s: %w", table, err)
+		}
+		return n, nil
+	}
+	var items []*domain.Content
+	if q.Sort.Column != "" && !systemTimestamp(q.Sort.Column) && indexedField(sc, q.Sort.Column) {
+		items, err = q.Sort.page(d, where, page, count, limit, offset)
+	} else {
+		items, err = page(where, orderBy, limit, offset)
+	}
+	if err != nil {
 		return nil, err
 	}
 	// Cache write: skip for oversized limits (abusive or direct-caller paths).

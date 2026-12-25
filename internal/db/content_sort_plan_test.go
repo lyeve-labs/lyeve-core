@@ -226,11 +226,15 @@ func explain(t *testing.T, pool db.DB, query string, args []any) string {
 }
 
 // A deep page of a sorted list on MySQL sorts the keys of the rows before it,
-// not the rows, whether the field has an index or not. MySQL copies and sorts
-// whatever a derived table selects, so when the list read whole rows into one
-// a page at offset N wrote N rows, bodies included, to an internal table, and
-// past tmp_table_size that table went to disk. The connection's limit is
-// lowered so a small table crosses it.
+// not the rows, and sorts no more rows than the list holds, whether the
+// schema marks the field indexed or not. The marked field takes the reads of
+// a field with an index, though this schema engine builds an index only for a
+// unique field, so MySQL sorts it as it sorts the unmarked one. MySQL copies and sorts whatever a derived table
+// selects, so when the list read whole rows into one a page at offset N wrote
+// N rows, bodies included, to an internal table, and past tmp_table_size that
+// table went to disk. Merged from two halves by an outer ORDER BY, the keys
+// were copied into a union and sorted a second time. The connection's limit
+// is lowered so a small table crosses it.
 func TestContentStore_DeepSortedPageKeepsItsTemporaryTablesInMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -264,12 +268,12 @@ func TestContentStore_DeepSortedPageKeepsItsTemporaryTablesInMemory(t *testing.T
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(func() { _ = one.Close() })
-	if _, err := one.Exec(ctx, "SET SESSION tmp_table_size = 1048576"); err != nil {
+	if _, err := one.Exec(ctx, "SET SESSION tmp_table_size = 131072"); err != nil {
 		t.Fatalf("set tmp_table_size: %v", err)
 	}
-	diskTables := func() int {
+	status := func(name string) int {
 		t.Helper()
-		row, err := one.QueryRow(ctx, "SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Created_tmp_disk_tables'")
+		row, err := one.QueryRow(ctx, "SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = $1", name)
 		if err != nil {
 			t.Fatalf("read status: %v", err)
 		}
@@ -282,7 +286,7 @@ func TestContentStore_DeepSortedPageKeepsItsTemporaryTablesInMemory(t *testing.T
 
 	store := db.NewContentStore(one, reg.Source())
 	for _, sort := range []db.ListSort{{Column: "score"}, {Column: "score", Desc: true}, {Column: "weight"}, {Column: "weight", Desc: true}} {
-		before := diskTables()
+		disk, sorted := status("Created_tmp_disk_tables"), status("Sort_rows")
 		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 25, Offset: 2500, Sort: sort})
 		if err != nil {
 			t.Fatalf("ListPage %s: %v", sort, err)
@@ -290,8 +294,11 @@ func TestContentStore_DeepSortedPageKeepsItsTemporaryTablesInMemory(t *testing.T
 		if len(items) != 25 {
 			t.Fatalf("ListPage %s served %d items, want 25", sort, len(items))
 		}
-		if n := diskTables() - before; n != 0 {
+		if n := status("Created_tmp_disk_tables") - disk; n != 0 {
 			t.Errorf("%s: the page wrote %d temporary tables to disk", sort, n)
+		}
+		if n := status("Sort_rows") - sorted; n > 3000 {
+			t.Errorf("%s: the page sorted %d rows of a list of 3000", sort, n)
 		}
 	}
 }
