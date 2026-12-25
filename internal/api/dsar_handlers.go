@@ -33,6 +33,14 @@ type DSARHandler struct {
 	// tenant.
 	tenants     compliance.TenantLister
 	tenantScope compliance.TenantScopeFunc
+
+	// sweepSlots bounds how many tenants every cross-tenant export in the
+	// process reads at once. Nil reads one at a time.
+	sweepSlots *compliance.TenantSlots
+
+	// exportRunLimit bounds one cross-tenant export, exportRunLimit unless a
+	// test sets a shorter one.
+	exportRunLimit time.Duration
 }
 
 // NewDSARHandler constructs a DSARHandler. Every argument may be nil.
@@ -40,8 +48,15 @@ func NewDSARHandler(
 	auditLog compliance.DSARAuditWriter,
 	tenants compliance.TenantLister,
 	tenantScope compliance.TenantScopeFunc,
+	sweepSlots *compliance.TenantSlots,
 ) *DSARHandler {
-	return &DSARHandler{auditLog: auditLog, tenants: tenants, tenantScope: tenantScope}
+	return &DSARHandler{
+		auditLog:       auditLog,
+		tenants:        tenants,
+		tenantScope:    tenantScope,
+		sweepSlots:     sweepSlots,
+		exportRunLimit: exportRunLimit,
+	}
 }
 
 // The 320-character ceiling on both identifiers is the longest address RFC 5321
@@ -93,6 +108,23 @@ type ExportRequest struct {
 // run that is stuck rather than slow.
 const erasureRunLimit = 15 * time.Minute
 
+// exportRunLimit bounds one cross-tenant export. A sweep only reads, so
+// ending one loses nothing and the caller can ask again. Over about 400
+// tenants one at a time it took 28 seconds, so five minutes ends a sweep that
+// is stuck rather than slow, before it holds its share of the pool for good.
+const exportRunLimit = 5 * time.Minute
+
+// exportAnswerWindow is how long a cross-tenant export's answer may take to
+// write once its sweep ends: the write timeout of the listener the request
+// came in on. A request that names no listener, or one with no timeout, gets
+// the 30 seconds the engine's admin listener allows.
+func exportAnswerWindow(r *http.Request) time.Duration {
+	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.WriteTimeout > 0 {
+		return srv.WriteTimeout
+	}
+	return 30 * time.Second
+}
+
 // EraseRequest is the JSON body for POST /api/admin/gdpr/erase.
 type EraseRequest struct {
 	Identifier string `json:"identifier" validate:"required,min=1,max=320"`
@@ -138,8 +170,22 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 			httpx.StoreError(w, r, err, "could not enumerate tenants")
 			return
 		}
-		result, err = compliance.RunSubjectExportAcrossTenants(
-			r.Context(), body.Identifier, tenants, h.tenantScope)
+		// A sweep over many tenants can take longer than the listener's write
+		// timeout, which does not cancel the request, so the sweep would run
+		// on and its answer would be lost. This response's write deadline
+		// moves out by the run limit, which ends the sweep, plus the
+		// listener's own write timeout to write the bundle. A client that
+		// stops reading cannot hold the connection past it, and a client that
+		// leaves still stops the sweep, because it runs under the request's
+		// context.
+		deadline := time.Now().Add(h.exportRunLimit + exportAnswerWindow(r))
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil {
+			slog.WarnContext(r.Context(), "cross-tenant export answer keeps the listener write timeout", "err", err)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), h.exportRunLimit)
+		defer cancel()
+		result, err = compliance.RunSubjectExportAcrossTenantsConcurrently(
+			ctx, body.Identifier, tenants, h.tenantScope, h.sweepSlots)
 	} else {
 		result, err = compliance.RunSubjectExport(r.Context(), body.Identifier)
 	}

@@ -125,7 +125,7 @@ func TestDSARExport_AllTenantsLogsNothingAboutOtherTenantsToTheRequester(t *test
 		return core.WithTenantID(ctx, tenant), func() {}, nil
 	}
 	audit := &mockAuditWriter{}
-	h := NewDSARHandler(audit, lister, scope)
+	h := NewDSARHandler(audit, lister, scope, nil)
 
 	r := exportReq(t, map[string]any{"identifier": "sam@example.com", "all_tenants": true})
 	ctx := core.WithTenantID(r.Context(), home)

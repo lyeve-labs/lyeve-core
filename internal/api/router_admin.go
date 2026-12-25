@@ -491,7 +491,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 
 			// GDPR DSAR: Art.15 (access) / Art.17 (erasure) / Art.20 (portability)
 			// Restricted to super_admin and audit-logged via DSARHandler.
-			dsarHandler := NewDSARHandler(o.dsarAuditWriter, o.dsarTenants, o.dsarTenantScope) // wiring from the runtime
+			dsarHandler := NewDSARHandler(o.dsarAuditWriter, o.dsarTenants, o.dsarTenantScope, o.dsarSweepSlots) // wiring from the runtime
 			// Rate-limited: an export reads every registered exporter and
 			// returns the whole of one person's data, so a stolen session could
 			// drain every tenant one identifier at a time with nothing to slow it.
