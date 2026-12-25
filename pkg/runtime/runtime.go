@@ -427,8 +427,8 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// the license, taken here or reported by another replica, is published
 	// there.
 	mgr.OnChange(func(c licensing.Change) {
-		// Every handler runs whatever another returned, and the registry
-		// logs each failure with the plugin it belongs to.
+		// The registry logs each plugin's failures, at most once per plugin
+		// every ten seconds, so the joined error adds nothing here.
 		_ = hookRegistry.RunSystem(context.Background(), "license.changed", map[string]any{
 			"plan":     c.Plan,
 			"features": c.Features,

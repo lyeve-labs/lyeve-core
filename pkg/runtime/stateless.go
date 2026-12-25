@@ -87,8 +87,8 @@ func runStateless(ctx context.Context, cfg *config.Config, opts Options, blog *b
 		return fmt.Errorf("stateless mode: license load: %w", err)
 	}
 	mgr.OnChange(func(c licensing.Change) {
-		// Every handler runs whatever another returned, and the registry
-		// logs each failure with the plugin it belongs to.
+		// The registry logs each plugin's failures, at most once per plugin
+		// every ten seconds, so the joined error adds nothing here.
 		_ = hookRegistry.RunSystem(context.Background(), "license.changed", map[string]any{
 			"plan":     c.Plan,
 			"features": c.Features,
