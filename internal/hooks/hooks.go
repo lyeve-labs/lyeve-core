@@ -295,9 +295,11 @@ func parseCompoundToken(token string) (id, owner string, ok bool) {
 // wildcard ("*") hooks first, then schema-specific hooks.
 //
 // A before-event stops at the first error, because that error is the
-// subscriber refusing the operation. Every other event reports something that
-// already happened, so each subscriber hears it whatever an earlier one
-// returned. Each failure is logged, and Run returns them joined.
+// subscriber refusing the operation. No other event can be refused: an
+// after-write event reports a write that has committed, and after_response
+// lets each subscriber mask the data before the response is written. So each
+// subscriber runs whatever an earlier one returned. Each failure is logged,
+// and Run returns them joined.
 func (r *Registry) Run(ctx context.Context, event Event) error {
 	// The emitters build the event from what the handler has to hand, and the
 	// tenant is not in it: it is on the context, put there by the tenancy
@@ -342,7 +344,9 @@ func (r *Registry) Run(ctx context.Context, event Event) error {
 
 // failureLogEvery spaces the warnings one plugin's failing subscribers log
 // for one event type, so a subscriber failing on every write logs one line
-// per interval with the count.
+// per interval with the count. The count held back is written only with the
+// next failure after the interval, so failures that stop inside an interval
+// are never counted in a line.
 const failureLogEvery = 10 * time.Second
 
 // failureLog is when a plugin's failures on one event type were last logged,

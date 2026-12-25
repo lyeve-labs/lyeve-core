@@ -266,7 +266,7 @@ func TestHookBusAdapter_Subscribe_CarriesTimestampAndInstance(t *testing.T) {
 
 // A plugin subscribes through the host it was started with, so the warning a
 // failed after-event logs names that plugin, and the error the publisher gets
-// back reads as the subscriber wrote it.
+// back reads and matches as the subscriber wrote it.
 func TestScopedHookBus_AfterEventFailureNamesSubscriberPlugin(t *testing.T) {
 	var buf bytes.Buffer
 	previous, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
@@ -291,4 +291,12 @@ func TestScopedHookBus_AfterEventFailureNamesSubscriberPlugin(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
 	assert.Equal(t, "audit", entry["subscriber"])
 	assert.Equal(t, "after_delete", entry["event"])
+
+	refused := errors.New("title is taken")
+	refusal := audit.Hooks().Subscribe("articles", core.BeforeCreate, func(context.Context, core.Event) error {
+		return refused
+	})
+	defer refusal.Unsubscribe()
+	require.ErrorIs(t, reg.Run(context.Background(), hooks.Event{Type: hooks.BeforeCreate, Schema: "articles"}), refused,
+		"a refusal must still match through the plugin's name on it")
 }
