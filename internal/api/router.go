@@ -61,6 +61,7 @@ type routerOptions struct {
 	dsarAuditWriter      compliance.DSARAuditWriter             // nil -> no DSAR audit logging
 	dsarTenants          compliance.TenantLister                // nil -> a cross-tenant DSAR export is refused
 	dsarTenantScope      compliance.TenantScopeFunc             // nil -> tenants are scoped by context value only
+	dsarSweepWorkers     int                                    // 0 -> a cross-tenant export visits one tenant at a time
 	healthProbes         *ProbeRegistry                         // nil -> probes not configured
 	latencyTracker       *apimw.LatencyTracker                  // nil -> latency tracking disabled
 	scalingHost          core.Host                              // the engine host: goroutine tracker, and the audit writer's database
@@ -472,10 +473,13 @@ func WithDSARAudit(w compliance.DSARAuditWriter) RouterOption {
 // absent the endpoint refuses a cross-tenant request rather than falling back
 // to a single tenant, because a bundle that silently covers one tenant while
 // the caller asked for all of them is wrong.
-func WithDSARTenants(list compliance.TenantLister, scope compliance.TenantScopeFunc) RouterOption {
+//
+// workers bounds how many tenants a sweep exports at once.
+func WithDSARTenants(list compliance.TenantLister, scope compliance.TenantScopeFunc, workers int) RouterOption {
 	return func(o *routerOptions) {
 		o.dsarTenants = list
 		o.dsarTenantScope = scope
+		o.dsarSweepWorkers = workers
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
@@ -63,17 +64,92 @@ type TenantExport struct {
 //
 // The subject's addresses are resolved once, before the first tenant, as in
 // RunSubjectExport.
+//
+// It visits one tenant at a time. RunSubjectExportAcrossTenantsConcurrently
+// is the same sweep over several tenants at once.
 func RunSubjectExportAcrossTenants(
 	ctx context.Context,
 	identifier string,
 	tenants []string,
 	scope TenantScopeFunc,
 ) (*SubjectExportResult, error) {
+	return RunSubjectExportAcrossTenantsConcurrently(ctx, identifier, tenants, scope, 1)
+}
+
+// RunSubjectExportAcrossTenantsConcurrently is RunSubjectExportAcrossTenants
+// with up to workers tenants exported at once. The bundle is the one the
+// serial sweep builds, in the order tenants lists them.
+//
+// Each tenant runs on the context scope returns for it. Without a scope every
+// tenant shares ctx, and a request context can pin one connection that is not
+// safe for concurrent use, so the sweep then runs one tenant at a time.
+//
+// When ctx ends the sweep starts no further tenant and returns ctx's error
+// with no bundle, because a bundle the sweep cut short would read as a whole
+// one.
+func RunSubjectExportAcrossTenantsConcurrently(
+	ctx context.Context,
+	identifier string,
+	tenants []string,
+	scope TenantScopeFunc,
+	workers int,
+) (*SubjectExportResult, error) {
 	identifier = canonicalSubject(identifier)
 	ctx, err := resolveExportAddresses(ctx, identifier)
 	if err != nil {
 		return nil, err
 	}
+
+	if scope == nil || workers < 1 {
+		workers = 1
+	}
+	// A nil entry is a tenant that could not be scoped.
+	exports := make([]*TenantExport, len(tenants))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	// A panic in an exporter is raised again on the caller's goroutine once
+	// every worker has stopped, where the request's recovery handles it as it
+	// did when the sweep ran there. Left on a worker it would end the process.
+	var panicOnce sync.Once
+	var panicked any
+	for range min(workers, len(tenants)) {
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					panicOnce.Do(func() { panicked = p })
+					for range next {
+						// Drained so the sweep never waits on a worker that stopped.
+					}
+				}
+			}()
+			for i := range next {
+				if ctx.Err() != nil {
+					continue
+				}
+				exports[i] = exportTenant(ctx, identifier, tenants[i], scope)
+			}
+		})
+	}
+feed:
+	for i := range tenants {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case next <- i:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(next)
+	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("subject export across tenants: %w", err)
+	}
+
 	result := &SubjectExportResult{
 		Identifier: identifier,
 		Plugins:    map[string]any{},
@@ -85,32 +161,18 @@ func RunSubjectExportAcrossTenants(
 			Requested: len(tenants),
 		},
 	}
-
-	for _, tenant := range tenants {
-		tctx := ctx
-		cleanup := func() {}
-		if scope != nil {
-			bound, done, err := scope(ctx, tenant)
-			if err != nil {
-				// A tenant that cannot be scoped is data the bundle is missing,
-				// not a tenant with no data. Recorded so Incomplete is true and
-				// the gap is nameable.
-				slog.ErrorContext(core.LogContextAbout(ctx, tenant), "subject export: tenant could not be scoped",
-					"tenant", tenant, "err", err)
-				result.Errors = append(result.Errors, ExportError{
-					Index: -1,
-					Error: "tenant could not be scoped: " + tenant,
-				})
-				continue
-			}
-			tctx, cleanup = bound, done
+	for i, tenant := range tenants {
+		per := exports[i]
+		if per == nil {
+			// A tenant that cannot be scoped is data the bundle is missing,
+			// not a tenant with no data. Recorded so Incomplete is true and
+			// the gap is nameable.
+			result.Errors = append(result.Errors, ExportError{
+				Index: -1,
+				Error: "tenant could not be scoped: " + tenant,
+			})
+			continue
 		}
-		tctx = core.WithTenantID(tctx, tenant)
-
-		per := runExportersInto(tctx, identifier)
-		cleanup()
-
-		per.Tenant = tenant
 		result.Tenants[tenant] = per
 		result.Scope.Tenants = append(result.Scope.Tenants, tenant)
 		result.Scope.Covered++
@@ -135,6 +197,26 @@ func RunSubjectExportAcrossTenants(
 	result.Incomplete = len(result.Errors) > 0 || result.Scope.Covered < result.Scope.Requested
 
 	return result, nil
+}
+
+// exportTenant runs every exporter in one tenant, on a context scope binds to
+// it. It returns nil when the tenant cannot be scoped.
+func exportTenant(ctx context.Context, identifier, tenant string, scope TenantScopeFunc) *TenantExport {
+	tctx := ctx
+	cleanup := func() {}
+	if scope != nil {
+		bound, done, err := scope(ctx, tenant)
+		if err != nil {
+			slog.ErrorContext(core.LogContextAbout(ctx, tenant), "subject export: tenant could not be scoped",
+				"tenant", tenant, "err", err)
+			return nil
+		}
+		tctx, cleanup = bound, done
+	}
+	defer cleanup()
+	per := runExportersInto(core.WithTenantID(tctx, tenant), identifier)
+	per.Tenant = tenant
+	return per
 }
 
 // resolveExportAddresses returns ctx carrying the subject's addresses, read

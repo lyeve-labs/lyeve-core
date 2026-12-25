@@ -78,6 +78,32 @@ func TestDSARExport_SweepsEveryTenantWhenAsked(t *testing.T) {
 	assert.ElementsMatch(t, []string{"acme", "globex"}, got.Scope.Tenants)
 }
 
+// A client that leaves mid-sweep gets no 200 over the tenants reached before
+// it left, which would read as the whole bundle.
+func TestDSARExport_AnswersNoBundleWhenTheRequestEndsMidSweep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lister := func(ctx context.Context) ([]string, error) {
+		return []string{"acme", "globex", "initech"}, nil
+	}
+	scope := func(ctx context.Context, tenant string) (context.Context, func(), error) {
+		if tenant == "globex" {
+			cancel()
+		}
+		return ctx, func() {}, nil
+	}
+	h := NewDSARHandler(nil, lister, scope)
+
+	rec := httptest.NewRecorder()
+	h.Export(rec, exportReq(t, map[string]any{
+		"identifier":  "sam@example.com",
+		"all_tenants": true,
+	}).WithContext(ctx))
+
+	assert.NotEqual(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "acme")
+}
+
 // The flag has to be asked for. A super_admin carries no tenant claim, so if
 // an unscoped request swept by default a forgotten header would read as a
 // request for every tenant's data.

@@ -33,6 +33,10 @@ type DSARHandler struct {
 	// tenant.
 	tenants     compliance.TenantLister
 	tenantScope compliance.TenantScopeFunc
+
+	// sweepWorkers bounds how many tenants a cross-tenant export reads at
+	// once. Below one, it reads one at a time.
+	sweepWorkers int
 }
 
 // NewDSARHandler constructs a DSARHandler. Every argument may be nil.
@@ -138,8 +142,8 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 			httpx.StoreError(w, r, err, "could not enumerate tenants")
 			return
 		}
-		result, err = compliance.RunSubjectExportAcrossTenants(
-			r.Context(), body.Identifier, tenants, h.tenantScope)
+		result, err = compliance.RunSubjectExportAcrossTenantsConcurrently(
+			r.Context(), body.Identifier, tenants, h.tenantScope, h.sweepWorkers)
 	} else {
 		result, err = compliance.RunSubjectExport(r.Context(), body.Identifier)
 	}

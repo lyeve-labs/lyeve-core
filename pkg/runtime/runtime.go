@@ -1284,7 +1284,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithDSARAudit(activator.DSARAuditWriter()),
-			api.WithDSARTenants(dsarTenantLister(tenantSlugs), dsarTenantScope(hostBase)),
+			api.WithDSARTenants(dsarTenantLister(tenantSlugs), dsarTenantScope(hostBase), dsarSweepWorkers(rawDB)),
 			api.WithLatencyTracker(latencyTracker),
 			api.WithScalingHost(hostBase),
 			api.WithKeyStore(encKeyStore),

@@ -3,7 +3,9 @@ package compliance
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/stretchr/testify/assert"
@@ -155,4 +157,135 @@ func TestRunSubjectExport_ReportsTheTenantItCovered(t *testing.T) {
 	assert.Equal(t, "tenant", res.Scope.Mode)
 	assert.Equal(t, []string{"acme"}, res.Scope.Tenants)
 	assert.Equal(t, 1, res.Summary.TotalRecords)
+}
+
+// cancelingExporter counts the tenants it is called in and cancels the sweep's
+// context in the tenant named by cancelIn, as a client that leaves does. The
+// tenant named by waitIn returns only once the context has ended.
+type cancelingExporter struct {
+	mu       sync.Mutex
+	visited  []string
+	cancelIn string
+	waitIn   string
+	cancel   context.CancelFunc
+}
+
+func (e *cancelingExporter) ExportSubject(ctx context.Context, identifier string) (map[string]any, error) {
+	tenant := core.TenantIDFromCtx(ctx)
+	e.mu.Lock()
+	e.visited = append(e.visited, tenant)
+	e.mu.Unlock()
+	if tenant == e.cancelIn {
+		e.cancel()
+	}
+	if tenant == e.waitIn {
+		<-ctx.Done()
+	}
+	return map[string]any{"example": []map[string]any{{"tenant": tenant}}}, nil
+}
+
+// A client that leaves mid-sweep ends the sweep. The tenants after it are
+// never visited, and no bundle comes back to be answered as a whole one.
+func TestRunSubjectExportAcrossTenants_StopsWhenTheContextEnds(t *testing.T) {
+	resetRegistry(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exporter := &cancelingExporter{cancelIn: "t2", cancel: cancel}
+	RegisterSubjectExporter(exporter)
+
+	tenants := []string{"t1", "t2", "t3", "t4", "t5", "t6"}
+	res, err := RunSubjectExportAcrossTenants(ctx, "sam@example.com", tenants, passthroughScope)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, res, "a sweep the context cut short returns no bundle")
+	assert.Equal(t, []string{"t1", "t2"}, exporter.visited)
+}
+
+// slowExporter records how many tenants run at once.
+type slowExporter struct {
+	mu       sync.Mutex
+	running  int
+	peak     int
+	panicFor string
+}
+
+func (e *slowExporter) ExportSubject(ctx context.Context, identifier string) (map[string]any, error) {
+	tenant := core.TenantIDFromCtx(ctx)
+	if tenant == e.panicFor {
+		panic("exporter failed in " + tenant)
+	}
+	e.mu.Lock()
+	e.running++
+	e.peak = max(e.peak, e.running)
+	e.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	e.mu.Lock()
+	e.running--
+	e.mu.Unlock()
+	return map[string]any{"example": []map[string]any{{"tenant": tenant}}}, nil
+}
+
+// The concurrent sweep keeps to its bound, and builds the serial sweep's
+// bundle in the order the tenants were given.
+func TestRunSubjectExportAcrossTenantsConcurrently_MatchesTheSerialSweepWithinItsBound(t *testing.T) {
+	resetRegistry(t)
+	exporter := &slowExporter{}
+	RegisterSubjectExporter(exporter)
+	tenants := []string{"t9", "t1", "t8", "t2", "t7", "t3", "t6", "t4", "t5", "t0"}
+
+	serial, err := RunSubjectExportAcrossTenants(context.Background(), "sam@example.com", tenants, passthroughScope)
+	require.NoError(t, err)
+	assert.Equal(t, 1, exporter.peak)
+
+	exporter.peak = 0
+	concurrent, err := RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com", tenants, passthroughScope, 3)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, exporter.peak, 3)
+	assert.Greater(t, exporter.peak, 1, "tenants ran at once")
+	assert.Equal(t, tenants, concurrent.Scope.Tenants)
+	assert.Equal(t, tenants, concurrent.MatchedTenants)
+	assert.Equal(t, serial, concurrent)
+}
+
+// Without a scope every tenant shares the caller's context, which can pin one
+// connection, so the sweep runs one tenant at a time whatever it was asked.
+func TestRunSubjectExportAcrossTenantsConcurrently_RunsOneAtATimeWithoutAScope(t *testing.T) {
+	resetRegistry(t)
+	exporter := &slowExporter{}
+	RegisterSubjectExporter(exporter)
+
+	_, err := RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com",
+		[]string{"t1", "t2", "t3", "t4"}, nil, 4)
+	require.NoError(t, err)
+	assert.Equal(t, 1, exporter.peak)
+}
+
+// A concurrent sweep stops too. The tenants running when the context ends
+// finish, and no tenant after them starts. t1 holds one worker until the
+// cancellation, so t2 runs on the other. A worker that took t1 but had not
+// started it when t2 canceled skips it.
+func TestRunSubjectExportAcrossTenantsConcurrently_StopsWhenTheContextEnds(t *testing.T) {
+	resetRegistry(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exporter := &cancelingExporter{cancelIn: "t2", waitIn: "t1", cancel: cancel}
+	RegisterSubjectExporter(exporter)
+
+	tenants := []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"}
+	res, err := RunSubjectExportAcrossTenantsConcurrently(ctx, "sam@example.com", tenants, passthroughScope, 2)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, res)
+	assert.Contains(t, exporter.visited, "t2")
+	assert.Subset(t, []string{"t1", "t2"}, exporter.visited)
+}
+
+// An exporter that panics on a worker reaches the caller, where the request's
+// recovery handles it, rather than ending the process.
+func TestRunSubjectExportAcrossTenantsConcurrently_RaisesAnExporterPanicOnTheCaller(t *testing.T) {
+	resetRegistry(t)
+	RegisterSubjectExporter(&slowExporter{panicFor: "t2"})
+
+	assert.PanicsWithValue(t, "exporter failed in t2", func() {
+		_, _ = RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com",
+			[]string{"t1", "t2", "t3", "t4"}, passthroughScope, 2)
+	})
 }
