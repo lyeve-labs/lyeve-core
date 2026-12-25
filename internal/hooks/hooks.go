@@ -7,6 +7,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -81,8 +82,9 @@ type Event struct {
 	InstanceID string
 }
 
-// Hook is a function that runs on a lifecycle event.
-// Returning an error aborts the operation (maps to 422).
+// Hook is a function that runs on a lifecycle event. An error on a
+// before-event aborts the operation (maps to 422), and one on any other event
+// is logged.
 type Hook func(ctx context.Context, event Event) error
 
 // hookEntry represents a dynamically registered hook in the byID index.
@@ -114,6 +116,8 @@ type Registry struct {
 	sysMu       sync.RWMutex
 	sysHandlers map[string]map[string]systemEntry // event -> token -> entry
 	sysSeq      uint64                            // registration counter, for ordering
+	failMu      sync.Mutex
+	failures    map[string]*failureLog // plugin and event type -> last warning
 }
 
 // NewRegistry returns an empty hook registry.
@@ -289,7 +293,13 @@ func parseCompoundToken(token string) (id, owner string, ok bool) {
 
 // Run executes all hooks registered for the event in order:
 // wildcard ("*") hooks first, then schema-specific hooks.
-// Stops on first error.
+//
+// A before-event stops at the first error, because that error is the
+// subscriber refusing the operation. No other event can be refused: an
+// after-write event reports a write that has committed, and after_response
+// lets each subscriber mask the data before the response is written. So each
+// subscriber runs whatever an earlier one returned. Each failure is logged,
+// and Run returns them joined.
 func (r *Registry) Run(ctx context.Context, event Event) error {
 	// The emitters build the event from what the handler has to hand, and the
 	// tenant is not in it: it is on the context, put there by the tenancy
@@ -315,12 +325,75 @@ func (r *Registry) Run(ctx context.Context, event Event) error {
 	// A subscriber is not the plugin whose write it hears, so it never
 	// carries that plugin's name into a write of its own.
 	ctx = core.WithoutContentWriterPlugin(ctx)
+	refusable := strings.HasPrefix(string(event.Type), "before_")
+	var failed []error
 	for _, fn := range all {
-		if err := fn(ctx, event); err != nil {
-			return fmt.Errorf("hook %s/%s: %w", event.Schema, event.Type, err)
+		err := fn(ctx, event)
+		if err == nil {
+			continue
 		}
+		err = fmt.Errorf("hook %s/%s: %w", event.Schema, event.Type, err)
+		if refusable {
+			return err
+		}
+		r.warnFailure(ctx, event, err)
+		failed = append(failed, err)
 	}
-	return nil
+	return errors.Join(failed...)
+}
+
+// failureLogEvery spaces the warnings one plugin's failing subscribers log
+// for one event type, so a subscriber failing on every write logs one line
+// per interval with the count. The count held back is written only with the
+// next failure after the interval, so failures that stop inside an interval
+// are never counted in a line.
+const failureLogEvery = 10 * time.Second
+
+// failureLog is when a plugin's failures on one event type were last logged,
+// and how many happened since.
+type failureLog struct {
+	at     time.Time
+	failed int
+}
+
+// warnFailure logs a subscriber's failure on an event that already happened,
+// naming the plugin that subscribed, or "engine" for the engine's own. The
+// name goes under its own key, because the log handler sets "plugin" to the
+// plugin whose request is running, which is the publisher.
+func (r *Registry) warnFailure(ctx context.Context, event Event, err error) {
+	plugin := "engine"
+	var named interface{ SubscriberPlugin() string }
+	if errors.As(err, &named) {
+		plugin = named.SubscriberPlugin()
+	}
+	k := plugin + "\x00" + string(event.Type)
+	now := time.Now()
+
+	r.failMu.Lock()
+	if r.failures == nil {
+		r.failures = make(map[string]*failureLog)
+	}
+	l := r.failures[k]
+	if l == nil {
+		l = &failureLog{}
+		r.failures[k] = l
+	}
+	l.failed++
+	if !l.at.IsZero() && now.Sub(l.at) < failureLogEvery {
+		r.failMu.Unlock()
+		return
+	}
+	failed := l.failed
+	l.at, l.failed = now, 0
+	r.failMu.Unlock()
+
+	slog.WarnContext(ctx, "hooks: subscriber failed on an event that already happened",
+		"subscriber", plugin,
+		"event", event.Type,
+		"schema", event.Schema,
+		"failed", failed,
+		"err", err,
+	)
 }
 
 // Publish runs a public-surface event through the registry, so the registry
