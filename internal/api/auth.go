@@ -174,6 +174,28 @@ type LockoutChecker interface {
 	ReleaseAttempt(ctx context.Context, userID uuid.UUID, r Reservation) error
 }
 
+// attemptFlights counts an account's password checks still in flight. Both
+// lockouts the engine ships keep the count, the shared one for every
+// replica. A refused attempt reads it to tell a reservation whose check may
+// yet give it back from a failure that has settled. A checker without it
+// refuses at once.
+type attemptFlights interface {
+	// AddInFlight moves the key's count by delta, never below zero, and
+	// returns the count after the move. A delta of zero reads it.
+	AddInFlight(ctx context.Context, key uuid.UUID, delta int) (int, error)
+}
+
+// attemptSettleWait bounds how long a refused attempt waits for the checks
+// in flight to settle. A waiting attempt stops as soon as nothing is in
+// flight, which is one compare after the last check started, so the bound
+// only ends a wait on a count that a check left behind without settling, as
+// when its replica stopped during the compare. A compare on a slow host can
+// take over a second, and the bound stays well above it.
+const attemptSettleWait = 5 * time.Second
+
+// attemptPoll is how often a waiting attempt asks for a reservation again.
+const attemptPoll = 10 * time.Millisecond
+
 // WithLockoutChecker wires an optional lockout checker. When set, the Login
 // handler reserves an attempt before password verification and refuses once
 // the threshold is reached.
@@ -203,6 +225,9 @@ type passwordAttempt struct {
 	narrow     Reservation
 	accountKey uuid.UUID
 	account    Reservation
+	// flights counts the check in flight under accountKey until it settles,
+	// or is nil when nothing counts it.
+	flights attemptFlights
 	// failures and limit are the count and the limit that refused the
 	// attempt, for the line that reports a lockout.
 	failures, limit int
@@ -237,7 +262,50 @@ func (h *AuthHandler) reserveStepUpAttempt(ctx context.Context, u *domain.User) 
 	return h.reserveAttempt(ctx, u.ID, account, stepUpAttemptKey(account))
 }
 
+// reserveAttempt reserves the attempt against both counts. A reservation is
+// held until its check settles: a correct password gives it back, a wrong
+// one keeps it. Correct passwords checked at once can therefore fill a count,
+// so a refused attempt waits while the account has checks in flight on any
+// replica, asking again as they settle, and is refused only once they have.
+// It is still counted only below the limit, so the bound on wrong passwords
+// checked holds. An attempt that finds nothing in flight is refused at once,
+// so a settled lockout answers as fast as it did before.
 func (h *AuthHandler) reserveAttempt(ctx context.Context, userID, accountKey, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
+	flights, _ := h.lockoutChecker.(attemptFlights)
+	if flights == nil {
+		return h.reserveOnce(ctx, userID, accountKey, narrowKey)
+	}
+	// The attempt is in flight before it reserves, so no attempt reads a
+	// count full of reservations with nothing in flight behind them.
+	h.moveInFlight(ctx, flights, userID, accountKey, 1)
+	a, ok, err := h.reserveOnce(ctx, userID, accountKey, narrowKey)
+	if ok {
+		a.flights = flights
+		return a, true, nil
+	}
+	others := h.moveInFlight(ctx, flights, userID, accountKey, -1)
+	deadline := time.Now().Add(attemptSettleWait)
+	for err == nil && others > 0 && ctx.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(attemptPoll)
+		if a, ok, err = h.reserveOnce(ctx, userID, accountKey, narrowKey); ok || err != nil {
+			break
+		}
+		others = h.moveInFlight(ctx, flights, userID, accountKey, 0)
+	}
+	// The check that settled last may have given its reservation back after
+	// the last ask.
+	if !ok && err == nil {
+		a, ok, err = h.reserveOnce(ctx, userID, accountKey, narrowKey)
+	}
+	if ok {
+		h.moveInFlight(ctx, flights, userID, accountKey, 1)
+		a.flights = flights
+	}
+	return a, ok, err
+}
+
+// reserveOnce asks each count for the attempt once.
+func (h *AuthHandler) reserveOnce(ctx context.Context, userID, accountKey, narrowKey uuid.UUID) (passwordAttempt, bool, error) {
 	a := passwordAttempt{narrowKey: narrowKey, accountKey: accountKey}
 	if h.lockoutChecker == nil {
 		return a, true, nil
@@ -267,6 +335,29 @@ func (h *AuthHandler) releasePasswordAttempt(ctx context.Context, userID uuid.UU
 	}
 	h.releaseReservation(ctx, userID, a.narrowKey, a.narrow)
 	h.releaseReservation(ctx, userID, a.accountKey, a.account)
+	h.settlePasswordAttempt(ctx, userID, a)
+}
+
+// settlePasswordAttempt ends the attempt's check in flight. A wrong password
+// settles and keeps its reservation. A released attempt settles after its
+// reservation is given back, so an attempt that sees nothing in flight finds
+// every reservation it may take.
+func (h *AuthHandler) settlePasswordAttempt(ctx context.Context, userID uuid.UUID, a passwordAttempt) {
+	if a.flights != nil {
+		h.moveInFlight(ctx, a.flights, userID, a.accountKey, -1)
+	}
+}
+
+// moveInFlight moves the account's count of checks in flight and returns
+// the count after the move. A failure is logged and reads as nothing in
+// flight, which refuses as the lockout did before it waited.
+func (h *AuthHandler) moveInFlight(ctx context.Context, flights attemptFlights, userID, key uuid.UUID, delta int) int {
+	n, err := flights.AddInFlight(ctx, key, delta)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to count lockout attempt in flight", "err", err, "user_id", userID)
+		return 0
+	}
+	return n
 }
 
 func (h *AuthHandler) releaseReservation(ctx context.Context, userID, key uuid.UUID, r Reservation) {

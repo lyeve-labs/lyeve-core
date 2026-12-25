@@ -24,6 +24,11 @@ const sharedLockoutKeyspace = "lockout:"
 // than dropping the failure silently.
 const maxCounterCASAttempts = 16
 
+// flightTTL is how long a count of checks in flight outlives its last
+// change. A check that never settles, as when its replica stops during the
+// compare, holds the count up only this long.
+const flightTTL = time.Minute
+
 // errCounterContended is returned when every compare-and-set attempt lost.
 var errCounterContended = errors.New("lockout counter: compare-and-set kept losing to concurrent writers")
 
@@ -181,6 +186,42 @@ func (c windowCounter) release(ctx context.Context, key string, window time.Dura
 	return errCounterContended
 }
 
+// add moves the plain count stored at key by delta, never below zero, and
+// returns the count after the move. A delta of zero only reads it. A missing
+// or unreadable value reads as zero.
+func (c windowCounter) add(ctx context.Context, key string, delta int, ttl time.Duration) (int, error) {
+	cas, hasCAS := c.backend.(auth.CASBackend)
+	for attempt := 0; attempt < maxCounterCASAttempts; attempt++ {
+		raw, err := c.backend.Get(ctx, key)
+		if err != nil {
+			if c.unreachable(ctx) {
+				return 0, fmt.Errorf("read in-flight count: %w", err)
+			}
+			raw = nil
+		}
+		n, _ := strconv.Atoi(string(raw))
+		if delta == 0 {
+			return max(n, 0), nil
+		}
+		n = max(n+delta, 0)
+		next := []byte(strconv.Itoa(n))
+		if !hasCAS {
+			if err := c.backend.Set(ctx, key, next, ttl); err != nil {
+				return 0, fmt.Errorf("write in-flight count: %w", err)
+			}
+			return n, nil
+		}
+		err = cas.CompareAndSet(ctx, key, raw, next, ttl)
+		if err == nil {
+			return n, nil
+		}
+		if !errors.Is(err, auth.ErrCASFailed) && c.unreachable(ctx) {
+			return 0, fmt.Errorf("write in-flight count: %w", err)
+		}
+	}
+	return 0, errCounterContended
+}
+
 // SharedLockout is the password-login failure tracker backed by a shared
 // cache backend. Every replica pointed at the same backend reads and writes
 // the same counter, so the attempt limit is one limit for the deployment and
@@ -215,6 +256,13 @@ func (l *SharedLockout) ReserveAttempt(ctx context.Context, userID uuid.UUID, li
 // ReleaseAttempt gives back one attempt reserved in the user's window.
 func (l *SharedLockout) ReleaseAttempt(ctx context.Context, userID uuid.UUID, r Reservation) error {
 	return l.counter.release(ctx, l.key(userID), l.window, r.window)
+}
+
+// AddInFlight moves the key's count of checks in flight by delta, never
+// below zero, and returns the count after the move. A delta of zero reads it.
+// Every replica reads and writes the same count.
+func (l *SharedLockout) AddInFlight(ctx context.Context, key uuid.UUID, delta int) (int, error) {
+	return l.counter.add(ctx, sharedLockoutKeyspace+"flight:"+key.String(), delta, flightTTL)
 }
 
 // MFALockoutChecker enforces the MFA verification limits: a per-user failure

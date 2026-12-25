@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -662,19 +661,7 @@ func (h *AuthHandler) stepUpPassword(r *http.Request, u *domain.User, password s
 	// step that reads the count, so concurrent wrong passwords cannot all be
 	// checked. A correct password gives back its own attempt. The count is
 	// the account's, not its network's: see reserveStepUpAttempt.
-	//
-	// An attempt in flight holds its count until its answer is known, so
-	// correct passwords checked at once can fill the count. A refused attempt
-	// therefore waits for this process's attempts on the account to settle,
-	// and is counted again before it is refused.
-	release := stepUpChecks.lock(u.ID, false)
 	lock, reserved, err := h.reserveStepUpAttempt(ctx, u)
-	if err == nil && !reserved {
-		release()
-		release = stepUpChecks.lock(u.ID, true)
-		lock, reserved, err = h.reserveStepUpAttempt(ctx, u)
-	}
-	defer release()
 	if err != nil {
 		slog.WarnContext(ctx, "step-up lockout check failed, failing closed", "err", err, "user_id", u.ID)
 		return http.StatusServiceUnavailable, "account check unavailable"
@@ -690,58 +677,12 @@ func (h *AuthHandler) stepUpPassword(r *http.Request, u *domain.User, password s
 			h.releasePasswordAttempt(ctx, u.ID, lock)
 			return http.StatusServiceUnavailable, "account check unavailable"
 		}
+		h.settlePasswordAttempt(ctx, u.ID, lock)
 		return http.StatusForbidden, "The password is not valid."
 	}
 	h.releasePasswordAttempt(ctx, u.ID, lock)
 	return 0, ""
 }
-
-// accountGate lets an account's attempts run together, or one alone once
-// every other has settled. The zero value is ready, and an account's entry
-// lives only while someone holds or waits for it.
-type accountGate struct {
-	mu    sync.Mutex
-	gates map[uuid.UUID]*accountTurn
-}
-
-type accountTurn struct {
-	mu   sync.RWMutex
-	refs int
-}
-
-// lock enters the account's gate, alone when alone is set, and returns the
-// function that leaves it.
-func (g *accountGate) lock(id uuid.UUID, alone bool) func() {
-	g.mu.Lock()
-	if g.gates == nil {
-		g.gates = make(map[uuid.UUID]*accountTurn)
-	}
-	t := g.gates[id]
-	if t == nil {
-		t = &accountTurn{}
-		g.gates[id] = t
-	}
-	t.refs++
-	g.mu.Unlock()
-
-	enter, leave := t.mu.RLock, t.mu.RUnlock
-	if alone {
-		enter, leave = t.mu.Lock, t.mu.Unlock
-	}
-	enter()
-	return func() {
-		leave()
-		g.mu.Lock()
-		if t.refs--; t.refs == 0 {
-			delete(g.gates, id)
-		}
-		g.mu.Unlock()
-	}
-}
-
-// stepUpChecks holds the password step-ups of each account in flight,
-// whichever router serves them.
-var stepUpChecks accountGate
 
 // stepUpSealTenants lists the tenants the owner's TOTP secret may have been
 // sealed under, most likely first: the session's tenant claim, the tenant the
