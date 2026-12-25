@@ -68,6 +68,24 @@ func ShouldTest(adapter string) bool {
 	return testdialect.Enabled(adapter)
 }
 
+// Open is Postgres, MySQL or MSSQL by name, for a benchmark: the openers
+// above take a *testing.T, and a benchmark holds a *testing.B.
+func Open(tb testing.TB, dialect string) db.DB {
+	tb.Helper()
+	var d db.DB
+	switch dialect {
+	case "postgres":
+		d, _ = postgresWithDSN(tb, DefaultMaxConns)
+	case "mysql":
+		d, _ = mysqlWithDSN(tb, DefaultMaxConns)
+	case "mssql":
+		d, _ = mssqlWithDSN(tb, DefaultMaxConns)
+	default:
+		tb.Fatalf("unknown dialect %q", dialect)
+	}
+	return d
+}
+
 // Shared container management
 //
 // Each dialect has a sync.Once-guarded container that lives for the entire
@@ -139,7 +157,7 @@ func postgresContainerOptions() []testcontainers.ContainerCustomizer {
 	}
 }
 
-func ensurePostgres(t *testing.T) {
+func ensurePostgres(t testing.TB) {
 	t.Helper()
 	testdialect.Require(t, "postgres")
 	pgShared.once.Do(func() {
@@ -200,7 +218,7 @@ func ensurePostgres(t *testing.T) {
 // pgNewDB creates a fresh Postgres database within the shared container. It
 // uses CREATE DATABASE ... TEMPLATE for near-instant creation, with the
 // migrations already applied. Returns the database name.
-func pgNewDB(t *testing.T) string {
+func pgNewDB(t testing.TB) string {
 	t.Helper()
 	ctx := context.Background()
 	dbName := nextDBName("pgtest")
@@ -268,7 +286,7 @@ func PostgresWithDSN(t *testing.T) (db.DB, string) {
 	return postgresWithDSN(t, DefaultMaxConns)
 }
 
-func postgresWithDSN(t *testing.T, maxConns int) (db.DB, string) {
+func postgresWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	t.Helper()
 	ensurePostgres(t)
 
@@ -343,7 +361,7 @@ func mysqlContainerOptions() []testcontainers.ContainerCustomizer {
 	}
 }
 
-func ensureMySQL(t *testing.T) {
+func ensureMySQL(t testing.TB) {
 	t.Helper()
 	testdialect.Require(t, "mysql")
 	mysqlShared.once.Do(func() {
@@ -420,7 +438,7 @@ func MySQLWithDSN(t *testing.T) (db.DB, string) {
 	return mysqlWithDSN(t, DefaultMaxConns)
 }
 
-func mysqlWithDSN(t *testing.T, maxConns int) (db.DB, string) {
+func mysqlWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	t.Helper()
 	ensureMySQL(t)
 
@@ -553,7 +571,7 @@ func mssqlContainerOptions() []testcontainers.ContainerCustomizer {
 	}
 }
 
-func ensureMSSQL(t *testing.T) {
+func ensureMSSQL(t testing.TB) {
 	t.Helper()
 	testdialect.Require(t, "mssql")
 	mssqlShared.once.Do(func() {
@@ -613,7 +631,7 @@ func MSSQLWithDSN(t *testing.T) (db.DB, string) {
 	return mssqlWithDSN(t, DefaultMaxConns)
 }
 
-func mssqlWithDSN(t *testing.T, maxConns int) (db.DB, string) {
+func mssqlWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	t.Helper()
 	ensureMSSQL(t)
 
