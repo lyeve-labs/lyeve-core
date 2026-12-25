@@ -46,13 +46,13 @@ func AcquireScopeFrom(ctx context.Context) *AcquireScope {
 
 // Detach returns a context for work that outlives the request ctx belongs
 // to: it keeps ctx's values, is not canceled with it, and carries no acquire
-// scope and none of the request's database session. The work then waits for
-// a connection on its own terms, a refusal it meets is not charged to a
-// request that has already answered, and a refusal the request met is not
-// handed to it. Its queries run on pooled connections in the engine's
-// database, where every table the engine stores keeps tenants apart by its
-// tenant_id column. Work that needs the tenant's own session, such as a hook,
-// uses DetachTask.
+// scope, no write bound and none of the request's database session. The
+// work then waits for a connection on its own terms, a refusal it meets is
+// not charged to a request that has already answered, and a refusal the
+// request met is not handed to it. Its queries run on pooled connections in
+// the engine's database, where every table the engine stores keeps tenants
+// apart by its tenant_id column. Work that needs the tenant's own session,
+// such as a hook, uses DetachTask.
 func Detach(ctx context.Context) context.Context {
 	ctx, _ = detach(ctx, false)
 	return ctx
@@ -68,6 +68,7 @@ func DetachTask(ctx context.Context) (detached context.Context, release func()) 
 
 func detach(ctx context.Context, own bool) (context.Context, func()) {
 	ctx = context.WithValue(context.WithoutCancel(ctx), acquireScopeKey{}, (*AcquireScope)(nil))
+	ctx = context.WithValue(ctx, writeBoundKey{}, (*WriteBound)(nil))
 	if f := sessionDetacher.Load(); f != nil {
 		return (*f)(ctx, own)
 	}
