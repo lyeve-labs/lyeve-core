@@ -1241,6 +1241,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// reuse the same option list.
 	setupToken := firstRunSetupToken(ctx, cfg, db.NewUserStore(pool), logger, os.Stderr)
 
+	// One set of slots for the process. A router rebuilt on a route change
+	// shares it, so a sweep still running on the old router counts.
+	dsarSlots := dsarSweepSlots(rawDB)
+
 	adminBaseOpts := func(routes []plugin.PluginRoutes) []api.RouterOption {
 		opts := []api.RouterOption{
 			api.WithPermissionChecker(hostBase.(core.PermissionCheckerProvider)),
@@ -1284,7 +1288,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithDSARAudit(activator.DSARAuditWriter()),
-			api.WithDSARTenants(dsarTenantLister(tenantSlugs), dsarTenantScope(hostBase), dsarSweepWorkers(rawDB)),
+			api.WithDSARTenants(dsarTenantLister(tenantSlugs), dsarTenantScope(hostBase), dsarSlots),
 			api.WithLatencyTracker(latencyTracker),
 			api.WithScalingHost(hostBase),
 			api.WithKeyStore(encKeyStore),

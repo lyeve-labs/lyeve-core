@@ -104,7 +104,7 @@ func TestDSARTenantScope_ConcurrentSweepMatchesTheSerialOne(t *testing.T) {
 
 			serial, err := compliance.RunSubjectExportAcrossTenants(ctx, address, tenants, dsarTenantScope(host))
 			require.NoError(t, err)
-			concurrent, err := compliance.RunSubjectExportAcrossTenantsConcurrently(ctx, address, tenants, dsarTenantScope(host), workers)
+			concurrent, err := compliance.RunSubjectExportAcrossTenantsConcurrently(ctx, address, tenants, dsarTenantScope(host), compliance.NewTenantSlots(workers))
 			require.NoError(t, err)
 
 			assert.Equal(t, []string{"gamma", "acme", "delta", "brand"}, serial.MatchedTenants)

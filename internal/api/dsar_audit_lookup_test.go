@@ -71,7 +71,7 @@ func TestDSARHandler_AuditEntryIsFoundFromTheStoredAddress(t *testing.T) {
 		compliance.RegisterSubjectExporter(&testExporter{data: map[string]any{"notes": []map[string]any{{"id": "1"}}}})
 		t.Cleanup(compliance.ResetSubjectExporters)
 		audit := &mockAuditWriter{}
-		h := NewDSARHandler(audit, nil, nil)
+		h := NewDSARHandler(audit, nil, nil, nil)
 
 		require.Equal(t, http.StatusOK, postDSAR(t, h.Export, "/api/admin/gdpr/export", typed).Code)
 		require.Equal(t, http.StatusOK, postDSAR(t, h.Erase, "/api/admin/gdpr/erase", typed).Code)
@@ -107,7 +107,7 @@ func TestDSARHandler_AuditEntryIsFoundFromTheStoredAddress(t *testing.T) {
 // audited the way an export is. The entry never holds the identifier.
 func TestDSARHandler_SubjectDigestsIsAudited(t *testing.T) {
 	audit := &mockAuditWriter{}
-	h := NewDSARHandler(audit, nil, nil)
+	h := NewDSARHandler(audit, nil, nil, nil)
 	const identifier = "Looked.Up@Example.com"
 	lookUpSubject(t, h, identifier)
 
@@ -120,7 +120,7 @@ func TestDSARHandler_SubjectDigestsIsAudited(t *testing.T) {
 }
 
 func TestDSARHandler_SubjectDigestsRefusesWhatNamesNoSubject(t *testing.T) {
-	h := NewDSARHandler(nil, nil, nil)
+	h := NewDSARHandler(nil, nil, nil, nil)
 	assert.Equal(t, http.StatusUnprocessableEntity, postDSAR(t, h.SubjectDigests, "/api/admin/gdpr/subject-digests", "Jane").Code)
 	assert.Equal(t, http.StatusBadRequest, postDSAR(t, h.SubjectDigests, "/api/admin/gdpr/subject-digests", "").Code)
 }

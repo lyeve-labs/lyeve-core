@@ -3,6 +3,7 @@ package compliance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -200,12 +201,19 @@ func TestRunSubjectExportAcrossTenants_StopsWhenTheContextEnds(t *testing.T) {
 	assert.Equal(t, []string{"t1", "t2"}, exporter.visited)
 }
 
-// slowExporter records how many tenants run at once.
+// slowExporter records how many tenants run at once. With a barrier set,
+// each call waits until that many calls are running together, or until the
+// barrier's timeout passes.
 type slowExporter struct {
 	mu       sync.Mutex
 	running  int
 	peak     int
 	panicFor string
+
+	barrier int
+	timeout time.Duration
+	arrived int
+	release chan struct{}
 }
 
 func (e *slowExporter) ExportSubject(ctx context.Context, identifier string) (map[string]any, error) {
@@ -216,8 +224,22 @@ func (e *slowExporter) ExportSubject(ctx context.Context, identifier string) (ma
 	e.mu.Lock()
 	e.running++
 	e.peak = max(e.peak, e.running)
+	if e.release == nil {
+		e.release = make(chan struct{})
+	}
+	e.arrived++
+	if e.arrived == e.barrier {
+		close(e.release)
+	}
+	release := e.release
 	e.mu.Unlock()
-	time.Sleep(5 * time.Millisecond)
+	if e.barrier > 0 {
+		select {
+		case <-release:
+		case <-time.After(e.timeout):
+		}
+	}
+	time.Sleep(time.Millisecond)
 	e.mu.Lock()
 	e.running--
 	e.mu.Unlock()
@@ -236,14 +258,37 @@ func TestRunSubjectExportAcrossTenantsConcurrently_MatchesTheSerialSweepWithinIt
 	require.NoError(t, err)
 	assert.Equal(t, 1, exporter.peak)
 
-	exporter.peak = 0
-	concurrent, err := RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com", tenants, passthroughScope, 3)
+	resetRegistry(t)
+	exporter = &slowExporter{barrier: 2, timeout: 5 * time.Second}
+	RegisterSubjectExporter(exporter)
+	concurrent, err := RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com", tenants, passthroughScope, NewTenantSlots(3))
 	require.NoError(t, err)
 	assert.LessOrEqual(t, exporter.peak, 3)
-	assert.Greater(t, exporter.peak, 1, "tenants ran at once")
+	assert.GreaterOrEqual(t, exporter.peak, 2, "tenants ran at once")
 	assert.Equal(t, tenants, concurrent.Scope.Tenants)
 	assert.Equal(t, tenants, concurrent.MatchedTenants)
 	assert.Equal(t, serial, concurrent)
+}
+
+// Two sweeps that run together share one set of slots, so together they read
+// no more tenants at once than one sweep may. The barrier releases only once
+// three tenants run at once, which the slots never allow.
+func TestRunSubjectExportAcrossTenantsConcurrently_SweepsShareTheirSlots(t *testing.T) {
+	resetRegistry(t)
+	exporter := &slowExporter{barrier: 3, timeout: 100 * time.Millisecond}
+	RegisterSubjectExporter(exporter)
+	slots := NewTenantSlots(2)
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			_, err := RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com",
+				[]string{"t1", "t2", "t3"}, passthroughScope, slots)
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.LessOrEqual(t, exporter.peak, 2)
 }
 
 // Without a scope every tenant shares the caller's context, which can pin one
@@ -254,7 +299,7 @@ func TestRunSubjectExportAcrossTenantsConcurrently_RunsOneAtATimeWithoutAScope(t
 	RegisterSubjectExporter(exporter)
 
 	_, err := RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com",
-		[]string{"t1", "t2", "t3", "t4"}, nil, 4)
+		[]string{"t1", "t2", "t3", "t4"}, nil, NewTenantSlots(4))
 	require.NoError(t, err)
 	assert.Equal(t, 1, exporter.peak)
 }
@@ -271,21 +316,59 @@ func TestRunSubjectExportAcrossTenantsConcurrently_StopsWhenTheContextEnds(t *te
 	RegisterSubjectExporter(exporter)
 
 	tenants := []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"}
-	res, err := RunSubjectExportAcrossTenantsConcurrently(ctx, "sam@example.com", tenants, passthroughScope, 2)
+	res, err := RunSubjectExportAcrossTenantsConcurrently(ctx, "sam@example.com", tenants, passthroughScope, NewTenantSlots(2))
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, res)
 	assert.Contains(t, exporter.visited, "t2")
 	assert.Subset(t, []string{"t1", "t2"}, exporter.visited)
 }
 
+// panickingExporter panics in t1 and holds t2 until that panic has happened,
+// recording every tenant it is called in.
+type panickingExporter struct {
+	mu         sync.Mutex
+	visited    []string
+	panicking  chan struct{}
+	afterPanic time.Duration
+}
+
+func (e *panickingExporter) ExportSubject(ctx context.Context, identifier string) (map[string]any, error) {
+	tenant := core.TenantIDFromCtx(ctx)
+	e.mu.Lock()
+	e.visited = append(e.visited, tenant)
+	e.mu.Unlock()
+	switch tenant {
+	case "t1":
+		close(e.panicking)
+		panic("exporter failed in t1")
+	case "t2":
+		<-e.panicking
+		time.Sleep(e.afterPanic)
+	}
+	return nil, nil
+}
+
 // An exporter that panics on a worker reaches the caller, where the request's
-// recovery handles it, rather than ending the process.
+// recovery handles it, rather than ending the process. The value names the
+// worker's frame, and no tenant starts after the panic. t2 runs on the other
+// worker until well after t1 panicked, so the feeder has seen the panic by
+// the time that worker is free.
 func TestRunSubjectExportAcrossTenantsConcurrently_RaisesAnExporterPanicOnTheCaller(t *testing.T) {
 	resetRegistry(t)
-	RegisterSubjectExporter(&slowExporter{panicFor: "t2"})
+	exporter := &panickingExporter{panicking: make(chan struct{}), afterPanic: 50 * time.Millisecond}
+	RegisterSubjectExporter(exporter)
+	tenants := []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"}
 
-	assert.PanicsWithValue(t, "exporter failed in t2", func() {
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
 		_, _ = RunSubjectExportAcrossTenantsConcurrently(context.Background(), "sam@example.com",
-			[]string{"t1", "t2", "t3", "t4"}, passthroughScope, 2)
-	})
+			tenants, passthroughScope, NewTenantSlots(2))
+	}()
+	require.NotNil(t, recovered)
+	text := fmt.Sprint(recovered)
+	assert.Contains(t, text, "exporter failed in t1")
+	assert.Contains(t, text, "(*panickingExporter).ExportSubject", "the value carries the worker's stack")
+	assert.Contains(t, exporter.visited, "t1")
+	assert.Subset(t, []string{"t1", "t2"}, exporter.visited, "a worker that took t2 after the panic skips it")
 }

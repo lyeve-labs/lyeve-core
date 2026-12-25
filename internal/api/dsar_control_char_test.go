@@ -13,7 +13,7 @@ import (
 // request turns into a failure per registered eraser and a response built from
 // them. Reject it where it arrives instead.
 func TestDSAR_ControlCharIdentifierRejected(t *testing.T) {
-	h := NewDSARHandler(nil, nil, nil)
+	h := NewDSARHandler(nil, nil, nil, nil)
 
 	routes := map[string]http.HandlerFunc{
 		"erase":  h.Erase,

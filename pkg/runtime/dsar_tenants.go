@@ -55,8 +55,8 @@ func dsarTenantScope(host core.Host) compliance.TenantScopeFunc {
 	}
 }
 
-// dsarSweepWorkers bounds how many tenants a cross-tenant export reads at
-// once: half the pool. Each tenant holds one pooled connection while its
+// dsarSweepWorkers bounds how many tenants every cross-tenant export in the
+// process reads at once: half the pool. Each tenant holds one pooled connection while its
 // exporters run, and the other half stays free for every other request and
 // for an exporter that reads outside its tenant's connection. A pool with no
 // limit, or none at all, gives one at a time.
@@ -65,4 +65,10 @@ func dsarSweepWorkers(pool *sql.DB) int {
 		return 1
 	}
 	return max(1, pool.Stats().MaxOpenConnections/2)
+}
+
+// dsarSweepSlots makes the slots every cross-tenant export in the process
+// shares, sized by dsarSweepWorkers.
+func dsarSweepSlots(pool *sql.DB) *compliance.TenantSlots {
+	return compliance.NewTenantSlots(dsarSweepWorkers(pool))
 }
