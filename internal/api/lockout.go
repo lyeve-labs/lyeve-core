@@ -60,6 +60,9 @@ type InMemoryLockout struct {
 	mu      sync.Mutex
 	entries map[uuid.UUID]*lockoutUserState
 	sweepAt int // the size that triggers the next sweep of entries (see nextSweep)
+	// flights is each key's count of checks in flight (see AddInFlight).
+	// A key leaves it when its count reaches zero.
+	flights map[uuid.UUID]int
 }
 
 // NewInMemoryLockout creates an in-memory lockout checker for password
@@ -78,6 +81,7 @@ func NewInMemoryLockout(maxAttempts int, window time.Duration) *InMemoryLockout 
 		now:         time.Now,
 		entries:     make(map[uuid.UUID]*lockoutUserState),
 		sweepAt:     maxTrackedLockouts,
+		flights:     make(map[uuid.UUID]int),
 	}
 }
 
@@ -148,6 +152,20 @@ func (l *InMemoryLockout) ReleaseAttempt(ctx context.Context, userID uuid.UUID, 
 	}
 	s.failures.Add(-1)
 	return nil
+}
+
+// AddInFlight moves the key's count of checks in flight by delta, never
+// below zero, and returns the count after the move. A delta of zero reads it.
+func (l *InMemoryLockout) AddInFlight(_ context.Context, key uuid.UUID, delta int) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := max(l.flights[key]+delta, 0)
+	if n == 0 {
+		delete(l.flights, key)
+	} else {
+		l.flights[key] = n
+	}
+	return n, nil
 }
 
 // credentialAttemptKey names the counter of the account's current password.

@@ -71,15 +71,27 @@ func newLockoutRig(t *testing.T, backend string, adminOpts ...RouterOption) *tok
 // newLockoutRigFor is newLockoutRig with options both routers take.
 func newLockoutRigFor(t *testing.T, backend string, both []RouterOption, adminOpts ...RouterOption) *tokenRig {
 	t.Helper()
+	if backend == "shared" {
+		both = append(both, WithLockoutBackend(newSharedLockoutBackend()))
+	}
+	return newLockoutRigOver(t, both, adminOpts...)
+}
+
+// newSharedLockoutBackend is a cache backend as the runtime hands it to every
+// replica, with a round trip on each read.
+func newSharedLockoutBackend() core.CacheBackend {
+	return auth.NewFlushProtectedBackend(roundTripBackend{auth.NewMemoryBackend()})
+}
+
+// newLockoutRigOver builds the rig's routers, each with the options in both.
+func newLockoutRigOver(t *testing.T, both []RouterOption, adminOpts ...RouterOption) *tokenRig {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("integration test requires Docker (testcontainers)")
 	}
 	pool := testdb.PostgresWithMaxConns(t, burstSize)
 	cfg := testConfig()
 	common := append([]RouterOption{WithLifetime(testLifetime(t))}, both...)
-	if backend == "shared" {
-		common = append(common, WithLockoutBackend(auth.NewFlushProtectedBackend(roundTripBackend{auth.NewMemoryBackend()})))
-	}
 	tokens := newFakeAdminTokens(pool)
 	all := append([]RouterOption{WithAdminTokenStore(tokens)}, common...)
 	admin, err := NewAdminRouter(pool, cfg, append(all, adminOpts...)...)
@@ -87,6 +99,19 @@ func newLockoutRigFor(t *testing.T, backend string, both []RouterOption, adminOp
 	apiRouter, err := NewAPIRouter(pool, cfg, nil, common...)
 	require.NoError(t, err)
 	return &tokenRig{t: t, pool: pool, cfg: cfg, admin: admin, api: apiRouter, users: db.NewUserStore(pool), tokens: tokens}
+}
+
+// newReplicaRig is the lockout rig on a shared backend, with a second admin
+// router over the same database and backend standing in for a second
+// replica. It returns the second router.
+func newReplicaRig(t *testing.T, both ...RouterOption) (*tokenRig, http.Handler) {
+	t.Helper()
+	both = append(both, WithLockoutBackend(newSharedLockoutBackend()))
+	rg := newLockoutRigOver(t, both)
+	second, err := NewAdminRouter(rg.pool, rg.cfg,
+		append([]RouterOption{WithAdminTokenStore(rg.tokens), WithLifetime(testLifetime(t))}, both...)...)
+	require.NoError(t, err)
+	return rg, second
 }
 
 // burst sends n requests at the same instant, request i from addr(i), and
@@ -153,29 +178,51 @@ func TestLockout_ConcurrentWrongPasswordsReachTheCheckAtMostTheLimit(t *testing.
 		for _, scope := range scopes {
 			for _, route := range routes {
 				t.Run(backend+"/"+scope.name+"/"+route, func(t *testing.T) {
-					testPasswordBurst(t, backend, route, scope.addr, scope.size, scope.limit)
+					rg := newLockoutRigFor(t, backend, []RouterOption{burstLimits()})
+					testPasswordBurst(t, rg, nil, route, scope.addr, scope.size, scope.limit)
 				})
 			}
 		}
 	}
 }
 
-func testPasswordBurst(t *testing.T, backend, route string, addr func(int) string, size, limit int) {
-	rg := newLockoutRigFor(t, backend, []RouterOption{burstLimits()})
+// Concurrent wrong passwords for one account split between two replicas
+// reach the password check no more often than the limit of one network.
+// The replicas share the backend, so the limit is the deployment's. A
+// refused sign-in answers at once, and a refused step-up that waits for the
+// checks in flight on the other replica still finds their failures counted.
+func TestLockout_ConcurrentWrongPasswordsAcrossReplicasReachTheCheckAtMostTheLimit(t *testing.T) {
+	for _, route := range []string{"login", "admin token step-up"} {
+		t.Run(route, func(t *testing.T) {
+			rg, second := newReplicaRig(t, burstLimits())
+			testPasswordBurst(t, rg, second, route, oneNetwork, burstSize, DefaultMaxFailedAttempts)
+		})
+	}
+}
+
+// testPasswordBurst sends size wrong passwords for one account at once and
+// checks how many reached the password check. With a second admin router,
+// every other request of the burst goes to it.
+func testPasswordBurst(t *testing.T, rg *tokenRig, second http.Handler, route string, addr func(int) string, size, limit int) {
 	u, session := rg.user("admin")
 	logs := captureStampedLogs(t)
 
-	codes := burst(rg, size, addr, func(int) tokenCall {
+	codes := burst(rg, size, addr, func(i int) tokenCall {
 		creds := map[string]any{"email": u.Email, "password": "wrong-password"}
+		var c tokenCall
 		switch route {
 		case "login":
-			return tokenCall{method: http.MethodPost, path: "/api/admin/auth/login", body: creds}
+			c = tokenCall{method: http.MethodPost, path: "/api/admin/auth/login", body: creds}
 		case "token":
 			return tokenCall{method: http.MethodPost, path: "/api/v1/auth/token", body: creds, router: rg.api}
 		default:
-			return tokenCall{method: http.MethodPost, path: "/api/admin/admin-tokens", bearer: session,
+			c = tokenCall{method: http.MethodPost, path: "/api/admin/admin-tokens", bearer: session,
 				body: adminTokenBody(map[string]any{"password": "wrong-password"})}
 		}
+		if second != nil && i%2 == 1 {
+			c.router = second
+		}
+		return c
 	})
 
 	var reached int
@@ -206,7 +253,6 @@ func testPasswordBurst(t *testing.T, backend, route string, addr func(int) strin
 // Concurrent step-ups of one account with the right password all pass when
 // one process serves them. An attempt still being checked is not a failure,
 // so a burst larger than the limit must not refuse the ones after the limit.
-// The wait covers the attempts in one process only, on either backend.
 func TestStepUpPassword_ConcurrentCorrectPasswordsAllPass(t *testing.T) {
 	size := DefaultMaxFailedAttempts + 1
 	for _, backend := range lockoutBackends {
@@ -221,6 +267,47 @@ func TestStepUpPassword_ConcurrentCorrectPasswordsAllPass(t *testing.T) {
 			assert.Equal(t, map[int]int{http.StatusCreated: size}, codes)
 		})
 	}
+}
+
+// A step-up with the right password waits for a check still in flight on
+// another replica and passes once that check gives its reservation back.
+// Everything the other replica holds is in the shared backend: the step-up
+// count is full, and one of its reservations belongs to a check another
+// lockout over the same backend has in flight.
+func TestStepUpPassword_WaitsForAnotherReplicasCheckInFlight(t *testing.T) {
+	backend := newSharedLockoutBackend()
+	rg := newLockoutRigOver(t, []RouterOption{WithLockoutBackend(backend)})
+	u, session := rg.user("admin")
+
+	ctx := context.Background()
+	other := NewSharedLockout(backend, DefaultLockoutWindow)
+	account := credentialAttemptKey(u)
+	stepUps := stepUpAttemptKey(account)
+	var inFlight Reservation
+	for range DefaultMaxFailedAttempts {
+		r, ok, err := other.ReserveAttempt(ctx, stepUps, DefaultMaxFailedAttempts)
+		require.NoError(t, err)
+		require.True(t, ok)
+		inFlight = r
+	}
+	_, err := other.AddInFlight(ctx, account, 1)
+	require.NoError(t, err)
+
+	done := make(chan int, 1)
+	go func() {
+		done <- rg.do(tokenCall{method: http.MethodPost, path: "/api/admin/admin-tokens", bearer: session,
+			body: adminTokenBody(map[string]any{"password": tokenTestPassword})}).Code
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("the step-up answered %d while a check was still in flight", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	require.NoError(t, other.ReleaseAttempt(ctx, stepUps, inFlight))
+	_, err = other.AddInFlight(ctx, account, -1)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusCreated, <-done)
 }
 
 // wrongTOTPCode returns a six digit code that no step near now accepts for

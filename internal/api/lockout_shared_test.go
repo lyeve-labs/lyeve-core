@@ -412,3 +412,87 @@ func TestAuthHandler_WithSharedLockoutBackendNilKeepsInProcess(t *testing.T) {
 	_, ok = h.mfaLockoutChecker.(processMFALockout)
 	assert.True(t, ok)
 }
+
+// The shared count of checks in flight expires a fixed time after the move
+// that created it. Later moves keep that expiry, so a count a check left
+// behind cannot be kept alive by the attempts that follow it, and a move
+// down from a request that has ended still lands.
+func TestSharedLockout_InFlightCountKeepsItsFirstExpiry(t *testing.T) {
+	backend := auth.NewMemoryBackend()
+	l := NewSharedLockout(backend, 0)
+	key := uuid.New()
+	stored := func() windowState {
+		raw, err := backend.Get(context.Background(), sharedLockoutKeyspace+"flight:"+key.String())
+		require.NoError(t, err)
+		st, ok := decodeWindowState(raw)
+		require.True(t, ok, "stored value %q", raw)
+		return st
+	}
+
+	n, err := l.AddInFlight(context.Background(), key, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	first := stored()
+	assert.InDelta(t, time.Now().Add(flightTTL).UnixNano(), first.start, float64(time.Second))
+
+	time.Sleep(2 * time.Millisecond)
+	_, err = l.AddInFlight(context.Background(), key, 1)
+	require.NoError(t, err)
+	assert.Equal(t, first.start, stored().start, "a later move changed the expiry")
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	h := &AuthHandler{}
+	n, ok := h.moveInFlight(ended, l, uuid.New(), key, -1)
+	assert.True(t, ok)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, windowState{count: 1, start: first.start}, stored())
+}
+
+// losingCASBackend is the in-memory backend whose next lose compare-and-sets
+// fail as lost races.
+type losingCASBackend struct {
+	*auth.MemoryBackend
+	lose atomic.Int64
+}
+
+func (b *losingCASBackend) CompareAndSet(ctx context.Context, key string, oldVal, newVal []byte, ttl time.Duration) error {
+	if b.lose.Add(-1) >= 0 {
+		return auth.ErrCASFailed
+	}
+	return b.MemoryBackend.CompareAndSet(ctx, key, oldVal, newVal, ttl)
+}
+
+// A check leaves flight even when its move loses more compare-and-sets than
+// a move into flight may retry, because a lost move out would hold the count
+// up for every step-up until it expires. A move out that never wins ends with
+// its timeout instead of retrying for good.
+func TestSharedLockout_MoveOutOfFlightRetriesUntilItsTimeout(t *testing.T) {
+	ctx := context.Background()
+	backend := &losingCASBackend{MemoryBackend: auth.NewMemoryBackend()}
+	l := NewSharedLockout(backend, 0)
+	h := &AuthHandler{}
+	key := uuid.New()
+
+	_, err := l.AddInFlight(ctx, key, 1)
+	require.NoError(t, err)
+	backend.lose.Store(2 * maxCounterCASAttempts)
+	n, ok := h.moveInFlight(ctx, l, uuid.New(), key, -1)
+	require.True(t, ok, "a move out of flight gave up after losing %d compare-and-sets", 2*maxCounterCASAttempts)
+	assert.Equal(t, 0, n)
+
+	_, err = l.AddInFlight(ctx, key, 1)
+	require.NoError(t, err)
+	backend.lose.Store(1 << 62)
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := h.moveInFlight(ctx, l, uuid.New(), key, -1)
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		assert.False(t, ok, "a move out of flight won a compare-and-set that always loses")
+	case <-time.After(2 * flightSettleTimeout):
+		t.Fatalf("a move out of flight that never wins was still retrying after %s", 2*flightSettleTimeout)
+	}
+}
