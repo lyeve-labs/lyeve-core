@@ -1640,7 +1640,8 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 	return items, rows.Err()
 }
 
-// BulkInsert inserts multiple rows in a single transaction.
+// BulkInsert inserts multiple rows in a single transaction, in multi-row
+// statements rather than one per row (see insertBatch).
 // Returns the inserted records. If any row fails the whole batch is rolled back.
 // A relation in any row that names no row of the caller's tenant refuses the
 // whole batch before a row is written.
@@ -1670,62 +1671,28 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 		}
 	}
 
-	isPG := s.pool.Engine() == "postgres"
-	tenantID := tenant.ID(ctx)
-	tenantCol := dialect.Must(s.pool.Engine()).QuoteIdentifier(TenantColumnName)
 	var results []*domain.Content
 	err = s.inTransactionChecked(ctx, values, func(ctx context.Context) error {
-		results = make([]*domain.Content, 0, len(items))
-		for i, data := range items {
-			cols, args, err := buildInsert(sc, data, dialect.Must(s.pool.Engine()))
-			if err != nil {
-				return fmt.Errorf("bulk insert row: %w", err)
+		// Bound after the relation check, as each row was before, so a batch
+		// that fails both answers the relation refusal.
+		batch, err := newBulkBatch(s.pool.Engine(), sc, items)
+		if err != nil {
+			return err
+		}
+		written, err := s.insertBatch(ctx, sc, schemaName, table, batch)
+		if err != nil {
+			return err
+		}
+		results = make([]*domain.Content, len(items))
+		for i, id := range batch.ids {
+			c, ok := written[id]
+			if !ok {
+				return fmt.Errorf("bulk insert row %d: not read back", i)
 			}
-			cols = append([]string{tenantCol}, cols...)
-			args = append([]any{tenantID}, args...)
-			if isPG {
-				ph := placeholders(len(args))
-				row, qErr := s.pool.QueryRow(ctx,
-					fmt.Sprintf(`INSERT INTO %s AS r (%s) VALUES (%s) RETURNING %s`,
-						table, strings.Join(cols, ", "), ph, writtenRowColumns(s.pool.Engine(), sc)),
-					args...,
-				)
-				if qErr != nil {
-					return fmt.Errorf("bulk insert row: %w", qErr)
-				}
-				c, scanErr := scanWrittenRow(s.pool.Engine(), row, schemaName, sc)
-				if scanErr != nil {
-					return fmt.Errorf("bulk insert row scan: %w", scanErr)
-				}
-				if err := rels[i].apply(ctx, s, c.ID); err != nil {
-					return err
-				}
-				results = append(results, c)
-				continue
-			}
-			// MySQL / MSSQL: generate UUID in Go, INSERT with explicit id, then SELECT.
-			newID := uuid.New()
-			cols = append([]string{"id"}, cols...)
-			args = append([]any{newID}, args...)
-			ph := placeholders(len(args))
-			if _, execErr := s.pool.Exec(ctx,
-				fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, table, strings.Join(cols, ", "), ph),
-				args...,
-			); execErr != nil {
-				return fmt.Errorf("bulk insert row: %w", execErr)
-			}
-			row, qErr := s.pool.QueryRow(ctx, writtenRowSelect(s.pool.Engine(), sc, table), newID, tenantID)
-			if qErr != nil {
-				return fmt.Errorf("bulk insert row select: %w", qErr)
-			}
-			result, scanErr := scanWrittenRow(s.pool.Engine(), row, schemaName, sc)
-			if scanErr != nil {
-				return fmt.Errorf("bulk insert row select: %w", scanErr)
-			}
-			if err := rels[i].apply(ctx, s, newID); err != nil {
+			if err := rels[i].apply(ctx, s, id); err != nil {
 				return err
 			}
-			results = append(results, result)
+			results[i] = c
 		}
 		return nil
 	})

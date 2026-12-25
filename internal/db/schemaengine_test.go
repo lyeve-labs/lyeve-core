@@ -34,7 +34,7 @@ var (
 	registries   = map[db.DB]*testRegistry{}
 )
 
-func newTestRegistry(t *testing.T, pool db.DB) *testRegistry {
+func newTestRegistry(t testing.TB, pool db.DB) *testRegistry {
 	t.Helper()
 	registriesMu.Lock()
 	defer registriesMu.Unlock()
