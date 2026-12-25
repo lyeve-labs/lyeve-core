@@ -553,6 +553,16 @@ func (b subscriberNamingBus) Subscribe(schema string, event EventType, handler E
 	})
 }
 
+func (b subscriberNamingBus) On(event string, handler SystemEventHandler) Subscription {
+	name := b.name
+	return b.HookBus.On(event, func(ctx context.Context, e HookEvent) error {
+		if err := handler(ctx, e); err != nil {
+			return subscriberError{plugin: name, err: err}
+		}
+		return nil
+	})
+}
+
 // subscriberError is a subscriber's error with the name of the plugin that
 // subscribed. Its text is the subscriber's own, so a publisher that shows or
 // matches the error sees what the subscriber returned.
@@ -1608,7 +1618,7 @@ const EventLicenseChanged = "license.changed"
 
 func (d deniedHookBus) On(event string, handler SystemEventHandler) Subscription {
 	if event == EventLicenseChanged {
-		return d.host.inner.Hooks().On(event, handler)
+		return subscriberNamingBus{HookBus: d.host.inner.Hooks(), name: d.host.name}.On(event, handler)
 	}
 	d.host.warnDenied("Hooks.On", event, CapHooks)
 	return deniedSubscription{}

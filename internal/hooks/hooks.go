@@ -242,8 +242,14 @@ func (r *Registry) UnregisterSystem(token string) {
 	}
 }
 
-// RunSystem fires all handlers registered for the named system event.
-// Returns the first error encountered. Remaining handlers are not executed.
+// RunSystem fires every handler registered for the named system event, in
+// the order they were registered.
+//
+// No system event can be refused, because each one reports a change that has
+// already happened, such as a new license. So each handler runs whatever an
+// earlier one returned. Otherwise one plugin's failure would leave every later
+// plugin on its old gates and skip the runtime's route refresh, which runs
+// last. Each failure is logged, and RunSystem returns them joined.
 func (r *Registry) RunSystem(ctx context.Context, event string, data map[string]any) error {
 	r.sysMu.RLock()
 	handlers := r.sysHandlers[event]
@@ -269,12 +275,17 @@ func (r *Registry) RunSystem(ctx context.Context, event string, data map[string]
 	// A handler is not the plugin whose request published the event, as a
 	// subscriber in Run is not.
 	ctx = core.WithoutContentWriterPlugin(ctx)
+	var failed []error
 	for _, fn := range all {
-		if err := fn(ctx, data); err != nil {
-			return fmt.Errorf("system event %s: %w", event, err)
+		err := fn(ctx, data)
+		if err == nil {
+			continue
 		}
+		err = fmt.Errorf("system event %s: %w", event, err)
+		r.warnFailure(ctx, event, "", err)
+		failed = append(failed, err)
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // parseCompoundToken splits "publicID.ownerSecret" into its components.
@@ -336,17 +347,17 @@ func (r *Registry) Run(ctx context.Context, event Event) error {
 		if refusable {
 			return err
 		}
-		r.warnFailure(ctx, event, err)
+		r.warnFailure(ctx, string(event.Type), event.Schema, err)
 		failed = append(failed, err)
 	}
 	return errors.Join(failed...)
 }
 
 // failureLogEvery spaces the warnings one plugin's failing subscribers log
-// for one event type, so a subscriber failing on every write logs one line
-// per interval with the count. The count held back is written only with the
-// next failure after the interval, so failures that stop inside an interval
-// are never counted in a line.
+// for one event, so a subscriber failing on every write logs one line per
+// interval with the count. The count held back is written with the next
+// failure after the interval, so failures that stop inside an interval are
+// written only when a later one arrives.
 const failureLogEvery = 10 * time.Second
 
 // failureLog is when a plugin's failures on one event type were last logged,
@@ -359,14 +370,15 @@ type failureLog struct {
 // warnFailure logs a subscriber's failure on an event that already happened,
 // naming the plugin that subscribed, or "engine" for the engine's own. The
 // name goes under its own key, because the log handler sets "plugin" to the
-// plugin whose request is running, which is the publisher.
-func (r *Registry) warnFailure(ctx context.Context, event Event, err error) {
+// plugin whose request is running, which is the publisher. A system event has
+// no schema, so it passes an empty one.
+func (r *Registry) warnFailure(ctx context.Context, event, schema string, err error) {
 	plugin := "engine"
 	var named interface{ SubscriberPlugin() string }
 	if errors.As(err, &named) {
 		plugin = named.SubscriberPlugin()
 	}
-	k := plugin + "\x00" + string(event.Type)
+	k := plugin + "\x00" + event
 	now := time.Now()
 
 	r.failMu.Lock()
@@ -389,8 +401,8 @@ func (r *Registry) warnFailure(ctx context.Context, event Event, err error) {
 
 	slog.WarnContext(ctx, "hooks: subscriber failed on an event that already happened",
 		"subscriber", plugin,
-		"event", event.Type,
-		"schema", event.Schema,
+		"event", event,
+		"schema", schema,
 		"failed", failed,
 		"err", err,
 	)
