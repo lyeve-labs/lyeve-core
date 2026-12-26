@@ -432,6 +432,12 @@ func (s *UserStore) UpdateRoles(ctx context.Context, id uuid.UUID, roles []strin
 	if sameRoles(current.Roles, roles) {
 		return current, nil
 	}
+	return s.changeRoles(ctx, id, roles)
+}
+
+// changeRoles is UpdateRoles for a caller that has read the account and knows
+// roles differ from the ones it holds.
+func (s *UserStore) changeRoles(ctx context.Context, id uuid.UUID, roles []string) (*domain.User, error) {
 	rolesArg, err := encodeStringArray(s.pool.Engine(), roles)
 	if err != nil {
 		return nil, fmt.Errorf("update roles: encode roles: %w", err)
@@ -626,7 +632,7 @@ func (s *UserStore) EnsureExternalUser(ctx context.Context, id uuid.UUID, provid
 		return nil, fmt.Errorf("ensure external user: account is no longer the issuer's: %w", domain.ErrConflict)
 	}
 	if !sameRoles(u.Roles, roles) {
-		if u, err = s.UpdateRoles(ctx, id, roles); err != nil {
+		if u, err = s.changeRoles(ctx, id, roles); err != nil {
 			return nil, fmt.Errorf("ensure external user: %w", err)
 		}
 	}
