@@ -65,6 +65,7 @@ func (s *ContentStore) Aggregate(ctx context.Context, schemaName string, q ListQ
 	}
 	out := &ContentCount{Groups: []ContentGroup{}}
 	if groupBy == "" {
+		// listWhere always binds a limit and an offset, so the one row is paged.
 		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination, args...)
 		if err != nil {
 			return nil, fmt.Errorf("content count %s: %w", table, err)
@@ -123,13 +124,13 @@ func groupField(sc *domain.Schema, name string) (domain.SchemaField, bool) {
 // with the value as v, and the columns of that selection it groups and
 // orders by.
 //
-// Text groups by its exact characters. MySQL and SQL Server compare it
-// without regard to case and accents, so Open and open would be one group
-// there and two on PostgreSQL. SQL Server also pads the shorter of two values
-// with spaces under every collation, so there the length is a key too. A text
-// column that holds the empty string has no value, as the empty filter reads
-// it. SQL Server orders a UNIQUEIDENTIFIER by its last bytes first, so a key
-// is read as text.
+// Text groups by its exact characters. MySQL compares it without regard to
+// case and accents, and SQL Server's default collation without regard to case,
+// so Open and open would be one group there and two on PostgreSQL. SQL Server
+// also pads the shorter of two values with spaces under every collation, so
+// there the length is a key too. A text column that holds the empty string has
+// no value, as the empty filter reads it. SQL Server orders a UNIQUEIDENTIFIER
+// by its last bytes first, so a key is read as text.
 func groupKey(engine string, f domain.SchemaField, col string) (selected, keys string) {
 	switch {
 	case TextField(f.FieldType):
