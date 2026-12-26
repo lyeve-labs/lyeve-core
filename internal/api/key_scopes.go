@@ -39,6 +39,7 @@ var kernelKeyRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/api/v1/schemas/{name}"},
 	{http.MethodGet, "/api/v1/content/{schema}"},
 	{http.MethodGet, "/api/v1/content/{schema}/cursor"},
+	{http.MethodGet, "/api/v1/content/{schema}/aggregate"},
 	{http.MethodGet, "/api/v1/content/{schema}/stream"},
 	{http.MethodGet, "/api/v1/content/{schema}/{id}"},
 	{http.MethodGet, "/api/v1/content/{schema}/{id}/relations/{field}"},

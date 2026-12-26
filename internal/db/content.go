@@ -649,7 +649,7 @@ func (s *ContentStore) List(ctx context.Context, schemaName string, limit, offse
 // q.Rows covers are listed. User-defined field values are returned inside
 // Content.Data.
 func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQuery) ([]*domain.Content, error) {
-	limit, offset, filters := q.Limit, q.Offset, q.Filters
+	limit, offset := q.Limit, q.Offset
 	// limit<=0 means "no rows" per the pagination contract. MSSQL rejects
 	// FETCH NEXT 0 ROWS ONLY, so short-circuit before building the query.
 	if limit <= 0 {
@@ -661,33 +661,13 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// came by. A filtered or sorted list also keys each value as the column
 	// compares it (10 and 10.00 on a decimal field are one entry) and names
 	// only a sort the schema allows.
-	var (
-		sc     *domain.Schema
-		table  string
-		err    error
-		ranges map[string]ListRange
-		paths  []pathCondition
-	)
-	if sc, table, err = s.table(ctx, schemaName); err != nil {
+	sc, table, err := s.table(ctx, schemaName)
+	if err != nil {
 		return nil, err
 	}
-	if len(filters) > 0 || len(q.Ranges) > 0 || len(q.Conditions) > 0 || q.Sort.Column != "" {
-		if filters, err = typedFilters(sc, filters); err != nil {
-			return nil, err
-		}
-		if ranges, err = typedRanges(sc, q.Ranges); err != nil {
-			return nil, err
-		}
-		if q.Conditions, paths, err = s.pathConditions(ctx, schemaName, sc, q.Conditions, q.PathGate); err != nil {
-			return nil, err
-		}
-		if q.Conditions, err = typedConditions(sc, q.Conditions); err != nil {
-			return nil, err
-		}
-		if _, err = orderedField(sc, q.Sort.Column); err != nil {
-			return nil, err
-		}
-		q.Filters, q.Ranges = filters, ranges
+	var paths []pathCondition
+	if q, paths, err = s.typedQuery(ctx, schemaName, sc, q); err != nil {
+		return nil, err
 	}
 
 	// Cache read. A list with a path is never cached: it reads rows of other
@@ -712,76 +692,11 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	}
 
 	plan := s.listPlanFor(tenantID, schemaName, sc)
-	for key := range filters {
-		if !plan.allowed[key] {
-			return nil, fmt.Errorf("%w: unknown filter key %q", domain.ErrBadRequest, key)
-		}
+	where, args, err := s.listWhere(ctx, plan, table, q, paths)
+	if err != nil {
+		return nil, err
 	}
-
 	d := plan.dialect
-	// $1=tenant, $2=limit, $3=offset; filter clauses start at $4.
-	args := []any{tenantID, limit, offset}
-	whereClauses := []string{plan.tenantClause}
-	if sc.WithSoftDelete {
-		whereClauses = append(whereClauses, "deleted_at IS NULL")
-	}
-	// Default to published content unless caller explicitly sets _status in filters.
-	if sc.WithDraftPublish {
-		if _, hasStatus := filters["_status"]; !hasStatus {
-			whereClauses = append(whereClauses, "(_status = 'published' OR _status IS NULL)")
-		}
-	}
-	// The keys go in sorted order, so one set of filters is one statement
-	// text however the map is walked. The statement caches on the
-	// connection and the plan caches on the server match by that text.
-	i := 4
-	for _, col := range slices.Sorted(maps.Keys(filters)) {
-		// col is allowlist-validated above. Quote so reserved-word field names
-		// (e.g. "order") don't break the query.
-		whereClauses = append(whereClauses, fmt.Sprintf("%s = %s", d.QuoteIdentifier(col), filterParam(s.pool.Engine(), sc, col, i)))
-		args = append(args, filters[col])
-
-		i++
-	}
-	for _, col := range slices.Sorted(maps.Keys(ranges)) {
-		bound := ranges[col]
-		for _, b := range []struct {
-			op string
-			v  any
-		}{{">=", bound.GTE}, {"<=", bound.LTE}, {">", bound.GT}, {"<", bound.LT}} {
-			if b.v == nil {
-				continue
-			}
-			whereClauses = append(whereClauses, fmt.Sprintf("r.%s %s %s", d.QuoteIdentifier(col), b.op, filterParam(s.pool.Engine(), sc, col, i)))
-			args = append(args, b.v)
-			i++
-		}
-	}
-	for _, c := range q.Conditions {
-		clause, cargs, err := conditionClause(s.pool.Engine(), sc, c, i)
-		if err != nil {
-			return nil, err
-		}
-		whereClauses = append(whereClauses, clause)
-		args = append(args, cargs...)
-		i += len(cargs)
-	}
-	for _, p := range paths {
-		clause, pargs, err := s.pathClause(ctx, p, i)
-		if err != nil {
-			return nil, err
-		}
-		whereClauses = append(whereClauses, clause)
-		args = append(args, pargs...)
-		i += len(pargs)
-	}
-	where := ""
-	if len(whereClauses) > 0 {
-		where = "WHERE " + strings.Join(whereClauses, " AND ")
-	}
-	reached, rargs := s.listReachWhere(ctx, q.Rows, table, i)
-	where += reached
-	args = append(args, rargs...)
 	orderBy, pageOrder := "created_at DESC, id DESC", "r.created_at DESC, r.id DESC"
 	if q.Sort.Column != "" {
 		orderBy = q.Sort.orderBy(d)
@@ -855,6 +770,116 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 		s.fillList(ctx, key, items, gen)
 	}
 	return items, nil
+}
+
+// typedQuery answers q with each value it binds parsed by the type of the
+// field it names, and its conditions on related entries apart. A query that
+// binds nothing and sorts by nothing comes back as it is.
+func (s *ContentStore) typedQuery(ctx context.Context, schemaName string, sc *domain.Schema, q ListQuery) (ListQuery, []pathCondition, error) {
+	if len(q.Filters) == 0 && len(q.Ranges) == 0 && len(q.Conditions) == 0 && q.Sort.Column == "" {
+		return q, nil, nil
+	}
+	var (
+		paths []pathCondition
+		err   error
+	)
+	if q.Filters, err = typedFilters(sc, q.Filters); err != nil {
+		return q, nil, err
+	}
+	if q.Ranges, err = typedRanges(sc, q.Ranges); err != nil {
+		return q, nil, err
+	}
+	if q.Conditions, paths, err = s.pathConditions(ctx, schemaName, sc, q.Conditions, q.PathGate); err != nil {
+		return q, nil, err
+	}
+	if q.Conditions, err = typedConditions(sc, q.Conditions); err != nil {
+		return q, nil, err
+	}
+	_, err = orderedField(sc, q.Sort.Column)
+	return q, paths, err
+}
+
+// listWhere answers the WHERE clause of a read of table under the alias r
+// that takes q, as typedQuery answered it, and the arguments the statement
+// binds. The clause holds the rows to the tenant, to the ones not deleted, to
+// the published ones unless a filter names a status, to every filter, range
+// and condition of q, and to the rows q.Rows covers. A list and a count of
+// the same rows both read through it, so they agree.
+//
+// The first three arguments are the tenant, the limit and the offset, which
+// plan.pagination reads, so the statement has to end with it.
+func (s *ContentStore) listWhere(ctx context.Context, plan *listPlan, table string, q ListQuery, paths []pathCondition) (string, []any, error) {
+	for key := range q.Filters {
+		if !plan.allowed[key] {
+			return "", nil, fmt.Errorf("%w: unknown filter key %q", domain.ErrBadRequest, key)
+		}
+	}
+
+	d, sc := plan.dialect, plan.sc
+	// $1=tenant, $2=limit, $3=offset; filter clauses start at $4.
+	args := []any{tenant.ID(ctx), q.Limit, q.Offset}
+	whereClauses := []string{plan.tenantClause}
+	if sc.WithSoftDelete {
+		whereClauses = append(whereClauses, "deleted_at IS NULL")
+	}
+	// Default to published content unless caller explicitly sets _status in filters.
+	if sc.WithDraftPublish {
+		if _, hasStatus := q.Filters["_status"]; !hasStatus {
+			whereClauses = append(whereClauses, "(_status = 'published' OR _status IS NULL)")
+		}
+	}
+	// The keys go in sorted order, so one set of filters is one statement
+	// text however the map is walked. The statement caches on the
+	// connection and the plan caches on the server match by that text.
+	i := 4
+	for _, col := range slices.Sorted(maps.Keys(q.Filters)) {
+		// col is allowlist-validated above. Quote so reserved-word field names
+		// (e.g. "order") don't break the query.
+		whereClauses = append(whereClauses, fmt.Sprintf("%s = %s", d.QuoteIdentifier(col), filterParam(s.pool.Engine(), sc, col, i)))
+		args = append(args, q.Filters[col])
+
+		i++
+	}
+	for _, col := range slices.Sorted(maps.Keys(q.Ranges)) {
+		bound := q.Ranges[col]
+		for _, b := range []struct {
+			op string
+			v  any
+		}{{">=", bound.GTE}, {"<=", bound.LTE}, {">", bound.GT}, {"<", bound.LT}} {
+			if b.v == nil {
+				continue
+			}
+			whereClauses = append(whereClauses, fmt.Sprintf("r.%s %s %s", d.QuoteIdentifier(col), b.op, filterParam(s.pool.Engine(), sc, col, i)))
+			args = append(args, b.v)
+			i++
+		}
+	}
+	for _, c := range q.Conditions {
+		clause, cargs, err := conditionClause(s.pool.Engine(), sc, c, i)
+		if err != nil {
+			return "", nil, err
+		}
+		whereClauses = append(whereClauses, clause)
+		args = append(args, cargs...)
+		i += len(cargs)
+	}
+	for _, p := range paths {
+		clause, pargs, err := s.pathClause(ctx, p, i)
+		if err != nil {
+			return "", nil, err
+		}
+		whereClauses = append(whereClauses, clause)
+		args = append(args, pargs...)
+		i += len(pargs)
+	}
+	where := ""
+	if len(whereClauses) > 0 {
+		where = "WHERE " + strings.Join(whereClauses, " AND ")
+	}
+	reached, rargs := s.listReachWhere(ctx, q.Rows, table, i)
+	where += reached
+	args = append(args, rargs...)
+	return where, args, nil
 }
 
 // listPlan is the part of a list query that follows from the schema

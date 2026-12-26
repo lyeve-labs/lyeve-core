@@ -96,6 +96,7 @@ func keyRouter(fx schemaContentFixture, keys map[string]*core.AuthClaims) http.H
 	r.Use(apimw.RequireScoped)
 	r.Get("/api/v1/content/{schema}", fx.content.List)
 	r.Get("/api/v1/content/{schema}/cursor", fx.content.ListCursor)
+	r.Get("/api/v1/content/{schema}/aggregate", fx.content.Aggregate)
 	r.Get("/api/v1/content/{schema}/{id}", fx.content.Get)
 	r.Get("/api/v1/content/{schema}/{id}/revisions", fx.content.ListRevisions)
 	r.Get("/api/v1/content/{schema}/{id}/relations/{field}", fx.content.ListRelations)

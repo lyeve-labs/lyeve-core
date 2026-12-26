@@ -1351,6 +1351,7 @@ func engineOwnedRoutes(prefix string) map[string]struct{} {
 			"GET /api/v1/delivery/{schema}/{id}",
 			"GET /api/v1/content/{schema}",
 			"GET /api/v1/content/{schema}/cursor",
+			"GET /api/v1/content/{schema}/aggregate",
 			"GET /api/v1/content/{schema}/stream",
 			"GET /api/v1/content/{schema}/{id}",
 			"GET /api/v1/content/{schema}/{id}/relations/{field}",

@@ -2505,7 +2505,7 @@ body (json, newline):
             }
           },
           {
-            "description": "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a\u0026filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.",
+            "description": "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a\u0026filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. A text filter compares by the database's collation, so on MySQL and SQL Server it can match a value that differs in case, where group_by on the count route compares the exact value. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.",
             "explode": true,
             "in": "query",
             "name": "filters",
@@ -2650,6 +2650,126 @@ body (json, newline):
           "admin",
           "super_admin"
         ]
+      }
+    },
+    "/api/v1/content/{schema}/aggregate": {
+      "get": {
+        "description": "Counts the records the list serves this caller for the same filters, as a whole and, with group_by, for each value of one field.",
+        "operationId": "countContent",
+        "parameters": [
+          {
+            "description": "Content type name, as listed by GET /api/v1/schemas.",
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The field to count each value of: a text field with options, a boolean field, or a belongs_to relation, by its name or its key column. Text groups by its exact value, while a filter compares by the database's collation, so a filter on one option can match entries of more than one group. Any other field answers 422, and one a field mask hides from this caller answers 403. Without it groups is empty.",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a\u0026filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. A text filter compares by the database's collation, so on MySQL and SQL Server it can match a value that differs in case, where group_by on the count route compares the exact value. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.",
+            "explode": true,
+            "in": "query",
+            "name": "filters",
+            "required": false,
+            "schema": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "style": "deepObject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "count": {
+                      "description": "Every record that matches the filters, the ones in groups left out included",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "groups": {
+                      "description": "The largest count first, then in value order",
+                      "items": {
+                        "properties": {
+                          "count": {
+                            "description": "The records that hold the value",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "value": {
+                            "description": "The option, true or false, or the related record's id. Null counts the records with no value.",
+                            "type": [
+                              "string",
+                              "boolean",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "value",
+                          "count"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 200,
+                      "type": "array"
+                    },
+                    "more": {
+                      "description": "True when the records hold more values than groups lists",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "groups",
+                    "more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The counts"
+          },
+          "400": {
+            "description": "A query parameter that cannot be read"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "A filter or group_by names a field this caller may not read"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Records do not group by the field group_by names"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Count records",
+        "tags": [
+          "Content API / Content"
+        ],
+        "x-effect": "read"
       }
     },
     "/api/v1/content/{schema}/bulk": {
@@ -4985,7 +5105,7 @@ body (json, newline):
             }
           },
           {
-            "description": "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a\u0026filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.",
+            "description": "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a\u0026filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. A text filter compares by the database's collation, so on MySQL and SQL Server it can match a value that differs in case, where group_by on the count route compares the exact value. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.",
             "explode": true,
             "in": "query",
             "name": "filters",
@@ -5130,6 +5250,126 @@ body (json, newline):
           "admin",
           "super_admin"
         ]
+      }
+    },
+    "/api/v1/content/{schema}/aggregate": {
+      "get": {
+        "description": "Counts the records the list serves this caller for the same filters, as a whole and, with group_by, for each value of one field.",
+        "operationId": "countContent",
+        "parameters": [
+          {
+            "description": "Content type name, as listed by GET /api/v1/schemas.",
+            "in": "path",
+            "name": "schema",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The field to count each value of: a text field with options, a boolean field, or a belongs_to relation, by its name or its key column. Text groups by its exact value, while a filter compares by the database's collation, so a filter on one option can match entries of more than one group. Any other field answers 422, and one a field mask hides from this caller answers 403. Without it groups is empty.",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a\u0026filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. A text filter compares by the database's collation, so on MySQL and SQL Server it can match a value that differs in case, where group_by on the count route compares the exact value. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.",
+            "explode": true,
+            "in": "query",
+            "name": "filters",
+            "required": false,
+            "schema": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "style": "deepObject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "count": {
+                      "description": "Every record that matches the filters, the ones in groups left out included",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "groups": {
+                      "description": "The largest count first, then in value order",
+                      "items": {
+                        "properties": {
+                          "count": {
+                            "description": "The records that hold the value",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "value": {
+                            "description": "The option, true or false, or the related record's id. Null counts the records with no value.",
+                            "type": [
+                              "string",
+                              "boolean",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "value",
+                          "count"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 200,
+                      "type": "array"
+                    },
+                    "more": {
+                      "description": "True when the records hold more values than groups lists",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "groups",
+                    "more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The counts"
+          },
+          "400": {
+            "description": "A query parameter that cannot be read"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "A filter or group_by names a field this caller may not read"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Records do not group by the field group_by names"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Count records",
+        "tags": [
+          "Content API / Content"
+        ],
+        "x-effect": "read"
       }
     },
     "/api/v1/content/{schema}/bulk": {
