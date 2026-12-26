@@ -280,6 +280,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 			// Content a shared cache may keep is served on /delivery above.
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}", contentHandler.List)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/cursor", contentHandler.ListCursor)
+			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/aggregate", contentHandler.Aggregate)
 			// Stream: no cache policy (SSE, chunked transfer).
 			r.Get("/content/{schema}/stream", contentHandler.Stream)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/{id}", contentHandler.Get)

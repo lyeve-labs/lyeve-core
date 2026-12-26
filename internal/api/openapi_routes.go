@@ -152,6 +152,19 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 			Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": map[string]any{"description": "The sort names a field this caller may not read"}, "404": err404, "503": err503Locale},
 		},
 	}
+	paths[base+"/aggregate"] = openAPIPath{
+		"get": {
+			Tags: []string{tag}, Summary: "Count records", Description: "Counts the records the list serves this caller for the same filters, as a whole and, with group_by, for each value of one field.", Security: bearer,
+			Parameters: []openAPIParameter{schema,
+				{Name: "group_by", In: "query", Description: "The field to count each value of: a text field with options, a boolean field, or a belongs_to relation, by its name or its key column. Any other field answers 422, and one a field mask hides from this caller answers 403. Without it groups is empty.", Schema: map[string]any{"type": "string"}},
+				filters},
+			Responses: map[string]any{
+				"200": openAPIResponse{Description: "The counts", Content: map[string]openAPIMediaType{"application/json": {Schema: contentCountSchema()}}},
+				"400": err400, "401": err401, "403": map[string]any{"description": "A filter or group_by names a field this caller may not read"}, "404": err404,
+				"422": map[string]any{"description": "Records do not group by the field group_by names"},
+			},
+		},
+	}
 	paths[base+"/stream"] = openAPIPath{
 		"get": {
 			Tags: []string{tag}, Summary: "Stream changes to the content type", Description: contentStreamDescription(), Security: bearer,
@@ -249,6 +262,7 @@ var engineOperations = []engineOperation{
 	{"get", "/api/v1/content/{schema}", "listContent", core.EffectRead},
 	{"post", "/api/v1/content/{schema}", "createContent", core.EffectWrite},
 	{"get", "/api/v1/content/{schema}/cursor", "listContentByCursor", core.EffectRead},
+	{"get", "/api/v1/content/{schema}/aggregate", "countContent", core.EffectRead},
 	{"get", "/api/v1/content/{schema}/stream", "streamContentChanges", core.EffectRead},
 	{"post", "/api/v1/content/{schema}/bulk", "createContentInBulk", core.EffectWrite},
 	{"get", "/api/v1/content/{schema}/{id}", "getContent", core.EffectRead},
@@ -380,6 +394,33 @@ func contentStreamDescription() string {
 		"The route takes no query parameters.\n\n" +
 		"A record created in posts arrives as " +
 		"`data: {\"data\":{\"id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"title\":\"Hello\"},\"event\":\"" + string(hooks.AfterCreate) + "\",\"schema\":\"posts\"}`."
+}
+
+// contentCountSchema is the answer of the count route.
+func contentCountSchema() map[string]any {
+	count := func(description string) map[string]any {
+		return map[string]any{"type": "integer", "minimum": 0, "description": description}
+	}
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"count", "groups", "more"},
+		"properties": map[string]any{
+			"count": count("Every record that matches the filters, the ones in groups left out included"),
+			"groups": map[string]any{
+				"type": "array", "maxItems": core.MaxContentGroups,
+				"description": "The largest count first, then in value order",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []string{"value", "count"},
+					"properties": map[string]any{
+						"value": map[string]any{"type": []string{"string", "boolean", "null"}, "description": "The option, true or false, or the related record's id. Null counts the records with no value."},
+						"count": count("The records that hold the value"),
+					},
+				},
+			},
+			"more": map[string]any{"type": "boolean", "description": "True when the records hold more values than groups lists"},
+		},
+	}
 }
 
 // contentStreamEventSchema describes one event of the change stream.

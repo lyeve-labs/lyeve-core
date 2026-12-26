@@ -56,25 +56,8 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ?filters[author_id]=uuid  ->  map[string]any{"author_id": "uuid"}
-	filters, err := parseFilters(r)
-	if err != nil {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
-		return
-	}
-	conds, ok := takeConditions(r.URL.Query(), filters)
+	filters, ranges, conds, ok := listFilters(w, r)
 	if !ok {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
-		return
-	}
-	ranges := takeRanges(filters)
-	if conds, ok = takePaths(filters, ranges, conds); !ok {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
-		return
-	}
-	if pathConditions(conds) > db.MaxPathConditions {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf(
-			"invalid query parameter: filters: a list takes at most %d conditions on a related entry's fields", db.MaxPathConditions))
 		return
 	}
 	sort, ok := parseListSort(r)
@@ -685,6 +668,33 @@ func (h *ContentHandler) refuseHiddenFilters(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	return true
+}
+
+// listFilters reads the filters of a list or a count of one, and answers 400
+// and returns false when they cannot be read.
+func listFilters(w http.ResponseWriter, r *http.Request) (map[string]any, map[string]db.ListRange, []db.ListCondition, bool) {
+	// ?filters[author_id]=uuid  ->  map[string]any{"author_id": "uuid"}
+	filters, err := parseFilters(r)
+	if err != nil {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
+		return nil, nil, nil, false
+	}
+	conds, ok := takeConditions(r.URL.Query(), filters)
+	if !ok {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
+		return nil, nil, nil, false
+	}
+	ranges := takeRanges(filters)
+	if conds, ok = takePaths(filters, ranges, conds); !ok {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
+		return nil, nil, nil, false
+	}
+	if pathConditions(conds) > db.MaxPathConditions {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf(
+			"invalid query parameter: filters: a list takes at most %d conditions on a related entry's fields", db.MaxPathConditions))
+		return nil, nil, nil, false
+	}
+	return filters, ranges, conds, true
 }
 
 // parseFilters reads ?filters[col]=val query params into a map.
