@@ -418,14 +418,27 @@ func (s *UserStore) ListMatching(ctx context.Context, q, role string, limit, off
 
 // UpdateRoles changes the roles of a user.
 // Uses Exec + GetByID instead of RETURNING for cross-dialect portability.
+//
+// A change bumps token_version in the same statement, so a session that
+// carries the old roles ends with the change rather than when its token
+// expires. Roles the account already holds are not written, and its sessions
+// stay. sessions_revoked_at is left alone: it refuses every trusted issuer
+// token minted before it, and one of those is what brings the new roles.
 func (s *UserStore) UpdateRoles(ctx context.Context, id uuid.UUID, roles []string) (*domain.User, error) {
+	current, err := s.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if sameRoles(current.Roles, roles) {
+		return current, nil
+	}
 	rolesArg, err := encodeStringArray(s.pool.Engine(), roles)
 	if err != nil {
 		return nil, fmt.Errorf("update roles: encode roles: %w", err)
 	}
 	// lyeve:cross-tenant sys_users a super admin route edits any tenant's account, and EnsureExternalUser checks the account's tenant before it calls this
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE sys_users SET roles = $2, updated_at = $3
+		UPDATE sys_users SET roles = $2, token_version = token_version + 1, updated_at = $3
 		WHERE id = $1`,
 		id, rolesArg, time.Now().UTC(),
 	)
