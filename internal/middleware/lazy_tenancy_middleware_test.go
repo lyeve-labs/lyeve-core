@@ -134,4 +134,5 @@ func testDSN() string {
 type noopTenancy struct{}
 
 func (n *noopTenancy) Apply(_ context.Context, _ *sql.Conn) error { return nil }
+func (n *noopTenancy) Tenant(context.Context) string              { return "" }
 func (n *noopTenancy) Reset(_ context.Context, _ *sql.Conn) error { return nil }

@@ -137,7 +137,8 @@ func TestDB_RoutesThroughLazyConn_Integration(t *testing.T) {
 
 // noopTenancy
 
-type noopTenancy struct{}
+type noopTenancy struct{ tenant string }
 
 func (n *noopTenancy) Apply(_ context.Context, _ *sql.Conn) error { return nil }
+func (n *noopTenancy) Tenant(context.Context) string              { return n.tenant }
 func (n *noopTenancy) Reset(_ context.Context, _ *sql.Conn) error { return nil }

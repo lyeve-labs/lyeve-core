@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -33,6 +36,11 @@ type Tenancy interface {
 	// Returns an error only when the tenant value is malformed or the isolation
 	// SQL fails.
 	Apply(ctx context.Context, conn *sql.Conn) error
+
+	// Tenant names the tenant Apply isolates a connection to under ctx, ""
+	// for none. Only the strategy knows it, because the function it resolves
+	// the tenant with is its own.
+	Tenant(ctx context.Context) string
 
 	// Reset clears tenant state on conn before returning it to the pool.
 	// Belt-and-braces: callers treat its error as a warning, so it cannot be
@@ -109,6 +117,14 @@ func (p *PostgresSchemaTenancy) Apply(ctx context.Context, conn *sql.Conn) error
 		return fmt.Errorf("postgres tenancy apply %q: %w", slug, err)
 	}
 	return nil
+}
+
+// Tenant implements Tenancy.
+func (p *PostgresSchemaTenancy) Tenant(ctx context.Context) string {
+	if p == nil || p.TenantIDFunc == nil {
+		return ""
+	}
+	return p.TenantIDFunc(ctx)
 }
 
 // Reset clears search_path on conn. Best-effort: the connection close path
@@ -420,6 +436,14 @@ func (m *MySQLDatabaseTenancy) logDenied(ctx context.Context, conn *sql.Conn, sl
 	logger.ErrorContext(ctx, msg, "tenant", slug, "grant", grant, "docs", DatabaseUserDocs, "err", err)
 }
 
+// Tenant implements Tenancy.
+func (m *MySQLDatabaseTenancy) Tenant(ctx context.Context) string {
+	if m == nil || m.TenantIDFunc == nil {
+		return ""
+	}
+	return m.TenantIDFunc(ctx)
+}
+
 // Reset restores the connection to DefaultDB so it is not tenant-bound when
 // returned to the pool.
 func (m *MySQLDatabaseTenancy) Reset(ctx context.Context, conn *sql.Conn) error {
@@ -511,6 +535,14 @@ func (m *MSSQLDatabaseTenancy) Apply(ctx context.Context, conn *sql.Conn) error 
 	return m.useDefaultDB(ctx, conn, "apply")
 }
 
+// Tenant implements Tenancy.
+func (m *MSSQLDatabaseTenancy) Tenant(ctx context.Context) string {
+	if m == nil || m.TenantIDFunc == nil {
+		return ""
+	}
+	return m.TenantIDFunc(ctx)
+}
+
 // Reset restores the connection to DefaultDB so it is not tenant-bound when
 // returned to the pool.
 func (m *MSSQLDatabaseTenancy) Reset(ctx context.Context, conn *sql.Conn) error {
@@ -534,21 +566,30 @@ func (m *MSSQLDatabaseTenancy) useDefaultDB(ctx context.Context, conn *sql.Conn,
 
 // Per-request connection plumbing.
 
-type tenantConnKey struct{}
-
 // WithTenantConn returns ctx carrying conn as the per-request tenant-isolated
 // connection. The DB wrapper's QueryRow/Query/Exec/Begin will use this conn
 // instead of pulling fresh ones from the pool, preserving the SET search_path
 // applied by the Tenancy strategy.
 func WithTenantConn(ctx context.Context, conn *sql.Conn) context.Context {
-	return context.WithValue(ctx, tenantConnKey{}, conn)
+	return WithLazyTenantConn(ctx, &LazyTenantConn{conn: conn, once: true})
 }
 
-// TenantConn returns the tenant connection stored on ctx, or nil if no
-// tenant scope is active. Exported so middleware and tests can introspect.
+// HoldTenantConn is WithTenantConn for a connection taken from pool that
+// tenancy has scoped to tenant. The context can lend it, as a request's own
+// can, and release resets it and gives it back to the pool.
+func HoldTenantConn(ctx context.Context, pool *sql.DB, tenancy Tenancy, tenant string, conn *sql.Conn) (held context.Context, release func()) {
+	lc := &LazyTenantConn{db: pool, tenancy: tenancy, tenant: tenant, scoped: true, conn: conn, once: true}
+	return WithLazyTenantConn(ctx, lc), func() { lc.Release(tenant) }
+}
+
+// TenantConn returns the tenant connection ctx holds, or nil when it holds
+// none. Exported so middleware and tests can introspect.
 func TenantConn(ctx context.Context) *sql.Conn {
-	c, _ := ctx.Value(tenantConnKey{}).(*sql.Conn)
-	return c
+	lc := LazyTenantConnFromCtx(ctx)
+	if lc == nil {
+		return nil
+	}
+	return lc.Acquired()
 }
 
 // LazyTenantConn: lazy tenant-scoped connection acquisition
@@ -566,9 +607,15 @@ type LazyTenantConn struct {
 	mu      sync.Mutex
 	db      *sql.DB
 	tenancy Tenancy
+	tenant  string // the tenant tenancy scoped conn to
+	scoped  bool   // tenant is known, and every later conn is scoped to it too
 	conn    *sql.Conn
 	err     error
 	once    bool
+
+	loans   map[*LazyTenantConn]struct{} // what BorrowTenantConn has out
+	issuing atomic.Int64                 // statements handed conn and not yet sent on it
+	handed  atomic.Uint64                // statements ever handed conn
 }
 
 // NewLazyTenantConn returns a LazyTenantConn that acquires from db and applies
@@ -585,6 +632,11 @@ func NewLazyTenantConn(db *sql.DB, tenancy Tenancy) *LazyTenantConn {
 // that pool-pressure-induced blocking does not serialize all first-time DB
 // accesses. A double-check after re-acquiring the mutex prevents duplicate
 // connections when multiple goroutines race on the first call.
+//
+// A connection taken while the first is lent is scoped to the first one's
+// tenant, whatever tenant ctx names, because l serves one tenant for its
+// life. Failing to get one is that call's failure alone, because the first
+// comes back.
 func (l *LazyTenantConn) Acquire(ctx context.Context) (*sql.Conn, error) {
 	// Fast path: already acquired.
 	l.mu.Lock()
@@ -599,7 +651,7 @@ func (l *LazyTenantConn) Acquire(ctx context.Context) (*sql.Conn, error) {
 	conn, err := acquireConn(ctx, l.db)
 	if err != nil {
 		l.mu.Lock()
-		if !l.once {
+		if !l.once && len(l.loans) == 0 {
 			l.once = true
 			l.err = err
 		}
@@ -616,13 +668,18 @@ func (l *LazyTenantConn) Acquire(ctx context.Context) (*sql.Conn, error) {
 		return l.conn, l.err
 	}
 
-	l.once = true
-	l.err = l.tenancy.Apply(ctx, conn)
-	if l.err != nil {
-		conn.Close()
-		return nil, l.err
+	if l.scoped {
+		ctx = core.WithTenantID(ctx, l.tenant)
 	}
-	l.conn = conn
+	if err := l.tenancy.Apply(ctx, conn); err != nil {
+		conn.Close()
+		if len(l.loans) == 0 {
+			l.once, l.err = true, err
+		}
+		return nil, err
+	}
+	l.conn, l.once = conn, true
+	l.tenant, l.scoped = l.tenancy.Tenant(ctx), true
 	return l.conn, nil
 }
 
@@ -635,13 +692,32 @@ func (l *LazyTenantConn) Acquired() *sql.Conn {
 	return l.conn
 }
 
-// Release resets the tenant state of the connection Acquire took and hands
-// it back to the pool. It does nothing when no connection was taken.
+// Release ends l: it resets the tenant state of the connection Acquire took
+// and hands it back to the pool, and closes every connection still lent, so
+// none outlives the work l was made for. A query on l from here on answers
+// sql.ErrConnDone.
 func (l *LazyTenantConn) Release(tenant string) {
-	conn := l.Acquired()
-	if conn == nil {
-		return
+	conn, loans := l.end()
+	for _, loan := range loans {
+		loan.recall()
 	}
+	if conn != nil {
+		l.putBack(conn, tenant)
+	}
+}
+
+// end closes l to every later query and returns what it still held.
+func (l *LazyTenantConn) end() (*sql.Conn, []*LazyTenantConn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	conn, loans := l.conn, slices.Collect(maps.Keys(l.loans))
+	l.conn, l.loans = nil, nil
+	l.once, l.err = true, sql.ErrConnDone
+	return conn, loans
+}
+
+// putBack resets conn's tenant state and hands it back to the pool.
+func (l *LazyTenantConn) putBack(conn *sql.Conn, tenant string) {
 	// Bounded context for cleanup so it runs even when the work's context
 	// was canceled.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -658,9 +734,15 @@ func (l *LazyTenantConn) Release(tenant string) {
 		// Losing a connection is the cheap outcome.
 		slog.ErrorContext(ctx, "tenant isolation reset failed, so the connection is discarded rather than returned to the pool",
 			"err", err, "tenant", tenant)
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		discard(conn)
 	}
 	_ = conn.Close() // err suppressed: best-effort cleanup
+}
+
+// discard closes conn rather than pooling it. It returns once whatever is
+// still open on conn has ended.
+func discard(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }
 
 type lazyTenantConnKey struct{}
@@ -675,12 +757,11 @@ func init() { engine.SetSessionDetacher(detachSession) }
 // which release closes.
 func detachSession(ctx context.Context, own bool) (context.Context, func()) {
 	lc := LazyTenantConnFromCtx(ctx)
-	if lc == nil && TenantConn(ctx) == nil {
+	if lc == nil {
 		return ctx, func() {}
 	}
-	ctx = context.WithValue(ctx, tenantConnKey{}, (*sql.Conn)(nil))
 	ctx = context.WithValue(ctx, lazyTenantConnKey{}, (*LazyTenantConn)(nil))
-	if !own || lc == nil {
+	if !own || lc.db == nil {
 		return ctx, func() {}
 	}
 	fresh := NewLazyTenantConn(lc.db, lc.tenancy)
@@ -707,9 +788,6 @@ func WithLazyTenantConn(ctx context.Context, lc *LazyTenantConn) context.Context
 // that streams for hours then holds a connection only if it, or something
 // before it, read on the request's context.
 func WithoutTakingTenantConn(ctx context.Context) context.Context {
-	if TenantConn(ctx) != nil {
-		return ctx
-	}
 	lc := LazyTenantConnFromCtx(ctx)
 	if lc == nil || lc.Acquired() != nil {
 		return ctx

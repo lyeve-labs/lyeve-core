@@ -79,10 +79,11 @@ func (s *sqlDB) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, 
 	if err := s.startOwnCommit(ctx, q); err != nil {
 		return nil, err
 	}
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		return conn.QueryRowContext(ctx, q, args...), nil
 	}
@@ -103,10 +104,11 @@ func (s *sqlDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, er
 	if err := s.startOwnCommit(ctx, q); err != nil {
 		return nil, err
 	}
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
@@ -138,10 +140,11 @@ func (s *sqlDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, er
 	if err := startCommit(ctx); err != nil {
 		return nil, err
 	}
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		res, err := conn.ExecContext(ctx, q, args...)
 		if err != nil {
@@ -164,10 +167,11 @@ func (s *sqlDB) Begin(ctx context.Context) (*sql.Tx, error) {
 	if writeTx(ctx) != nil {
 		return nil, ErrNestedWriteLock
 	}
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		return conn.BeginTx(ctx, nil)
 	}
@@ -199,10 +203,11 @@ func (s *sqlDB) BeginIsolated(ctx context.Context, level sql.IsolationLevel) (*s
 	if writeTx(ctx) != nil {
 		return nil, ErrNestedWriteLock
 	}
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		return conn.BeginTx(ctx, opts)
 	}
@@ -284,10 +289,11 @@ func (r *readOnlyQuerier) QueryRow(ctx context.Context, q string, args ...any) (
 	ctx, span := r.traceQuery(ctx, "queryrow", q)
 	defer span.End()
 	q, args = r.rewrite(q, args)
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		return conn.QueryRowContext(ctx, q, args...), nil
 	}
@@ -298,10 +304,11 @@ func (r *readOnlyQuerier) Query(ctx context.Context, q string, args ...any) (*sq
 	ctx, span := r.traceQuery(ctx, "query", q)
 	defer span.End()
 	q, args = r.rewrite(q, args)
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tenant conn: %w", err)
 	}
+	defer pin.sent()
 	if conn != nil {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
@@ -318,16 +325,22 @@ func (r *readOnlyQuerier) Query(ctx context.Context, q string, args ...any) (*sq
 	return rows, err
 }
 
-// tenantConn returns the tenant-scoped *sql.Conn for this request, if any.
-func tenantConn(ctx context.Context) (*sql.Conn, error) {
-	if conn := TenantConn(ctx); conn != nil {
-		return conn, nil
-	}
+// tenantConn returns the tenant-scoped *sql.Conn for this request, if any. The
+// caller calls sent on the pin once its statement is on the connection, so the
+// connection is not lent to a plugin between the two. The pin is nil when ctx
+// has no tenant scope, and sent then does nothing.
+func tenantConn(ctx context.Context) (*sql.Conn, *LazyTenantConn, error) {
 	lc := LazyTenantConnFromCtx(ctx)
 	if lc == nil {
-		return nil, nil // no tenant scope: use pool directly
+		return nil, nil, nil // no tenant scope: use pool directly
 	}
-	return lc.Acquire(ctx)
+	lc.issue()
+	conn, err := lc.Acquire(ctx)
+	if err != nil {
+		lc.sent()
+		return nil, nil, err
+	}
+	return conn, lc, nil
 }
 
 // queryRowOnPool runs a single-row query on a connection borrowed under the

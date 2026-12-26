@@ -32,7 +32,7 @@ func TestLazyTenantConnFromCtx_NoTenant(t *testing.T) {
 }
 
 func TestTenantConn_NoTenantScope(t *testing.T) {
-	conn, err := tenantConn(context.Background())
+	conn, _, err := tenantConn(context.Background())
 	if conn != nil || err != nil {
 		t.Errorf("tenantConn() = (%v, %v), want (nil, nil)", conn, err)
 	}
@@ -44,7 +44,7 @@ func TestTenantConn_EagerAlreadySet(t *testing.T) {
 	ctx := WithTenantConn(context.Background(), nil)
 	// A nil *sql.Conn stored in context is still "set" - TenantConn returns nil.
 	// tenantConn should still hit TenantConn first and get nil.
-	conn, err := tenantConn(ctx)
+	conn, _, err := tenantConn(ctx)
 	if conn != nil || err != nil {
 		t.Errorf("tenantConn(with nil conn) = (%v, %v), want (nil, nil)", conn, err)
 	}
@@ -55,4 +55,5 @@ func TestTenantConn_EagerAlreadySet(t *testing.T) {
 type noopTenancy struct{}
 
 func (n *noopTenancy) Apply(_ context.Context, _ *sql.Conn) error { return nil }
+func (n *noopTenancy) Tenant(context.Context) string              { return "" }
 func (n *noopTenancy) Reset(_ context.Context, _ *sql.Conn) error { return nil }

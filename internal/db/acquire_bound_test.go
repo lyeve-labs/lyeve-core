@@ -194,6 +194,8 @@ func TestAcquire_NoScopeWaitsPastTheBound(t *testing.T) {
 type countingTenancy struct{ applied, reset atomic.Int64 }
 
 func (c *countingTenancy) Apply(context.Context, *sql.Conn) error { c.applied.Add(1); return nil }
+func (*countingTenancy) Tenant(context.Context) string            { return "" }
+
 func (c *countingTenancy) Reset(context.Context, *sql.Conn) error { c.reset.Add(1); return nil }
 
 // A hook queued by a request that the shedder already refused runs on its

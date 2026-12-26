@@ -61,3 +61,10 @@ var (
 
 // MigrationLockPoll is the gap between acquisition attempts.
 const MigrationLockPoll = migrationLockPoll
+
+// TenantConnForStatement hands out the request's connection as a query does,
+// and StatementSent ends that, so a test can stand between the two.
+var (
+	TenantConnForStatement = tenantConn
+	StatementSent          = (*LazyTenantConn).sent
+)
