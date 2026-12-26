@@ -44,6 +44,29 @@ type BatchContentLocalizer interface {
 	LocalizeAll(ctx context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, error)
 }
 
+// DeliveryLocalizer is implemented by a registered ContentLocalizer that also
+// serves the public delivery routes. Their answers reach anyone and are kept
+// by shared caches, so the engine asks only when the request names a locale
+// in its URL, never from Accept-Language, and a localizer without this method
+// serves no locale there.
+//
+// LocalizeDelivery is asked once per page of schema's published entries, an
+// empty page included. entryIDs and data are index-aligned, one per entry,
+// and so are the fields to serve and the locale each came from that it
+// returns, as in LocalizeAll. data holds copies of the rows, and ctx carries
+// no Accept-Language preference. served is false when the tenant does not
+// serve locale on delivery, and the engine then answers 404 whatever the
+// page holds. The engine applies no feature withhold on these routes,
+// because they are not a plugin's declared routes, so served must also be
+// false for a tenant the license withholds the localizer's feature from.
+// Which locales and which translations are served is the localizer's rule.
+// The engine reads from each returned row only the fields the schema marks
+// localized and serves every other key as the source row holds it, related
+// records included. An error is a store failure, answered as 503.
+type DeliveryLocalizer interface {
+	LocalizeDelivery(ctx context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, bool, error)
+}
+
 // ContentLocalizerRegistrar is implemented by the engine host. The plugin
 // that owns translations calls it when it starts and again with nil when
 // it stops, so the registration follows the license and the plugin's
