@@ -835,7 +835,8 @@ func (s *ContentStore) listWhere(ctx context.Context, plan *listPlan, table stri
 	for _, col := range slices.Sorted(maps.Keys(q.Filters)) {
 		// col is allowlist-validated above. Quote so reserved-word field names
 		// (e.g. "order") don't break the query.
-		whereClauses = append(whereClauses, fmt.Sprintf("%s = %s", d.QuoteIdentifier(col), filterParam(s.pool.Engine(), sc, col, i)))
+		f, _ := filterField(sc, col)
+		whereClauses = append(whereClauses, compareClause(s.pool.Engine(), f, d.QuoteIdentifier(col), "=", fieldParam(s.pool.Engine(), f, i)))
 		args = append(args, q.Filters[col])
 
 		i++
@@ -1113,6 +1114,37 @@ func fieldParam(engine string, f domain.SchemaField, n int) string {
 		return fmt.Sprintf("CAST(%s AS DECIMAL(%d,%d))", ph, p, scale)
 	}
 	return fmt.Sprintf("CAST(%s AS NUMERIC(%d,%d))", ph, p, scale)
+}
+
+// compareClause answers the predicate that compares col, which holds the field
+// f, with params by op: = and <> take one, IN and NOT IN take each.
+//
+// The value of a text field with options is one of a fixed list, so on MySQL
+// and SQL Server it compares by its bytes, the value a count groups by. Their
+// collations fold case, and can fold accents and pad with spaces. No index
+// holds the bytes, so a match keeps the plain comparison beside them, which
+// seeks. Every other field compares as its column does.
+func compareClause(engine string, f domain.SchemaField, col, op string, params ...string) string {
+	compare := func(col string, params []string) string {
+		if op == "IN" || op == "NOT IN" {
+			return col + " " + op + " (" + strings.Join(params, ", ") + ")"
+		}
+		return col + " " + op + " " + params[0]
+	}
+	plain := compare(col, params)
+	bytesType := map[string]string{"mysql": "BINARY", "mssql": "VARBINARY(MAX)"}[engine]
+	if bytesType == "" || f.FieldType != "text" || len(f.Options) == 0 {
+		return plain
+	}
+	exact := make([]string, len(params))
+	for k, p := range params {
+		exact[k] = "CAST(" + p + " AS " + bytesType + ")"
+	}
+	clause := compare("CAST("+col+" AS "+bytesType+")", exact)
+	if op == "=" || op == "IN" {
+		return "(" + plain + " AND " + clause + ")"
+	}
+	return clause
 }
 
 // GetByID returns a single row by its UUID primary key, scoped to the
