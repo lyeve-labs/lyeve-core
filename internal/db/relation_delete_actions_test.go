@@ -10,6 +10,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // A content model that points at one schema twice: posts have an author who
@@ -119,7 +120,7 @@ func TestContentStore_DeleteAppliesEveryReferentialAction(t *testing.T) {
 			t.Error("a comment on a surviving post was deleted")
 		}
 		// Pivot: her pairing goes, his stays.
-		left, _, err := store.ListRelated(ctx, "rda_posts", byBob, reviewers, 10, 0, true)
+		left, _, err := store.ListRelated(ctx, "rda_posts", byBob, reviewers, 10, 0, true, core.RowReach{All: true})
 		if err != nil {
 			t.Fatalf("list reviewers: %v", err)
 		}

@@ -294,10 +294,14 @@ func (h *ContentHandler) checker() core.PermissionChecker {
 // store ships empty and only a super_admin can write to it, so without the
 // exemption a fresh install answers 403 to every content request whatever the
 // caller's role, and the one role able to grant access is the one refused.
-func (h *ContentHandler) checkPermission(w http.ResponseWriter, r *http.Request, schema, action string) bool {
-	switch err := h.authorize(r, schema, action); {
+//
+// It answers with the rows of schema the caller reaches for action, which
+// every read and write of a row holds itself to.
+func (h *ContentHandler) checkPermission(w http.ResponseWriter, r *http.Request, schema, action string) (core.RowReach, bool) {
+	reach, err := h.authorize(r, schema, action)
+	switch {
 	case err == nil:
-		return true
+		return reach, true
 	case errors.Is(err, errNoCaller):
 		httpx.ErrorReq(w, r, http.StatusUnauthorized, "authentication required")
 	case errors.Is(err, errSchemaNotAllowed):
@@ -306,10 +310,12 @@ func (h *ContentHandler) checkPermission(w http.ResponseWriter, r *http.Request,
 		httpx.ErrorReq(w, r, http.StatusForbidden, "insufficient scope")
 	case errors.Is(err, errPermissionDenied):
 		httpx.ErrorReq(w, r, http.StatusForbidden, "permission denied")
+	case errors.Is(err, core.ErrNoSchemaEngine):
+		storeError(w, r, err, "")
 	default:
 		httpx.StoreError(w, r, err, "database error")
 	}
-	return false
+	return core.RowReach{}, false
 }
 
 // The refusals authorize reports, shared with every other content transport
@@ -324,8 +330,13 @@ var (
 // authorize is checkPermission without the response, for a caller that has
 // to decide what to do with a refusal itself, such as a populated relation
 // that is left out rather than failing the read it belongs to.
-func (h *ContentHandler) authorize(r *http.Request, schema, action string) error {
-	return core.AuthorizeContent(r.Context(), h.checker(), requestClaims(r), schema, action)
+func (h *ContentHandler) authorize(r *http.Request, schema, action string) (core.RowReach, error) {
+	reach, err := core.AuthorizeContentRows(r.Context(), h.checker(), h.schemas, requestClaims(r), schema, action)
+	// A type nobody defined has no rows, and the store answers its own 404.
+	if errors.Is(err, domain.ErrNotFound) {
+		return core.RowReach{}, nil
+	}
+	return reach, err
 }
 
 // maskFor resolves this request's field mask once and returns the function
@@ -419,13 +430,14 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 		mask   func(map[string]any) map[string]any
 		hides  func(string) bool
 		drafts bool
+		rows   core.RowReach
 		ok     bool
 	}
 	decided := map[string]decision{}
-	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 		target := f.RelationTo
 		if d, seen := decided[target]; seen {
-			return d.mask, d.hides, d.drafts, d.ok
+			return d.mask, d.hides, d.drafts, d.rows, d.ok
 		}
 		d := decision{}
 		// A relation into a content type that was deleted stays declared on
@@ -437,14 +449,15 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 			switch {
 			case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
 				decided[target] = d
-				return nil, nil, false, false
+				return nil, nil, false, core.RowReach{}, false
 			case err != nil:
 				ruleErr = err
 				decided[target] = d
-				return nil, nil, false, false
+				return nil, nil, false, core.RowReach{}, false
 			}
 		}
-		switch err := h.authorize(r, target, "read"); {
+		reach, err := h.authorize(r, target, "read")
+		switch {
 		case err == nil:
 			hidden, mErr := h.hiddenFields(r, target)
 			if mErr != nil {
@@ -459,13 +472,13 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 			if !drafts {
 				mask = publishedOnly(mask)
 			}
-			d = decision{mask: mask, hides: hidden.Names, drafts: drafts, ok: true}
+			d = decision{mask: mask, hides: hidden.Names, drafts: drafts, rows: reach, ok: true}
 		case errors.Is(err, errSchemaNotAllowed), errors.Is(err, errScopeDenied), errors.Is(err, errPermissionDenied), errors.Is(err, errNoCaller):
 		default:
 			ruleErr = err
 		}
 		decided[target] = d
-		return d.mask, d.hides, d.drafts, d.ok
+		return d.mask, d.hides, d.drafts, d.rows, d.ok
 	}
 	err := h.store.PopulateStrict(r.Context(), items, cfg, hidden.Names, gate)
 	var keyErr *db.InverseKeyError

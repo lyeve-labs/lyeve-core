@@ -28,10 +28,21 @@ type schemaCatalog struct {
 	perms  core.PermissionCheckerProvider // nil = the kernel's role-only checker
 }
 
+// authorize reports whether the caller may read entries of schema. A caller
+// who reaches only some of its rows reads the definition whole, because it
+// describes the type and holds no entry.
+func (h *schemaCatalog) authorize(r *http.Request, schema string) error {
+	_, err := core.AuthorizeContentRows(r.Context(), core.PermissionCheckerOf(h.perms), h.source, requestClaims(r), schema, "read")
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // readable reports whether the caller may read entries of schema. A refusal
 // is false with a nil error, and the error is the rule store failing.
 func (h *schemaCatalog) readable(r *http.Request, schema string) (bool, error) {
-	switch err := core.AuthorizeContent(r.Context(), core.PermissionCheckerOf(h.perms), requestClaims(r), schema, "read"); {
+	switch err := h.authorize(r, schema); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, core.ErrSchemaNotAllowed), errors.Is(err, core.ErrScopeDenied), errors.Is(err, core.ErrPermissionDenied):
@@ -142,7 +153,7 @@ func (h *schemaCatalog) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := chi.URLParam(r, "name")
-	if err := core.AuthorizeContent(r.Context(), core.PermissionCheckerOf(h.perms), requestClaims(r), name, "read"); err != nil {
+	if err := h.authorize(r, name); err != nil {
 		refuseCatalog(w, r, err)
 		return
 	}

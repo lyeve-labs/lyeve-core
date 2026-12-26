@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A permission plugin can limit a caller to some entries of a content type: the ones they own, the ones whose parent entry they can read, or all of them. The engine holds every content route to that answer, which covers lists, cursor pages, single reads, writes, publishing, revisions, relations, `populate`, filters on a related entry and the change stream. An entry outside it answers 404, as an entry that does not exist does. An admin and a super admin reach every entry of their tenant, as before. A plugin route that asks for access to a whole content type is refused with 403 for a caller limited to some of its entries.
+- A content type with `with_owner` records in `_owner` the account that created each entry. The engine sets it, and a create or an update that carries `_owner` answers 422 naming the field. An API key has no account, so a key below admin cannot create an entry of such a type, and an entry an admin's key creates has no owner. Such a type is never served on the public delivery routes, and with a permission plugin that cannot limit entries its content routes serve nobody below admin. The schema engine in use has to create the column, so the flag needs one that supports it.
 - A plugin can update a content entry only while the entry still holds the `updated_at` the plugin read. An entry that changed since answers a conflict and nothing is written. The plugin holds no lock for it, so the checks other plugins run before an update may take their own.
 
 ## [0.69.2] - 2026-12-23

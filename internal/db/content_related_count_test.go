@@ -15,6 +15,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // refusedCount wraps a real pool and refuses the related-entries count, the
@@ -60,13 +61,13 @@ func TestContentStore_ListRelatedReportsAFailedCount(t *testing.T) {
 		}
 		require.NoError(t, store.SetRelations(ctx, postsName, post.ID, rel, ids))
 
-		items, total, err := store.ListRelated(ctx, postsName, post.ID, rel, 2, 0, true)
+		items, total, err := store.ListRelated(ctx, postsName, post.ID, rel, 2, 0, true, core.RowReach{All: true})
 		require.NoError(t, err)
 		require.Len(t, items, 2)
 		require.Equal(t, 3, total, "the count the refusal below stands in for")
 
 		refused := db.NewContentStore(refusedCount{DB: pool}, reg.Source())
-		items, total, err = refused.ListRelated(ctx, postsName, post.ID, rel, 2, 0, true)
+		items, total, err = refused.ListRelated(ctx, postsName, post.ID, rel, 2, 0, true, core.RowReach{All: true})
 		assert.Error(t, err, "a failed count must not answer total %d beside %d items", total, len(items))
 		assert.Nil(t, items)
 	})

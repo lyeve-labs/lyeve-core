@@ -54,7 +54,31 @@ func PermissionCheckerOf(v any) PermissionChecker {
 // Nil claims are refused. Every content transport authenticates first, so a
 // missing caller means a route mounted without authentication, and a gate
 // that waves through what it cannot identify is open to everyone.
+//
+// It answers for the whole type, so a caller whose rules narrow the type to
+// some of its rows is refused: a transport that asks only this would serve
+// the rest of them too. One that holds each row to the caller's reach asks
+// AuthorizeContentRows instead.
 func AuthorizeContent(ctx context.Context, checker PermissionChecker, claims *AuthClaims, schema, action string) error {
+	if err := authorizeContentType(ctx, checker, claims, schema, action); err != nil {
+		return err
+	}
+	scoper, ok := checker.(RowScoper)
+	if !ok || claims.AboveRowScope() {
+		return nil
+	}
+	scope, err := scoper.RowScope(ctx, claims, schema, action)
+	if err != nil {
+		return fmt.Errorf("row scope %s: %w", schema, err)
+	}
+	if !scope.All {
+		return ErrPermissionDenied
+	}
+	return nil
+}
+
+// authorizeContentType decides the action on the type alone.
+func authorizeContentType(ctx context.Context, checker PermissionChecker, claims *AuthClaims, schema, action string) error {
 	if claims == nil {
 		return ErrNoCaller
 	}

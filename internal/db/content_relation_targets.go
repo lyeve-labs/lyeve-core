@@ -106,9 +106,18 @@ func (s *ContentStore) ensureTargetTables(ctx context.Context, values []core.Rel
 	return nil
 }
 
-// checkRelationTargets runs the check on the store's pool, which carries the
-// transaction a caller opened on ctx.
+// checkRelationTargets holds the values to the caller's tenant and then to
+// the rows the writer on ctx reaches.
 func (s *ContentStore) checkRelationTargets(ctx context.Context, values []core.RelationValue) error {
+	if err := s.checkTenantTargets(ctx, values); err != nil {
+		return err
+	}
+	return s.checkRelationReach(ctx, values)
+}
+
+// checkTenantTargets runs the tenant check on the store's pool, which carries
+// the transaction a caller opened on ctx.
+func (s *ContentStore) checkTenantTargets(ctx context.Context, values []core.RelationValue) error {
 	err := core.CheckRelationTargets(ctx, poolQuerier{pool: s.pool}, s.pool.Engine(), tenant.ID(ctx), values)
 	var refused *core.RelationTargetError
 	if errors.As(err, &refused) {

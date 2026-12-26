@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -390,7 +391,8 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 // the bound is refused without being read whole. An unpublished row is read
 // only when drafts is true. Rows come newest first, the id breaking a
 // created_at tie as the list does, so a has_one takes the same row each time.
-func (s *ContentStore) GetByFKs(ctx context.Context, w *populateWalk, schemaName string, fkCol string, parentIDs []uuid.UUID, drafts bool) (map[uuid.UUID][]*domain.Content, error) {
+// Only the rows reach covers are read.
+func (s *ContentStore) GetByFKs(ctx context.Context, w *populateWalk, schemaName string, fkCol string, parentIDs []uuid.UUID, drafts bool, reach core.RowReach) (map[uuid.UUID][]*domain.Content, error) {
 	parentIDs = distinctIDs(parentIDs)
 	if len(parentIDs) == 0 {
 		return map[uuid.UUID][]*domain.Content{}, nil
@@ -427,6 +429,7 @@ func (s *ContentStore) GetByFKs(ctx context.Context, w *populateWalk, schemaName
 			args[i] = id
 		}
 		args[len(chunk)] = tenantID
+		reached, bound := s.reachWhere(ctx, reach, "r", len(chunk)+2)
 
 		if err := w.query(); err != nil {
 			return nil, err
@@ -438,10 +441,10 @@ func (s *ContentStore) GetByFKs(ctx context.Context, w *populateWalk, schemaName
 			WHERE %s IN (%s) AND tenant_id = $%d%s
 			ORDER BY created_at DESC, id DESC
 			%s`,
-			dataExpr, table, fkColQuoted, strings.Join(phs, ", "), len(chunk)+1, visible,
+			dataExpr, table, fkColQuoted, strings.Join(phs, ", "), len(chunk)+1, visible+reached,
 			dialect.LimitOffset(d, w.limit(), 0))
 
-		rows, qErr := s.pool.Query(ctx, query, args...)
+		rows, qErr := s.pool.Query(ctx, query, append(args, bound...)...)
 		if qErr != nil {
 			return nil, fmt.Errorf("content get by fks %s: %w", table, qErr)
 		}
@@ -483,8 +486,8 @@ func (s *ContentStore) GetByFKs(ctx context.Context, w *populateWalk, schemaName
 // ListRelatedBatch returns items from the target schema that are related to
 // multiple source IDs via a many_to_many pivot table. Results are grouped
 // by source ID. Each query reads at most what w may still read and one row
-// more, as GetByFKs does.
-func (s *ContentStore) ListRelatedBatch(ctx context.Context, w *populateWalk, schemaName string, sourceIDs []uuid.UUID, f domain.SchemaField) (map[uuid.UUID][]*domain.Content, error) {
+// more, and only the rows reach covers, as GetByFKs does.
+func (s *ContentStore) ListRelatedBatch(ctx context.Context, w *populateWalk, schemaName string, sourceIDs []uuid.UUID, f domain.SchemaField, reach core.RowReach) (map[uuid.UUID][]*domain.Content, error) {
 	sourceIDs = distinctIDs(sourceIDs)
 	if len(sourceIDs) == 0 {
 		return map[uuid.UUID][]*domain.Content{}, nil
@@ -532,6 +535,7 @@ func (s *ContentStore) ListRelatedBatch(ctx context.Context, w *populateWalk, sc
 		tenantID := tenant.ID(ctx)
 		args[len(chunk)] = tenantID
 		args[len(chunk)+1] = tenantID
+		reached, bound := s.reachWhere(ctx, reach, "t", len(chunk)+3)
 
 		if err := w.query(); err != nil {
 			return nil, err
@@ -547,9 +551,9 @@ func (s *ContentStore) ListRelatedBatch(ctx context.Context, w *populateWalk, sc
 			aCol,
 			dataColumnExpr(s.pool.Engine(), relSchema, "t"),
 			targetTable, pivotName, bCol, aCol,
-			strings.Join(phs, ", "), len(chunk)+1, len(chunk)+2, visible,
+			strings.Join(phs, ", "), len(chunk)+1, len(chunk)+2, visible+reached,
 			dialect.LimitOffset(dialect.Must(s.pool.Engine()), w.limit(), 0),
-		), args...)
+		), append(args, bound...)...)
 		if qErr != nil {
 			return nil, fmt.Errorf("list related batch %s->%s: %w", schemaName, f.RelationTo, qErr)
 		}
@@ -621,8 +625,10 @@ func (s *ContentStore) PopulateWithConfigBatch(ctx context.Context, items []*dom
 // below. drafts reports whether the caller may read drafts of the target.
 // When it is false, a has_one or has_many reads only the published entries,
 // so a has_one serves the newest entry the caller may read rather than null
-// behind a newer draft.
-type RelationGate func(ctx context.Context, f domain.SchemaField) (mask func(map[string]any) map[string]any, hides func(column string) bool, drafts bool, ok bool)
+// behind a newer draft. rows is the entries of the target the caller reaches,
+// and no other is read, so one outside it is served as absent and counts
+// toward no bound.
+type RelationGate func(ctx context.Context, f domain.SchemaField) (mask func(map[string]any) map[string]any, hides func(column string) bool, drafts bool, rows core.RowReach, ok bool)
 
 // PopulateGated is PopulateWithConfigBatch with every relation, at every
 // depth, put to gate before its target schema is read. A nil gate serves
@@ -727,15 +733,15 @@ func (s *ContentStore) populateRecursiveBatch(ctx context.Context, w *populateWa
 
 		var relMask func(map[string]any) map[string]any
 		var hides func(string) bool
-		drafts := true
+		drafts, rows := true, everyRow
 		if w.gate != nil {
-			m, h, d, ok := w.gate(ctx, f)
+			m, h, d, reach, ok := w.gate(ctx, f)
 			if !ok {
 				continue
 			}
-			relMask, hides, drafts = m, h, d
+			relMask, hides, drafts, rows = m, h, d, reach
 		}
-		rel := relationPopulate{field: f, name: fieldName, masks: fieldMasks, relMask: relMask, hides: hides, drafts: drafts, walk: w, named: named[fieldName]}
+		rel := relationPopulate{field: f, name: fieldName, masks: fieldMasks, relMask: relMask, hides: hides, drafts: drafts, rows: rows, walk: w, named: named[fieldName]}
 
 		nextCfg := nextPopulateConfig(fieldName, nestedPaths, nextDepth)
 
@@ -771,8 +777,9 @@ func (s *ContentStore) populateRecursiveBatch(ctx context.Context, w *populateWa
 // relationPopulate is one relation field being populated at one level: the
 // field, the name it is written under, the projection the request asked for,
 // the gate's mask for the target schema, the columns it hides there and
-// whether drafts there count, the walk it belongs to, and whether the request
-// names it rather than reaching it by a wildcard or a depth.
+// whether drafts there count, the rows there the caller reaches, the walk it
+// belongs to, and whether the request names it rather than reaching it by a
+// wildcard or a depth.
 type relationPopulate struct {
 	field   domain.SchemaField
 	name    string
@@ -780,6 +787,7 @@ type relationPopulate struct {
 	relMask func(map[string]any) map[string]any
 	hides   func(column string) bool
 	drafts  bool
+	rows    core.RowReach
 	walk    *populateWalk
 	named   bool
 }
@@ -884,7 +892,7 @@ func (s *ContentStore) populateBelongsToBatch(ctx context.Context, items []*doma
 	for id := range fkSet {
 		fkList = append(fkList, id)
 	}
-	relatedMap, err := s.getByIDsCounted(ctx, rel.walk, f.RelationTo, fkList)
+	relatedMap, err := s.getByIDsCounted(ctx, rel.walk, f.RelationTo, fkList, rel.rows)
 	if err != nil {
 		if err := rel.readFailed(ctx, "belongs_to", err); err != nil {
 			return nil, err
@@ -933,15 +941,27 @@ func (s *ContentStore) populateBelongsToBatch(ctx context.Context, items []*doma
 // is read, so a read past the bound stops at the row that passes it rather
 // than after every row is in memory. A belongs_to reads at most one row for
 // each id, so an id list longer than the entries the walk may still read is
-// refused before any query.
-func (s *ContentStore) getByIDsCounted(ctx context.Context, w *populateWalk, schemaName string, ids []uuid.UUID) (map[uuid.UUID]*domain.Content, error) {
+// refused before any query. An id outside reach is dropped before its row is
+// read, so the item cache serves no such row and the bounds count none.
+func (s *ContentStore) getByIDsCounted(ctx context.Context, w *populateWalk, schemaName string, ids []uuid.UUID, reach core.RowReach) (map[uuid.UUID]*domain.Content, error) {
 	if len(ids) > maxPopulateEntries-w.read.entries {
 		return nil, ErrPopulateTooLarge
 	}
-	for range (len(ids) + maxBatchSize - 1) / maxBatchSize {
+	queries := (len(ids) + maxBatchSize - 1) / maxBatchSize
+	if !reach.All {
+		queries *= 2
+	}
+	for range queries {
 		if err := w.query(); err != nil {
 			return nil, err
 		}
+	}
+	if !reach.All {
+		reached, err := s.reachable(ctx, schemaName, ids, reach, false)
+		if err != nil {
+			return nil, err
+		}
+		ids = slices.DeleteFunc(ids, func(id uuid.UUID) bool { return !reached[id] })
 	}
 	return s.getByIDs(ctx, schemaName, ids, w.take)
 }
@@ -966,7 +986,7 @@ func (s *ContentStore) populateHasOneBatch(ctx context.Context, items []*domain.
 	}
 	var relatedMap map[uuid.UUID][]*domain.Content
 	if err == nil {
-		relatedMap, err = s.GetByFKs(ctx, rel.walk, f.RelationTo, fkCol, itemIDs(items), rel.drafts)
+		relatedMap, err = s.GetByFKs(ctx, rel.walk, f.RelationTo, fkCol, itemIDs(items), rel.drafts, rel.rows)
 	}
 	if err != nil {
 		if err := rel.readFailed(ctx, "has_one", err); err != nil {
@@ -1022,7 +1042,7 @@ func (s *ContentStore) populateHasManyBatch(ctx context.Context, items []*domain
 	}
 	var relatedMap map[uuid.UUID][]*domain.Content
 	if err == nil {
-		relatedMap, err = s.GetByFKs(ctx, rel.walk, rel.field.RelationTo, fkCol, itemIDs(items), rel.drafts)
+		relatedMap, err = s.GetByFKs(ctx, rel.walk, rel.field.RelationTo, fkCol, itemIDs(items), rel.drafts, rel.rows)
 	}
 	return s.assignToMany(ctx, items, rel, nextCfg, currentDepth, "has_many", relatedMap, err)
 }
@@ -1054,7 +1074,7 @@ func (s *ContentStore) inverseKeyOf(ctx context.Context, rel relationPopulate, s
 
 // populateManyToManyBatch batch-resolves many_to_many relations across all items.
 func (s *ContentStore) populateManyToManyBatch(ctx context.Context, items []*domain.Content, rel relationPopulate, nextCfg domain.PopulateConfig, currentDepth int) ([]populateLoad, error) {
-	relatedMap, err := s.ListRelatedBatch(ctx, rel.walk, items[0].SchemaName, itemIDs(items), rel.field)
+	relatedMap, err := s.ListRelatedBatch(ctx, rel.walk, items[0].SchemaName, itemIDs(items), rel.field, rel.rows)
 	return s.assignToMany(ctx, items, rel, nextCfg, currentDepth, "many_to_many", relatedMap, err)
 }
 
@@ -1112,11 +1132,12 @@ func (s *ContentStore) assignToMany(ctx context.Context, items []*domain.Content
 
 // ListRelated returns items from the target schema related to id via a
 // many_to_many pivot table. A soft-deleted target is never listed, and an
-// unpublished one only when drafts is true. The total counts what the same
-// filter would serve, so a page count never reveals a hidden row. Targets are
-// ordered as List orders them, with the id breaking created_at ties, so an
-// offset page never repeats or skips a target.
-func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uuid.UUID, f domain.SchemaField, limit, offset int, drafts bool) ([]*domain.Content, int, error) {
+// unpublished one only when drafts is true. Only the targets reach covers are
+// listed. The total counts what the same filter would serve, so a page count
+// never reveals a hidden row. Targets are ordered as List orders them, with
+// the id breaking created_at ties, so an offset page never repeats or skips a
+// target.
+func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uuid.UUID, f domain.SchemaField, limit, offset int, drafts bool, reach core.RowReach) ([]*domain.Content, int, error) {
 	pivotName, err := s.pivotTable(ctx, schemaName, f)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list related: %w", err)
@@ -1141,11 +1162,12 @@ func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uu
 	}
 
 	// Total count, scoped to the caller's tenant.
+	reached, bound := s.reachWhere(ctx, reach, "t", 4)
 	var total int
 	row, qErr := s.pool.QueryRow(ctx,
 		fmt.Sprintf(`SELECT COUNT(*) FROM %s t JOIN %s p ON p.%s = t.id
 			WHERE p.%s = $1 AND p.tenant_id = $2 AND t.tenant_id = $3%s`,
-			targetTable, pivotName, bCol, aCol, visible), id, tenantID, tenantID)
+			targetTable, pivotName, bCol, aCol, visible+reached), append([]any{id, tenantID, tenantID}, bound...)...)
 	if qErr != nil {
 		return nil, 0, fmt.Errorf("list related %s->%s: count: %w", schemaName, f.RelationTo, qErr)
 	}
@@ -1156,6 +1178,7 @@ func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uu
 	// Dialect-aware pagination ($4=limit, $5=offset; $1 is the relation id,
 	// $2/$3 the tenant, one per side of the join).
 	relPagination := dialect.LimitOffsetPlaceholders(dialect.Must(s.pool.Engine()), 4, 5)
+	reached, bound = s.reachWhere(ctx, reach, "t", 6)
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT t.id, t.created_at, t.updated_at,
 		       %s
@@ -1165,8 +1188,8 @@ func (s *ContentStore) ListRelated(ctx context.Context, schemaName string, id uu
 		ORDER BY t.created_at DESC, t.id DESC
 		%s`,
 		dataColumnExpr(s.pool.Engine(), relSchema, "t"),
-		targetTable, pivotName, bCol, aCol, visible, relPagination,
-	), id, tenantID, tenantID, limit, offset)
+		targetTable, pivotName, bCol, aCol, visible+reached, relPagination,
+	), append([]any{id, tenantID, tenantID, limit, offset}, bound...)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list related %s->%s: %w", schemaName, f.RelationTo, err)
 	}
@@ -1205,7 +1228,7 @@ func (s *ContentStore) SetRelations(ctx context.Context, schemaName string, id u
 		return err
 	}
 	return WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
-		if err := s.checkRelationTargets(ctx, source); err != nil {
+		if err := s.checkTenantTargets(ctx, source); err != nil {
 			if errors.Is(err, domain.ErrValidation) {
 				return domain.ErrNotFound
 			}

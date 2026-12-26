@@ -22,7 +22,8 @@ import (
 // answers 403: the items say which records the hidden field links to.
 func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkPermission(w, r, schemaName, "read") {
+	reach, ok := h.checkPermission(w, r, schemaName, "read")
+	if !ok {
 		return
 	}
 	id, err := reqparse.ParseUUID(r, "id")
@@ -61,7 +62,8 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid relation field")
 		return
 	}
-	if !h.checkPermission(w, r, f.RelationTo, "read") {
+	related, ok := h.checkPermission(w, r, f.RelationTo, "read")
+	if !ok {
 		return
 	}
 	mask, maskOK := h.maskFor(w, r, f.RelationTo)
@@ -70,19 +72,19 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The relations of a row the caller cannot read are not theirs to list.
-	if !h.draftResponse(w, r, schemaName) {
-		parent, err := h.store.GetByID(r.Context(), schemaName, id)
+	if drafts := h.draftResponse(w, r, schemaName); !drafts || !reach.All {
+		parent, err := h.reachedRow(r, schemaName, id, reach)
 		if err != nil {
 			storeError(w, r, err, "failed to list related")
 			return
 		}
-		if !isPublished(parent.Data) {
+		if !drafts && !isPublished(parent.Data) {
 			httpx.ErrorReq(w, r, http.StatusNotFound, "not found")
 			return
 		}
 	}
 
-	items, total, err := h.store.ListRelated(r.Context(), schemaName, id, f, limit, offset, h.draftResponse(w, r, f.RelationTo))
+	items, total, err := h.store.ListRelated(r.Context(), schemaName, id, f, limit, offset, h.draftResponse(w, r, f.RelationTo), related)
 	if err != nil {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to list related")
 		return
@@ -101,7 +103,8 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 	if !h.checkTransport(w, r, schemaName, "update") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "update") {
+	reach, ok := h.checkPermission(w, r, schemaName, "update")
+	if !ok {
 		return
 	}
 	id, err := reqparse.ParseUUID(r, "id")
@@ -135,7 +138,21 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 		targetIDs = append(targetIDs, tid)
 	}
 
-	if err := h.store.SetRelations(r.Context(), schemaName, id, f, targetIDs); err != nil {
+	sc, ok := h.schemaForValidation(w, r, schemaName)
+	if !ok {
+		return
+	}
+	if !reach.All {
+		if _, err := h.reachedRow(r, schemaName, id, reach); err != nil {
+			httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to set relations")
+			return
+		}
+	}
+	stored, ok := h.asWriter(w, r, sc, uuid.Nil)
+	if !ok {
+		return
+	}
+	if err := h.store.SetRelations(stored.Context(), schemaName, id, f, targetIDs); err != nil {
 		if !storeRefused(w, r, err) {
 			httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to set relations")
 		}

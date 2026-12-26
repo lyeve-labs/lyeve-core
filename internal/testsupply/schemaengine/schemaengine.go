@@ -201,6 +201,10 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 		// scan rather than reading every row as live.
 		cols = append(cols, "deleted_at "+tsType)
 	}
+	if sc.WithOwner {
+		// Null for a row written with no person behind it.
+		cols = append(cols, core.ContentOwnerKey+" "+uuidType)
+	}
 	if sc.WithDraftPublish {
 		// published, not draft. A row written without a status is visible,
 		// and the read path defaults to published, so defaulting the column

@@ -13,6 +13,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // lastQuery keeps the text and arguments of the last query it passes on.
@@ -69,7 +70,7 @@ func TestContentStore_SortOnCreatedAtReadsTheTenantIndex(t *testing.T) {
 	rec := &lastQuery{DB: pool}
 	store := db.NewContentStore(rec, reg.Source())
 	for _, desc := range []bool{false, true} {
-		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 20, Offset: 40, Sort: db.ListSort{Column: "created_at", Desc: desc}})
+		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Rows: core.RowReach{All: true}, Limit: 20, Offset: 40, Sort: db.ListSort{Column: "created_at", Desc: desc}})
 		if err != nil {
 			t.Fatalf("ListPage: %v", err)
 		}
@@ -137,7 +138,7 @@ func TestContentStore_SortOnAnIndexedFieldReadsItsIndex(t *testing.T) {
 	rec := &lastQuery{DB: pool}
 	store := db.NewContentStore(rec, reg.Source())
 	for _, desc := range []bool{false, true} {
-		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 25, Offset: 25,
+		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Rows: core.RowReach{All: true}, Limit: 25, Offset: 25,
 			Filters: map[string]any{"state": "live"}, Sort: db.ListSort{Column: "published_at", Desc: desc}})
 		if err != nil {
 			t.Fatalf("ListPage: %v", err)
@@ -188,7 +189,7 @@ func TestContentStore_SortOnAFieldWithNoIndexReadsTheTableOnce(t *testing.T) {
 	rec := &lastQuery{DB: pool}
 	store := db.NewContentStore(rec, reg.Source())
 	for _, desc := range []bool{false, true} {
-		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 25, Offset: 25,
+		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Rows: core.RowReach{All: true}, Limit: 25, Offset: 25,
 			Filters: map[string]any{"state": "live"}, Sort: db.ListSort{Column: "views", Desc: desc}})
 		if err != nil {
 			t.Fatalf("ListPage: %v", err)
@@ -287,7 +288,7 @@ func TestContentStore_DeepSortedPageKeepsItsTemporaryTablesInMemory(t *testing.T
 	store := db.NewContentStore(one, reg.Source())
 	for _, sort := range []db.ListSort{{Column: "score"}, {Column: "score", Desc: true}, {Column: "weight"}, {Column: "weight", Desc: true}} {
 		disk, sorted := status("Created_tmp_disk_tables"), status("Sort_rows")
-		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 25, Offset: 2500, Sort: sort})
+		items, err := store.ListPage(ctx, sc.Name, db.ListQuery{Rows: core.RowReach{All: true}, Limit: 25, Offset: 2500, Sort: sort})
 		if err != nil {
 			t.Fatalf("ListPage %s: %v", sort, err)
 		}

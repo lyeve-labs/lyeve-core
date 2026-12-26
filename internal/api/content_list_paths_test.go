@@ -311,9 +311,9 @@ func TestContentList_PathGateIsAskedOncePerType(t *testing.T) {
 	forEachDialectWithSchemas(t, []string{"related"}, func(t *testing.T, fx schemaContentFixture) {
 		seedPathRows(t, fx)
 		asked := map[string]int{}
-		gate := func(_ context.Context, schema string) (func(string) bool, bool, bool, error) {
+		gate := func(_ context.Context, schema string) (func(string) bool, bool, core.RowReach, bool, error) {
 			asked[schema]++
-			return nil, true, true, nil
+			return nil, true, core.RowReach{All: true}, true, nil
 		}
 		_, err := fx.content.store.ListPage(fx.ctx, "rf_posts", db.ListQuery{
 			Limit: 50,
@@ -324,6 +324,7 @@ func TestContentList_PathGateIsAskedOncePerType(t *testing.T) {
 				{Column: "lead.body", Op: db.OpNotEqual, Values: []any{"x"}},
 			},
 			PathGate: gate,
+			Rows:     core.RowReach{All: true},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]int{"rf_posts": 1, "rf_authors": 1, "rf_companies": 1, "rf_comments": 1}, asked)

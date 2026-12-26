@@ -300,7 +300,8 @@ func (s *ContentStore) checkInverse(ctx context.Context, id uuid.UUID, v inverse
 }
 
 // inverseIDs reads up to limit ids of the entries pointing back at id, newest
-// first, only the published ones when published is set.
+// first, only the published ones when published is set, and only the ones the
+// writer on ctx reaches, as a read serves them.
 func (s *ContentStore) inverseIDs(ctx context.Context, id uuid.UUID, v inverseValue, published bool, limit int) ([]uuid.UUID, error) {
 	where := ""
 	if published {
@@ -309,11 +310,13 @@ func (s *ContentStore) inverseIDs(ctx context.Context, id uuid.UUID, v inverseVa
 	if v.target.WithSoftDelete {
 		where += " AND r.deleted_at IS NULL"
 	}
+	reached, bound := s.reachWhere(ctx, relatedReach(ctx, v.field.RelationTo), "r", 3)
+	where += reached
 	engine := s.pool.Engine()
 	d := dialect.Must(engine)
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(
 		`SELECT r.id FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC %s`,
-		v.table, d.QuoteIdentifier(v.key), where, dialect.LimitOffset(d, limit, 0)), id, tenant.ID(ctx))
+		v.table, d.QuoteIdentifier(v.key), where, dialect.LimitOffset(d, limit, 0)), append([]any{id, tenant.ID(ctx)}, bound...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
 	}
