@@ -13,6 +13,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -58,7 +59,7 @@ func TestContentStore_ListPageProjectsOnlyTheRowsItReturns(t *testing.T) {
 		{Sort: db.ListSort{Column: "score", Desc: true}},
 		{Filters: map[string]any{"kind": "a"}, Sort: db.ListSort{Column: "score"}},
 	} {
-		q.Limit, q.Offset = limit, offset
+		q.Limit, q.Offset, q.Rows = limit, offset, core.RowReach{All: true}
 		items, err := store.ListPage(ctx, sc.Name, q)
 		if err != nil {
 			t.Fatalf("ListPage %s: %v", q.Sort, err)
@@ -179,7 +180,7 @@ func TestContentStore_ListPageKeepsTheOffsetStatementOrder(t *testing.T) {
 				}
 				for _, offset := range []int{0, 1, 7, 13, 29, total - 1, total, total + 5} {
 					q := n.query
-					q.Limit, q.Offset, q.Sort = limit, offset, s.sort
+					q.Limit, q.Offset, q.Sort, q.Rows = limit, offset, s.sort, core.RowReach{All: true}
 					page, err := store.ListPage(ctx, sc.Name, q)
 					if err != nil {
 						t.Fatalf("ListPage %s %s at %d: %v", s.sort, n.name, offset, err)

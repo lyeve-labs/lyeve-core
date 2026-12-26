@@ -308,8 +308,10 @@ func (h *ContentHandler) deliveryReader(ctx context.Context) *deliveryReader {
 
 // schema returns the tenant's definition of name when delivery serves it,
 // and nil when it does not: no such type, a name spelled otherwise than it
-// is stored, a type its tenant has not marked, or one REST does not read. A
-// definition that cannot be read is an error, so the path fails closed.
+// is stored, a type its tenant has not marked, one REST does not read, or one
+// some rule narrows to a caller's rows, because delivery knows no caller to
+// hold them to. A definition or a rule that cannot be read is an error, so
+// the path fails closed.
 func (d *deliveryReader) schema(name string) (*core.Schema, error) {
 	if sc, seen := d.open[name]; seen {
 		return sc, nil
@@ -323,8 +325,33 @@ func (d *deliveryReader) schema(name string) (*core.Schema, error) {
 	case sc == nil || sc.Name != name || !sc.PublicDelivery || !sc.Transports.CanRead(core.TransportREST):
 		sc = nil
 	}
+	if sc != nil {
+		whole, err := d.servesEveryRow(sc)
+		if err != nil {
+			return nil, fmt.Errorf("delivery schema %s: %w", name, err)
+		}
+		if !whole {
+			sc = nil
+		}
+	}
 	d.open[name] = sc
 	return sc, nil
+}
+
+// servesEveryRow reports whether a caller nobody knows reaches every row of
+// sc. A type with an owner is never served, whatever the rules answer. A type
+// without one can still be narrowed, to the rows whose parent the caller
+// reaches, so rules that know about rows are asked.
+func (d *deliveryReader) servesEveryRow(sc *core.Schema) (bool, error) {
+	if sc.WithOwner {
+		return false, nil
+	}
+	scoper, ok := d.h.checker().(core.RowScoper)
+	if !ok {
+		return true, nil
+	}
+	scope, err := scoper.RowScope(d.ctx, &core.AuthClaims{}, sc.Name, core.ActionRead)
+	return scope.All, err
 }
 
 // hiddenFields is what delivery leaves out of an entry of sc: every field
@@ -632,21 +659,21 @@ func (h *ContentHandler) deliveryPopulate(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	var gateErr error
-	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 		if f.RelationType != core.RelBelongsTo && f.RelationType != "" {
-			return nil, nil, false, false
+			return nil, nil, false, core.RowReach{}, false
 		}
 		sc, err := d.schema(f.RelationTo)
 		if err != nil || sc == nil {
 			gateErr = errors.Join(gateErr, err)
-			return nil, nil, false, false
+			return nil, nil, false, core.RowReach{}, false
 		}
 		hidden, err := d.hiddenFields(sc)
 		if err != nil {
 			gateErr = errors.Join(gateErr, err)
-			return nil, nil, false, false
+			return nil, nil, false, core.RowReach{}, false
 		}
-		return publishedOnly(hidden.Apply), hidden.Names, false, true
+		return publishedOnly(hidden.Apply), hidden.Names, false, core.RowReach{All: true}, true
 	}
 	err := h.store.PopulateStrict(r.Context(), items, cfg, hidden.Names, gate)
 	if gateErr == nil && errors.Is(err, db.ErrPopulateTooLarge) {
@@ -697,6 +724,7 @@ func (h *ContentHandler) DeliveryList(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := h.store.ListPage(r.Context(), sc.Name, db.ListQuery{
 		Limit: q.limit, Offset: q.offset, Filters: filters, Ranges: ranges, Conditions: conds, Sort: q.sort,
+		Rows: core.RowReach{All: true},
 	})
 	if err != nil {
 		storeError(w, r, err, "failed to list content")

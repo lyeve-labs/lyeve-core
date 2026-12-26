@@ -12,6 +12,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db/dialect"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // ListSort names the column a list is ordered by and its direction. The zero
@@ -43,7 +44,8 @@ type ListRange struct {
 // both keyed by column, the conditions with any other operator, and the
 // order. A condition may name a path to a related entry's field, which
 // PathGate answers the caller's rights for, and with no PathGate a path is
-// an unknown key.
+// an unknown key. Rows is the rows the caller reaches, and its zero value
+// lists none, so a caller that resolved no reach serves an empty page.
 type ListQuery struct {
 	Limit      int
 	Offset     int
@@ -52,6 +54,7 @@ type ListQuery struct {
 	Conditions []ListCondition
 	Sort       ListSort
 	PathGate   PathGate
+	Rows       core.RowReach
 }
 
 // orderBy answers the ORDER BY terms for o over the table aliased r. A row
@@ -269,7 +272,7 @@ func rangeValue(f domain.SchemaField, v any) (any, error) {
 }
 
 // listCursorSorted is ListCursorSorted for a sort that names a column.
-func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, table, cursor string, limit int, drafts bool, sort ListSort) ([]*domain.Content, error) {
+func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, table, cursor string, limit int, drafts bool, sort ListSort, reach core.RowReach) ([]*domain.Content, error) {
 	if _, err := orderedField(sc, sort.Column); err != nil {
 		return nil, err
 	}
@@ -283,7 +286,12 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 		limitClause = "OFFSET 0 ROWS FETCH NEXT $1 ROWS ONLY"
 	}
 	args := []any{limit, tenant.ID(ctx)}
-	where := "r.tenant_id = $2" + softDeleteWhere(sc) + draftWhere(sc, "r", drafts)
+	first := 3
+	if cursor != "" {
+		first = 4
+	}
+	reached, bound := s.listReachWhere(ctx, reach, table, first)
+	where := "r.tenant_id = $2" + softDeleteWhere(sc) + draftWhere(sc, "r", drafts) + reached
 	col := "r." + d.QuoteIdentifier(sort.Column)
 	valued, null := col+" IS NOT NULL", col+" IS NULL"
 	if cursor != "" {
@@ -292,10 +300,11 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 			return nil, fmt.Errorf("%w: invalid cursor", domain.ErrBadRequest)
 		}
 		args = append(args, cursorID)
-		if valued, null, err = s.afterCursor(ctx, d, sc, table, sort, cursorID, drafts); err != nil {
+		if valued, null, err = s.afterCursor(ctx, d, sc, table, sort, cursorID, drafts, reach); err != nil {
 			return nil, err
 		}
 	}
+	args = append(args, bound...)
 	from := table
 	switch {
 	case !systemTimestamp(sort.Column):
@@ -340,15 +349,17 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 // so an index on the column can start the read at the cursor.
 //
 // Both reads of the cursor row see only a row the list would serve this
-// caller. A deleted row, or a draft for a caller who cannot read drafts,
-// answers as an id that names nothing, or the next page would say where the
-// hidden row's value falls.
-func (s *ContentStore) afterCursor(ctx context.Context, d dialect.Dialect, sc *domain.Schema, table string, sort ListSort, cursorID uuid.UUID, drafts bool) (valued, null string, err error) {
+// caller. A deleted row, a draft for a caller who cannot read drafts, or a row
+// outside reach answers as an id that names nothing, or the next page would
+// say where the hidden row's value falls. The value's subquery binds reach
+// from $4, where the page binds it too.
+func (s *ContentStore) afterCursor(ctx context.Context, d dialect.Dialect, sc *domain.Schema, table string, sort ListSort, cursorID uuid.UUID, drafts bool, reach core.RowReach) (valued, null string, err error) {
 	qcol := d.QuoteIdentifier(sort.Column)
 	visible := softDeleteWhere(sc) + draftWhere(sc, "c", drafts)
+	reached, bound := s.reachWhere(ctx, reach, "c", 3)
 	row, err := s.pool.QueryRow(ctx, fmt.Sprintf(
-		`SELECT CASE WHEN c.%s IS NULL THEN 1 ELSE 0 END FROM %s c WHERE c.id = $1 AND c.tenant_id = $2%s`, qcol, table, visible),
-		cursorID, tenant.ID(ctx))
+		`SELECT CASE WHEN c.%s IS NULL THEN 1 ELSE 0 END FROM %s c WHERE c.id = $1 AND c.tenant_id = $2%s`, qcol, table, visible+reached),
+		append([]any{cursorID, tenant.ID(ctx)}, bound...)...)
 	if err != nil {
 		return "", "", fmt.Errorf("list cursor %s: %w", table, err)
 	}
@@ -367,7 +378,8 @@ func (s *ContentStore) afterCursor(ctx context.Context, d dialect.Dialect, sc *d
 	if isNull == 1 {
 		return "", fmt.Sprintf("%s IS NULL AND r.id %s $3", col, cmp), nil
 	}
-	value := fmt.Sprintf("(SELECT c.%s FROM %s c WHERE c.id = $3 AND c.tenant_id = $2%s)", qcol, table, visible)
+	reached, _ = s.reachWhere(ctx, reach, "c", 4)
+	value := fmt.Sprintf("(SELECT c.%s FROM %s c WHERE c.id = $3 AND c.tenant_id = $2%s)", qcol, table, visible+reached)
 	valued = fmt.Sprintf("%s %s= %s AND (%s %s %s OR r.id %s $3)", col, cmp, value, col, cmp, value, cmp)
 	if systemTimestamp(sort.Column) {
 		return valued, "", nil

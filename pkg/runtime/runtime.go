@@ -481,6 +481,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// The engine host is the single concrete core.Host backing every
 	// in-process plugin.
 	hostBase := enginehost.NewHost(pool, rawDB, cfg, hookRegistry, opts.Version)
+	// A content transport asks core.AuthorizeContent with no definition in
+	// hand, so the check reads the registry from here. It is resolved on each
+	// read, because a plugin registers its engine after this.
+	defer core.RegisterContentDefinitions(core.LazySchemaSource(hostBase.(core.SchemaSourceProvider).SchemaSource))()
 	if rawDB != nil {
 		if err := attachSessionPools(context.Background(), hostBase, pool.Engine(), cfg.DatabaseURL); err != nil {
 			logger.Error("failed to open a session pool", "err", err)

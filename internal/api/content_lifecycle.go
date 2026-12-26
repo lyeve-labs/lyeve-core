@@ -30,12 +30,8 @@ func actorID(r *http.Request) *uuid.UUID {
 // actorIDFromCtx is actorID for a caller that holds only the request's
 // context, such as a configuration section applied on a plugin's route.
 func actorIDFromCtx(ctx context.Context) *uuid.UUID {
-	claims := core.GetClaims(ctx)
-	if claims == nil || claims.IsAPIKey {
-		return nil
-	}
-	id, err := uuid.Parse(claims.UserID)
-	if err != nil {
+	id, ok := core.GetClaims(ctx).PersonID()
+	if !ok {
 		return nil
 	}
 	return &id
@@ -48,7 +44,8 @@ func (h *ContentHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	if !h.checkTransport(w, r, schemaName, "update") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "update") {
+	reach, ok := h.checkPermission(w, r, schemaName, "update")
+	if !ok {
 		return
 	}
 	id, err := reqparse.ParseUUID(r, "id")
@@ -56,7 +53,7 @@ func (h *ContentHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid id")
 		return
 	}
-	h.setStatus(w, r, schemaName, id, "published", "failed to publish content")
+	h.setStatus(w, r, schemaName, id, reach, "published", "failed to publish content")
 }
 
 // Unpublish transitions a content record to _status='draft'.
@@ -66,7 +63,8 @@ func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 	if !h.checkTransport(w, r, schemaName, "update") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "update") {
+	reach, ok := h.checkPermission(w, r, schemaName, "update")
+	if !ok {
 		return
 	}
 	id, err := reqparse.ParseUUID(r, "id")
@@ -74,17 +72,23 @@ func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid id")
 		return
 	}
-	h.setStatus(w, r, schemaName, id, "draft", "failed to unpublish content")
+	h.setStatus(w, r, schemaName, id, reach, "draft", "failed to unpublish content")
 }
 
 // setStatus moves a record to status and fires the after-update event a
 // subscriber would see for any other write to it, so a search index, a
 // webhook or a response cache hears that an entry was published or withdrawn.
 // The status write has committed before the event fires, so a read failure
-// around it is logged and the answer is still 204.
-func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schemaName string, id uuid.UUID, status, failure string) {
+// around it is logged and the answer is still 204. A caller whose reach is
+// narrowed changes nothing until the row is read and found in it.
+func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schemaName string, id uuid.UUID, reach core.RowReach, status, failure string) {
 	var before map[string]any
-	if existing, err := h.store.GetByID(r.Context(), schemaName, id); err == nil && existing != nil {
+	existing, err := h.reachedRow(r, schemaName, id, reach)
+	if err != nil && !reach.All {
+		httpx.ErrorReq(w, r, storeFailureStatus(r, err), failure)
+		return
+	}
+	if err == nil && existing != nil {
 		before = existing.Data
 	}
 	if err := h.store.SetStatus(r.Context(), schemaName, id, status); err != nil {
@@ -115,7 +119,8 @@ func revisionError(w http.ResponseWriter, r *http.Request, err error, failure st
 // GET /api/v1/content/{schema}/{id}/revisions
 func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkPermission(w, r, schemaName, "read") {
+	reach, ok := h.checkPermission(w, r, schemaName, "read")
+	if !ok {
 		return
 	}
 	mask, maskOK := h.maskFor(w, r, schemaName)
@@ -133,15 +138,16 @@ func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 	}
 	// A revision is a snapshot of a state the row passed through, drafts
 	// included. A caller who cannot read drafts gets the history of a row
-	// they can read, and only its published states.
+	// they can read, and only its published states. A caller whose rows are
+	// narrowed gets the history of a row they reach.
 	drafts := h.draftResponse(w, r, schemaName)
-	if !drafts {
-		current, err := h.store.GetByID(r.Context(), schemaName, id)
+	if !drafts || !reach.All {
+		current, err := h.reachedRow(r, schemaName, id, reach)
 		if err != nil {
 			storeError(w, r, err, "failed to list revisions")
 			return
 		}
-		if !isPublished(current.Data) {
+		if !drafts && !isPublished(current.Data) {
 			httpx.ErrorReq(w, r, http.StatusNotFound, "not found")
 			return
 		}
@@ -169,7 +175,8 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	if !h.checkTransport(w, r, schemaName, "update") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "update") {
+	reach, ok := h.checkPermission(w, r, schemaName, "update")
+	if !ok {
 		return
 	}
 	mask, maskOK := h.maskFor(w, r, schemaName)
@@ -190,6 +197,13 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	// A record outside the caller's reach answers as an unknown revision does.
+	if !reach.All {
+		if _, err := h.reachedRow(r, schemaName, id, reach); err != nil {
+			httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to get revision")
+			return
+		}
+	}
 	rev, err := store.GetRecordRevision(r.Context(), revID)
 	if err != nil {
 		revisionError(w, r, err, "failed to get revision")
@@ -203,7 +217,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	}
 	// The restore needs the record's current version to write against, so a
 	// read failure here is the caller's answer.
-	existing, err := h.store.GetByID(r.Context(), schemaName, id)
+	existing, err := h.reachedRow(r, schemaName, id, reach)
 	if err != nil {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to get content for restore")
 		return
@@ -214,11 +228,11 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	}
 	// A restore that loses a race to another write tries once more against
 	// the entry as it now stands, as an update does.
-	item, existing, err := h.saveRacing(r, schemaName, id, existing, func(current *domain.Content) (*domain.Content, error) {
+	item, existing, err := h.saveRacing(r, schemaName, id, existing, reach, func(current *domain.Content) (*domain.Content, error) {
 		// A revision can predate the content type's current rules, so it is
 		// checked as an update of every field it holds before anything is
 		// written.
-		restored := keepReadOnly(sc, withoutStatus(rev.Data), current.Data)
+		restored := keepReadOnly(sc, withoutOwner(withoutStatus(rev.Data)), current.Data)
 		if err := coerceEveryNumber(sc, restored); err != nil {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "the revision holds a number out of range")
 			return nil, errAnswered
@@ -233,8 +247,12 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
 			return nil, errAnswered
 		}
+		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, restored))
+		if !ok {
+			return nil, errAnswered
+		}
 		h.snapshot(r, schemaName, id, current.Data)
-		return h.store.Update(r.Context(), schemaName, id, restored, current.UpdatedAt)
+		return h.store.Update(stored.Context(), schemaName, id, restored, current.UpdatedAt)
 	})
 	if errors.Is(err, errAnswered) {
 		return
@@ -325,14 +343,15 @@ func (h *ContentHandler) warnNoStreamDeadline(err error) {
 // goes through the field mask and the after-response hooks a read applies,
 // so the stream serves no field that GET would withhold from this caller.
 //
-// The read grant, the draft grant, the mask and whether the schema has draft
-// and publish are asked again for every event, not held from the open. A
-// stream lives for hours, and an operator who revokes a read, takes away
-// draft access, hides a field or switches draft and publish on expects the
-// next event to obey it, not the next reconnect. A refused read ends the stream
-// after an error event, and so does a rule store that cannot answer, because
-// an event it cannot judge is not sent. A change that may be to a draft is
-// skipped while the caller may not read drafts, and the stream stays open.
+// The read grant, the rows it reaches, the draft grant, the mask and whether
+// the schema has draft and publish are asked again for every event, not held
+// from the open. A stream lives for hours, and an operator who revokes a
+// read, takes away draft access, hides a field or switches draft and publish
+// on expects the next event to obey it, not the next reconnect. A refused
+// read ends the stream after an error event, and so does a rule store that
+// cannot answer, because an event it cannot judge is not sent. A change that
+// may be to a draft is skipped while the caller may not read drafts, and the
+// stream stays open.
 //
 // A credential holds at most contentStreamsPerCredential streams open and a
 // tenant at most contentStreamsPerTenant, because each write costs every open
@@ -361,7 +380,7 @@ func (h *ContentHandler) Stream(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "list") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "read") {
+	if _, ok := h.checkPermission(w, r, schemaName, "read"); !ok {
 		return
 	}
 	if _, ok := h.maskFor(w, r, schemaName); !ok {
@@ -490,25 +509,63 @@ func (h *ContentHandler) Stream(w http.ResponseWriter, r *http.Request) {
 // streamAccess asks whether the caller may still read schema and resolves
 // the mask that applies now. It is the open's checks without a response,
 // because by the time an event arrives the headers have been sent. send is
-// false for a change that may be to a draft when the caller may not read
-// drafts now, which skips that change without ending the stream.
+// false for a change to a row outside the caller's reach, and for one that may
+// be to a draft when the caller may not read drafts now. It is false too while
+// the type's definition cannot be read, for anyone a row rule could bind. Each
+// skips that change without ending the stream.
 func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[string]any) (mask func(map[string]any) map[string]any, send bool, err error) {
 	if h.streamCredential != nil {
 		if err := h.streamCredential(r); err != nil {
 			return nil, false, err
 		}
 	}
-	if err := h.authorize(r, schema, "read"); err != nil {
+	// One read of the definition judges the whole event, so a write costs an
+	// open stream one lookup and every check below agrees on the type.
+	def := &eventSchema{SchemaSource: h.schemas, name: schema}
+	var schemas core.SchemaSource
+	if h.schemas != nil {
+		schemas = def
+	}
+	reach, err := authorizeRows(r.Context(), h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
+	switch {
+	case err != nil && def.err != nil:
+		// The rules grant the read, and whether the type's rows have owners
+		// is not known.
+		return nil, false, nil
+	case err != nil:
 		return nil, false, err
 	}
-	if !core.ContentEventPublished(h.streamDraftPublish(r, schema), data) && !h.canReadDrafts(r, schema) {
+	if reached, err := h.store.Reaches(r.Context(), reach, data); err != nil || !reached {
+		return nil, false, err
+	}
+	if !core.ContentEventPublished(streamDraftPublish(r, schemas, schema), data) && !h.canReadDrafts(r, schema) {
 		return nil, false, nil
 	}
-	mask, err = h.fieldMask(r, schema)
+	hidden, err := h.hiddenFieldsBy(r, schemas, schema)
 	if err != nil {
 		return nil, false, err
 	}
-	return mask, true, nil
+	return hidden.Apply, true, nil
+}
+
+// eventSchema is a schema source that reads the definition of one type once.
+type eventSchema struct {
+	core.SchemaSource
+	name string
+	read bool
+	sc   *core.Schema
+	err  error
+}
+
+func (e *eventSchema) GetByName(ctx context.Context, name string) (*core.Schema, error) {
+	if name != e.name {
+		return e.SchemaSource.GetByName(ctx, name)
+	}
+	if !e.read {
+		e.sc, e.err = e.SchemaSource.GetByName(ctx, name)
+		e.read = true
+	}
+	return e.sc, e.err
 }
 
 // streamDraftPublish reports whether schema has draft and publish now. It is
@@ -519,11 +576,11 @@ func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[s
 // source cannot read is treated as having draft and publish, so a failed
 // lookup withholds a change rather than sending it. A handler built with no
 // source at all has no schema that could have one.
-func (h *ContentHandler) streamDraftPublish(r *http.Request, schema string) bool {
-	if h.schemas == nil {
+func streamDraftPublish(r *http.Request, schemas core.SchemaSource, schema string) bool {
+	if schemas == nil {
 		return false
 	}
-	sc, err := h.schemas.GetByName(r.Context(), schema)
+	sc, err := schemas.GetByName(r.Context(), schema)
 	if err != nil || sc == nil {
 		return true
 	}

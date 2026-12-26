@@ -117,6 +117,9 @@ const (
 	// CodeValidationRelationSelfLink refuses a value for a many_to_many from a
 	// content type to itself, which has no pivot and so keeps no links.
 	CodeValidationRelationSelfLink Code = "VALIDATION_RELATION_SELF_LINK"
+	// CodeValidationOwnerNotWritable refuses an owner in an entry's body. The
+	// engine records the account that created the entry.
+	CodeValidationOwnerNotWritable Code = "VALIDATION_OWNER_NOT_WRITABLE"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"

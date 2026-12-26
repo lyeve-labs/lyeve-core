@@ -23,7 +23,7 @@ import (
 
 // cappedStreamHandler is a stream handler with the router's slot counters.
 func cappedStreamHandler() *ContentHandler {
-	return &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{allow: true}}, streamSlots: new(streamSlots), streamDeadlineWarn: new(sync.Once)}
+	return &ContentHandler{hooks: hooks.NewRegistry(), schemas: newFakeSchemaSource(&core.Schema{Name: "notes"}), perms: fakeProvider{fakeChecker{allow: true}}, streamSlots: new(streamSlots), streamDeadlineWarn: new(sync.Once)}
 }
 
 // asSession is a session of a new account in tenantID, so streams opened on
@@ -344,7 +344,7 @@ func TestAPIRouter_ContentStreamCapsAKey(t *testing.T) {
 		})
 	}
 	router, err := NewAPIRouter(&fakeDB{engine: "postgres"}, testConfig(), nil, WithLifetime(testLifetime(t)), WithAPIKeyAuth(key),
-		WithPermissionChecker(fakeProvider{fakeChecker{allow: true}}))
+		WithPermissionChecker(fakeProvider{fakeChecker{allow: true}}), WithSchemaSource(newFakeSchemaSource(&core.Schema{Name: "notes"})))
 	require.NoError(t, err)
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)

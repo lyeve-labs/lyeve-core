@@ -33,9 +33,10 @@ const MaxPathConditions = 4
 
 // PathGate answers what the caller may read of a content type a list filter
 // path reaches: whether it may read the type at all, the columns its mask
-// hides there, and whether a draft of the type counts as an entry it could be
-// served. An error is a rule store that cannot answer.
-type PathGate func(ctx context.Context, schemaName string) (hides func(column string) bool, drafts bool, ok bool, err error)
+// hides there, whether a draft of the type counts as an entry it could be
+// served, and the rows of it that count. An error is a rule store that cannot
+// answer.
+type PathGate func(ctx context.Context, schemaName string) (hides func(column string) bool, drafts bool, rows core.RowReach, ok bool, err error)
 
 // IsPath reports whether a list filter key is a path through relations,
 // such as author.name.
@@ -48,7 +49,8 @@ func IsPath(key string) bool {
 // from the row it leaves. A belongs_to reads key on the row it leaves, a
 // has_one or has_many reads key on the target, which keyText marks when it
 // is not a UUID column, and a many_to_many reads the pivot's from and to
-// columns. drafts is whether a draft of the target counts.
+// columns. drafts is whether a draft of the target counts, and rows which of
+// its rows do.
 type pathStep struct {
 	field    domain.SchemaField
 	target   *domain.Schema
@@ -58,6 +60,7 @@ type pathStep struct {
 	pivot    string
 	from, to string
 	drafts   bool
+	rows     core.RowReach
 }
 
 // pathCondition is a condition on a field of the last type a path reaches,
@@ -106,7 +109,7 @@ func (s *ContentStore) pathCondition(ctx context.Context, schemaName string, sc 
 	if gate == nil || len(names) > maxPathRelations+1 || slices.Contains(names, "") {
 		return pathCondition{}, unknown
 	}
-	hides, _, ok, err := gate(ctx, schemaName)
+	hides, _, _, ok, err := gate(ctx, schemaName)
 	if err != nil || !ok {
 		return pathCondition{}, cmp.Or(err, unknown)
 	}
@@ -153,12 +156,12 @@ func (s *ContentStore) pathStep(ctx context.Context, sourceName string, source *
 	case err != nil:
 		return pathStep{}, nil, false, fmt.Errorf("content list path: %w", err)
 	}
-	targetHides, drafts, ok, err := gate(ctx, f.RelationTo)
+	targetHides, drafts, rows, ok, err := gate(ctx, f.RelationTo)
 	if err != nil || !ok {
 		return pathStep{}, nil, false, err
 	}
 	targetHides = orNone(targetHides)
-	step := pathStep{field: f, target: target, table: table, drafts: drafts}
+	step := pathStep{field: f, target: target, table: table, drafts: drafts, rows: rows}
 	switch f.RelationType {
 	case domain.RelBelongsTo, "":
 		step.key = fieldColumn(f)
@@ -200,16 +203,17 @@ func onceEach(gate PathGate) PathGate {
 	type answer struct {
 		hides      func(string) bool
 		drafts, ok bool
+		rows       core.RowReach
 		err        error
 	}
 	asked := map[string]answer{}
-	return func(ctx context.Context, schemaName string) (func(string) bool, bool, bool, error) {
+	return func(ctx context.Context, schemaName string) (func(string) bool, bool, core.RowReach, bool, error) {
 		a, seen := asked[schemaName]
 		if !seen {
-			a.hides, a.drafts, a.ok, a.err = gate(ctx, schemaName)
+			a.hides, a.drafts, a.rows, a.ok, a.err = gate(ctx, schemaName)
 			asked[schemaName] = a
 		}
-		return a.hides, a.drafts, a.ok, a.err
+		return a.hides, a.drafts, a.rows, a.ok, a.err
 	}
 }
 
@@ -298,7 +302,8 @@ func orderedType(fieldType string) bool {
 // or in holds, so an entry with no related entry matches them, as an entry
 // with no value matches them on its own field. empty=false holds when a
 // related entry's field has a value, and empty=true is its negation.
-func pathClause(engine string, p pathCondition, n int) (string, []any, error) {
+func (s *ContentStore) pathClause(ctx context.Context, p pathCondition, n int) (string, []any, error) {
+	engine := s.pool.Engine()
 	d := dialect.Must(engine)
 	col := pathAlias(len(p.steps)) + "." + d.QuoteIdentifier(p.cond.Column)
 	op, negate := p.cond.Op, false
@@ -337,8 +342,15 @@ func pathClause(engine string, p pathCondition, n int) (string, []any, error) {
 		}
 		pred = col + " " + cmpOp + " " + fieldParam(engine, p.field, n)
 	}
+	args = slices.Clone(args)
 	for k := len(p.steps) - 1; k >= 0; k-- {
-		pred = stepExists(engine, p.steps[k], k, pred)
+		reached := func(alias string) string {
+			where, _ := s.reachWhere(ctx, p.steps[k].rows, alias, n+len(args))
+			return where
+		}
+		pred = stepExists(engine, p.steps[k], k, pred, reached)
+		_, bound := s.reachWhere(ctx, p.steps[k].rows, "", 0)
+		args = append(args, bound...)
 	}
 	if negate {
 		return "NOT " + pred, args, nil
@@ -356,13 +368,13 @@ func pathAlias(k int) string {
 }
 
 // stepExists answers the predicate that holds when the row step k leaves has
-// a related row through st, one this caller could be served, for which
-// inner holds: in the tenant, out of the trash, and published unless a
-// draft counts. A has_one serves the newest of its rows the caller could be
-// served, by created_at and then id, and only that one counts, so a newer
-// draft hides a published row only from a caller whose drafts count there,
-// as a populated has_one does.
-func stepExists(engine string, st pathStep, k int, inner string) string {
+// a related row through st, one this caller could be served, for which inner
+// holds: in the tenant, out of the trash, published unless a draft counts,
+// and in the caller's reach, which reached answers for an alias. A has_one
+// serves the newest of its rows the caller could be served, by created_at and
+// then id, and only that one counts, so a newer draft hides a published row
+// only from a caller whose drafts count there, as a populated has_one does.
+func stepExists(engine string, st pathStep, k int, inner string, reached func(alias string) string) string {
 	d := dialect.Must(engine)
 	parent, a := pathAlias(k), pathAlias(k+1)
 	live := func(alias string) string {
@@ -370,7 +382,7 @@ func stepExists(engine string, st pathStep, k int, inner string) string {
 		if st.target.WithSoftDelete {
 			w += " AND " + alias + ".deleted_at IS NULL"
 		}
-		return w
+		return w + reached(alias)
 	}
 	served := live(a) + draftWhere(st.target, a, st.drafts)
 	switch st.field.RelationType {

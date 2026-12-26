@@ -12,6 +12,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -86,7 +87,7 @@ func TestContentStore_ListRelatedPagesEachEntryOnce(t *testing.T) {
 			t.Fatalf("SetRelations: %v", err)
 		}
 		assertPagedOnce(t, created, func(offset int) ([]*domain.Content, error) {
-			items, _, err := store.ListRelated(ctx, "order_posts", post.ID, rel, orderPage, offset, true)
+			items, _, err := store.ListRelated(ctx, "order_posts", post.ID, rel, orderPage, offset, true, core.RowReach{All: true})
 			return items, err
 		})
 	})
@@ -174,7 +175,7 @@ func TestContentStore_SortedListKeepsNullsLastOnEveryPage(t *testing.T) {
 					filters = map[string]any{"kind": kind}
 				}
 				for offset := range want {
-					page, err := store.ListPage(ctx, sc.Name, db.ListQuery{Limit: 4, Offset: offset, Filters: filters, Sort: sort})
+					page, err := store.ListPage(ctx, sc.Name, db.ListQuery{Rows: core.RowReach{All: true}, Limit: 4, Offset: offset, Filters: filters, Sort: sort})
 					if err != nil {
 						t.Fatalf("ListPage %s at %d: %v", sort, offset, err)
 					}
@@ -183,13 +184,13 @@ func TestContentStore_SortedListKeepsNullsLastOnEveryPage(t *testing.T) {
 			}
 
 			want := nullsLastLabels(t, pool, domain.TableName(sc.Name), "", desc)
-			all, err := store.ListCursorSorted(ctx, sc.Name, "", len(want)+1, false, sort)
+			all, err := store.ListCursorSorted(ctx, sc.Name, "", len(want)+1, false, sort, core.RowReach{All: true})
 			if err != nil {
 				t.Fatalf("ListCursorSorted %s: %v", sort, err)
 			}
 			assert.Equal(t, want[:4], labels(all[:4]), "%s first cursor page", sort)
 			for k, after := range all {
-				page, err := store.ListCursorSorted(ctx, sc.Name, after.ID.String(), 4, false, sort)
+				page, err := store.ListCursorSorted(ctx, sc.Name, after.ID.String(), 4, false, sort, core.RowReach{All: true})
 				if err != nil {
 					t.Fatalf("ListCursorSorted %s after %d: %v", sort, k, err)
 				}

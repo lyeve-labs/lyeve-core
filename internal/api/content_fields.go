@@ -57,7 +57,7 @@ func resolveFields(sc *core.Schema, hidden core.HiddenFields, names []string) (c
 			keys[col] = []string{col}
 		}
 	}
-	for key, on := range map[string]bool{"deleted_at": sc.WithSoftDelete, "_status": sc.WithDraftPublish, "_locale": sc.WithLocalization} {
+	for key, on := range map[string]bool{"deleted_at": sc.WithSoftDelete, "_status": sc.WithDraftPublish, "_locale": sc.WithLocalization, core.ContentOwnerKey: sc.WithOwner} {
 		if on {
 			keys[key] = []string{key}
 		}

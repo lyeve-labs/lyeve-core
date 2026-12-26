@@ -273,6 +273,10 @@ var translations = map[Code]map[string]string{
 		"en": "The field {field} links a content type to itself, which keeps no links, so it cannot be written.",
 		"fr": "Le champ {field} relie un type de contenu à lui-même et ne conserve aucun lien. Il ne peut donc pas être écrit.",
 	},
+	CodeValidationOwnerNotWritable: {
+		"en": "The field {field} is set by the engine to the account that created the entry, so it cannot be written.",
+		"fr": "Le champ {field} est renseigné par le moteur avec le compte qui a créé l'entrée. Il ne peut donc pas être écrit.",
+	},
 
 	// Schema Validation
 	CodeSchemaValidationEmail: {

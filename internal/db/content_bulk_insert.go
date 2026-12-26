@@ -14,6 +14,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db/dialect"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // bulkBatch is a bulk create's rows ready to bind: an id minted for each, and
@@ -36,7 +37,7 @@ type bulkGroup struct {
 // newBulkBatch binds every item. The ids are minted here on every dialect,
 // so the rows a statement returns or reads back map to the items by id
 // whatever order the database answers in.
-func newBulkBatch(engine string, sc *domain.Schema, items []map[string]any) (*bulkBatch, error) {
+func newBulkBatch(ctx context.Context, engine string, sc *domain.Schema, items []map[string]any) (*bulkBatch, error) {
 	d := dialect.Must(engine)
 	b := &bulkBatch{ids: make([]uuid.UUID, len(items))}
 	byCols := map[string]int{}
@@ -44,6 +45,10 @@ func newBulkBatch(engine string, sc *domain.Schema, items []map[string]any) (*bu
 		cols, args, err := buildInsert(sc, data, d)
 		if err != nil {
 			return nil, fmt.Errorf("bulk insert row: %w", err)
+		}
+		if owner, ok := ownerColumn(ctx, sc); ok {
+			cols = append(cols, d.QuoteIdentifier(core.ContentOwnerKey))
+			args = append(args, owner)
 		}
 		b.ids[i] = uuid.New()
 		key := strings.Join(cols, ",")

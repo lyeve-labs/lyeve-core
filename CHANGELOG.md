@@ -19,7 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Breaking:** setting a relation needs read access to the content type it points to, on every install, for every caller below admin. This covers a create, an update and a write to an entry's relations. An API key scoped to `content.posts:create` alone, a write-only `content:create` key, and a key whose schema list leaves out the target type now answer 422 when they set a relation they could set before. The message is the one for an entry that does not exist, so a caller cannot learn which entries a type it may not read holds. To keep such a client working, give the key a read scope on the target type, such as `content.categories:read`, and add the type to the key's schema list when it has one. The key's role needs read on the type as well. Writes that set no relation are unchanged.
 - The release binary links go-chi/chi v5.5.0, which fixes GHSA-j6qf-3m9c-vwj3, a client address its forwarded-header middleware let a caller spoof, and GO-2026-6824, a route context its not-found middleware changed. The engine uses neither middleware. It linked v5.3.2 before.
+- Changing an account's roles ends its sessions, and the account signs in again with the roles it now has. Before, an open session kept the old roles until its token expired. Saving the roles an account already holds ends nothing.
 - The engine and its release binary require golang.org/x/net v0.64.0, golang.org/x/crypto v0.60.0 and andybalholm/brotli v1.2.7, which fix advisories published against the v0.58.0, v0.56.0 and v1.2.3 they named before.
 
 ### Fixed
@@ -30,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A permission plugin can limit a caller to some entries of a content type: the ones they own, the ones whose parent entry they can read, or all of them. The engine holds every content route to that answer, which covers lists, cursor pages, single reads, writes, publishing, revisions, relations, `populate`, filters on a related entry and the change stream. An entry outside it answers 404, as an entry that does not exist does. An admin and a super admin reach every entry of their tenant, as before. A plugin route that asks for access to a whole content type is refused with 403 for a caller limited to some of its entries.
+- A content type with `with_owner` records in `_owner` the account that created each entry. The engine sets it, and a create that carries `_owner` answers 422 naming the field. An update may carry the value the entry already holds, so a client can send back the entry it read, and any other value answers 422. An API key has no account, so a key below admin cannot create an entry of such a type, and an entry an admin's key creates has no owner. Such a type is never served on the public delivery routes, and neither is a type a permission plugin limits to some of its entries. With a permission plugin that cannot limit entries, nobody below admin reaches such a type, on the content routes or through a plugin that serves content, such as GraphQL or gRPC. The schema engine in use has to create the column, so the flag needs one that supports it.
 - A plugin can update a content entry only while the entry still holds the `updated_at` the plugin read. An entry that changed since answers a conflict and nothing is written. The plugin holds no lock for it, so the checks other plugins run before an update may take their own.
 
 ## [0.69.2] - 2026-12-23

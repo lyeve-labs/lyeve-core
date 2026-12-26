@@ -1,0 +1,184 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/internal/i18n"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+)
+
+// authorizeRows is core.AuthorizeContentRows for the engine's own routes. A
+// type nobody defined has no rows, and the store answers its own 404.
+func authorizeRows(ctx context.Context, checker core.PermissionChecker, schemas core.SchemaSource, claims *core.AuthClaims, schema, action string) (core.RowReach, error) {
+	reach, err := core.AuthorizeContentRows(ctx, checker, schemas, claims, schema, action)
+	if errors.Is(err, domain.ErrNotFound) {
+		return core.RowReach{}, nil
+	}
+	return reach, err
+}
+
+// refusedType reports whether err is a refusal of the type itself, for a
+// reader that answers one by leaving the type out.
+func refusedType(err error) bool {
+	return errors.Is(err, errSchemaNotAllowed) || errors.Is(err, errScopeDenied) || errors.Is(err, errPermissionDenied)
+}
+
+// linkable is the rows of schema a write of the caller may link to, which are
+// the ones they read. A type they may not read at all has none.
+func (h *ContentHandler) linkable(r *http.Request, schema string) (core.RowReach, error) {
+	reach, err := h.authorize(r, schema, core.ActionRead)
+	if refusedType(err) {
+		return core.RowReach{}, nil
+	}
+	return reach, err
+}
+
+// reachedRow reads the row id of schema for a caller who reaches reach. A row
+// outside it is domain.ErrNotFound, the error a missing row gives, so the two
+// answer alike. A caller whose reach is narrowed reads past the item cache,
+// because the row decides what they may do to it.
+func (h *ContentHandler) reachedRow(r *http.Request, schema string, id uuid.UUID, reach core.RowReach) (*domain.Content, error) {
+	if reach.All {
+		return h.store.GetByID(r.Context(), schema, id)
+	}
+	item, err := h.store.GetCurrent(r.Context(), schema, id)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := h.store.Reaches(r.Context(), reach, item.Data)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	return item, nil
+}
+
+// refuseOwner answers 422 naming the owner when a write body carries one for
+// a type that keeps it, and reports whether it did. The engine stamps the
+// owner, so one a client sends is refused rather than dropped: a client that
+// believed it was stored would show the row to the wrong person.
+func refuseOwner(w http.ResponseWriter, r *http.Request, sc *domain.Schema, data map[string]any) bool {
+	if _, sent := data[core.ContentOwnerKey]; !sent || !sc.WithOwner {
+		return false
+	}
+	answerOwnerRefused(w, r)
+	return true
+}
+
+// dropOwner returns the body of an update without the owner it carries. A
+// client that sends back the row it read names the owner that row has, so the
+// same owner is dropped and any other is refused as refuseOwner refuses one.
+// stored is the row as the caller reads it, so one whose mask hides the owner
+// is refused every account and learns nothing from the answer.
+func dropOwner(w http.ResponseWriter, r *http.Request, sc *domain.Schema, data, stored map[string]any) (map[string]any, bool) {
+	sent, named := data[core.ContentOwnerKey]
+	if !named || !sc.WithOwner {
+		return data, true
+	}
+	if !sameAccount(sent, stored[core.ContentOwnerKey]) {
+		answerOwnerRefused(w, r)
+		return nil, false
+	}
+	return withoutOwner(data), true
+}
+
+// sameAccount reports whether a and b name one account, or both none.
+func sameAccount(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	left, errLeft := uuid.Parse(fmt.Sprint(a))
+	right, errRight := uuid.Parse(fmt.Sprint(b))
+	return errLeft == nil && errRight == nil && left == right
+}
+
+func answerOwnerRefused(w http.ResponseWriter, r *http.Request) {
+	respondValidation(w, r, []core.SchemaValidationError{{
+		Field: core.ContentOwnerKey,
+		Code:  string(i18n.CodeValidationOwnerNotWritable),
+		Rule:  "owner",
+	}})
+}
+
+// ownerFor is the account a new row of sc belongs to. It answers 403 and
+// returns false for a caller who may not create one: a caller below admin
+// whose rules reach no row they create, or with no person to own the row on a
+// type that keeps an owner.
+func (h *ContentHandler) ownerFor(w http.ResponseWriter, r *http.Request, sc *domain.Schema, reach core.RowReach) (uuid.UUID, bool) {
+	claims := requestClaims(r)
+	person, known := claims.PersonID()
+	if !claims.AboveRowScope() && ((sc.WithOwner && !known) || (!reach.All && reach.Owner == uuid.Nil)) {
+		httpx.ErrorReq(w, r, http.StatusForbidden, "permission denied")
+		return uuid.Nil, false
+	}
+	return person, true
+}
+
+// asWriter returns r for the store writes of this request: a new row is owned
+// by owner, and a relation links only to rows of targets the caller reads. It
+// answers 503 and returns false when that reach cannot be resolved. It is
+// resolved before the write, so no rule is read inside its transaction, and
+// after every subscriber that may add a link. The store refuses a link to a
+// type targets does not name.
+func (h *ContentHandler) asWriter(w http.ResponseWriter, r *http.Request, owner uuid.UUID, targets []string) (*http.Request, bool) {
+	writer := db.Writer{Owner: owner}
+	if !requestClaims(r).AboveRowScope() {
+		writer.Bound = true
+		writer.Related = map[string]core.RowReach{}
+		for _, target := range targets {
+			if _, seen := writer.Related[target]; seen {
+				continue
+			}
+			reach, err := h.linkable(r, target)
+			if err != nil {
+				httpx.StoreError(w, r, err, "database error")
+				return nil, false
+			}
+			writer.Related[target] = reach
+		}
+	}
+	return r.WithContext(db.WithWriter(r.Context(), writer)), true
+}
+
+// linkTargets names the types a write of rows to sc links to: the target of
+// every relation a row carries a value for, under the field's own name or its
+// column's, and of every one a new row takes a default for.
+func linkTargets(sc *domain.Schema, rows ...map[string]any) []string {
+	var out []string
+	for _, f := range sc.Fields {
+		if f.FieldType != "relation" || f.RelationTo == "" || slices.Contains(out, f.RelationTo) {
+			continue
+		}
+		if f.Default != nil || slices.ContainsFunc(rows, func(row map[string]any) bool {
+			_, named := row[f.Name]
+			_, keyed := row[core.FKColumn(f.Name, f.RelationFKName)]
+			return named || keyed
+		}) {
+			out = append(out, f.RelationTo)
+		}
+	}
+	return out
+}
+
+// withoutOwner returns data without the row's owner. A revision holds the one
+// the row had, and a restore writes a patch, which carries none.
+func withoutOwner(data map[string]any) map[string]any {
+	if _, ok := data[core.ContentOwnerKey]; !ok {
+		return data
+	}
+	out := maps.Clone(data)
+	delete(out, core.ContentOwnerKey)
+	return out
+}

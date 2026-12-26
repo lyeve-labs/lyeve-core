@@ -294,10 +294,14 @@ func (h *ContentHandler) checker() core.PermissionChecker {
 // store ships empty and only a super_admin can write to it, so without the
 // exemption a fresh install answers 403 to every content request whatever the
 // caller's role, and the one role able to grant access is the one refused.
-func (h *ContentHandler) checkPermission(w http.ResponseWriter, r *http.Request, schema, action string) bool {
-	switch err := h.authorize(r, schema, action); {
+//
+// It answers with the rows of schema the caller reaches for action, which
+// every read and write of a row holds itself to.
+func (h *ContentHandler) checkPermission(w http.ResponseWriter, r *http.Request, schema, action string) (core.RowReach, bool) {
+	reach, err := h.authorize(r, schema, action)
+	switch {
 	case err == nil:
-		return true
+		return reach, true
 	case errors.Is(err, errNoCaller):
 		httpx.ErrorReq(w, r, http.StatusUnauthorized, "authentication required")
 	case errors.Is(err, errSchemaNotAllowed):
@@ -306,10 +310,12 @@ func (h *ContentHandler) checkPermission(w http.ResponseWriter, r *http.Request,
 		httpx.ErrorReq(w, r, http.StatusForbidden, "insufficient scope")
 	case errors.Is(err, errPermissionDenied):
 		httpx.ErrorReq(w, r, http.StatusForbidden, "permission denied")
+	case errors.Is(err, core.ErrNoSchemaEngine):
+		storeError(w, r, err, "")
 	default:
 		httpx.StoreError(w, r, err, "database error")
 	}
-	return false
+	return core.RowReach{}, false
 }
 
 // The refusals authorize reports, shared with every other content transport
@@ -324,8 +330,8 @@ var (
 // authorize is checkPermission without the response, for a caller that has
 // to decide what to do with a refusal itself, such as a populated relation
 // that is left out rather than failing the read it belongs to.
-func (h *ContentHandler) authorize(r *http.Request, schema, action string) error {
-	return core.AuthorizeContent(r.Context(), h.checker(), requestClaims(r), schema, action)
+func (h *ContentHandler) authorize(r *http.Request, schema, action string) (core.RowReach, error) {
+	return authorizeRows(r.Context(), h.checker(), h.schemas, requestClaims(r), schema, action)
 }
 
 // maskFor resolves this request's field mask once and returns the function
@@ -362,15 +368,6 @@ func (h *ContentHandler) hiddenFor(w http.ResponseWriter, r *http.Request, schem
 	return nil, false
 }
 
-// fieldMask is maskFor without the response.
-func (h *ContentHandler) fieldMask(r *http.Request, schema string) (func(map[string]any) map[string]any, error) {
-	hidden, err := h.hiddenFields(r, schema)
-	if err != nil {
-		return nil, err
-	}
-	return hidden.Apply, nil
-}
-
 // hiddenFields resolves the fields of schema the caller may not read, with
 // each relation's column and populated record hidden together through the
 // schema's own definition. A schema the source does not know keeps the names
@@ -378,11 +375,16 @@ func (h *ContentHandler) fieldMask(r *http.Request, schema string) (func(map[str
 // fails the read, because guessing which column a relation uses could serve
 // the one the rule meant to hide.
 func (h *ContentHandler) hiddenFields(r *http.Request, schema string) (core.HiddenFields, error) {
+	return h.hiddenFieldsBy(r, h.schemas, schema)
+}
+
+// hiddenFieldsBy is hiddenFields with the definition read from schemas.
+func (h *ContentHandler) hiddenFieldsBy(r *http.Request, schemas core.SchemaSource, schema string) (core.HiddenFields, error) {
 	hidden, err := core.ContentHiddenFields(r.Context(), h.checker(), requestClaims(r), schema)
-	if err != nil || len(hidden) == 0 || h.schemas == nil {
+	if err != nil || len(hidden) == 0 || schemas == nil {
 		return hidden, err
 	}
-	sc, err := h.schemas.GetByName(r.Context(), schema)
+	sc, err := schemas.GetByName(r.Context(), schema)
 	switch {
 	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
 		return hidden, nil
@@ -419,13 +421,14 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 		mask   func(map[string]any) map[string]any
 		hides  func(string) bool
 		drafts bool
+		rows   core.RowReach
 		ok     bool
 	}
 	decided := map[string]decision{}
-	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 		target := f.RelationTo
 		if d, seen := decided[target]; seen {
-			return d.mask, d.hides, d.drafts, d.ok
+			return d.mask, d.hides, d.drafts, d.rows, d.ok
 		}
 		d := decision{}
 		// A relation into a content type that was deleted stays declared on
@@ -437,14 +440,15 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 			switch {
 			case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
 				decided[target] = d
-				return nil, nil, false, false
+				return nil, nil, false, core.RowReach{}, false
 			case err != nil:
 				ruleErr = err
 				decided[target] = d
-				return nil, nil, false, false
+				return nil, nil, false, core.RowReach{}, false
 			}
 		}
-		switch err := h.authorize(r, target, "read"); {
+		reach, err := h.authorize(r, target, "read")
+		switch {
 		case err == nil:
 			hidden, mErr := h.hiddenFields(r, target)
 			if mErr != nil {
@@ -459,13 +463,13 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 			if !drafts {
 				mask = publishedOnly(mask)
 			}
-			d = decision{mask: mask, hides: hidden.Names, drafts: drafts, ok: true}
+			d = decision{mask: mask, hides: hidden.Names, drafts: drafts, rows: reach, ok: true}
 		case errors.Is(err, errSchemaNotAllowed), errors.Is(err, errScopeDenied), errors.Is(err, errPermissionDenied), errors.Is(err, errNoCaller):
 		default:
 			ruleErr = err
 		}
 		decided[target] = d
-		return d.mask, d.hides, d.drafts, d.ok
+		return d.mask, d.hides, d.drafts, d.rows, d.ok
 	}
 	err := h.store.PopulateStrict(r.Context(), items, cfg, hidden.Names, gate)
 	var keyErr *db.InverseKeyError

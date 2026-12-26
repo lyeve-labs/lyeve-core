@@ -104,7 +104,7 @@ func TestContentHandler_Authorization_NoRuleEngine(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			got := h.checkPermission(rr, withRoles(tc.roles...), tc.resource, "create")
+			_, got := h.checkPermission(rr, withRoles(tc.roles...), tc.resource, "create")
 			if got != tc.want {
 				t.Fatalf("allowed = %v, want %v (status %d, body %s)", got, tc.want, rr.Code, rr.Body.String())
 			}
@@ -139,7 +139,7 @@ func TestContentHandler_Authorization_PluginChecker(t *testing.T) {
 	t.Run("a grant the kernel would refuse passes", func(t *testing.T) {
 		h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{allow: true}}}
 		rr := httptest.NewRecorder()
-		if !h.checkPermission(rr, withRoles("editor"), "posts", "create") {
+		if _, ok := h.checkPermission(rr, withRoles("editor"), "posts", "create"); !ok {
 			t.Fatalf("granted editor refused: %d %s", rr.Code, rr.Body.String())
 		}
 	})
@@ -147,7 +147,7 @@ func TestContentHandler_Authorization_PluginChecker(t *testing.T) {
 	t.Run("a refusal the kernel would grant is refused", func(t *testing.T) {
 		h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{allow: false}}}
 		rr := httptest.NewRecorder()
-		if h.checkPermission(rr, withRoles("super_admin"), "posts", "create") {
+		if _, ok := h.checkPermission(rr, withRoles("super_admin"), "posts", "create"); ok {
 			t.Fatal("super_admin allowed although the rule engine refused")
 		}
 		if rr.Code != http.StatusForbidden {
@@ -158,11 +158,11 @@ func TestContentHandler_Authorization_PluginChecker(t *testing.T) {
 	t.Run("a provider holding no checker falls back to the kernel", func(t *testing.T) {
 		h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{nil}}
 		rr := httptest.NewRecorder()
-		if !h.checkPermission(rr, withRoles("super_admin"), "posts", "create") {
+		if _, ok := h.checkPermission(rr, withRoles("super_admin"), "posts", "create"); !ok {
 			t.Fatalf("super_admin refused after the rule engine stopped: %d", rr.Code)
 		}
 		rr = httptest.NewRecorder()
-		if h.checkPermission(rr, withRoles("editor"), "posts", "create") {
+		if _, ok := h.checkPermission(rr, withRoles("editor"), "posts", "create"); ok {
 			t.Fatal("editor allowed after the rule engine stopped")
 		}
 	})
@@ -176,7 +176,7 @@ func TestContentHandler_Authorization_StoreFailureIs503(t *testing.T) {
 	h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{err: boom}}}
 
 	rr := httptest.NewRecorder()
-	if h.checkPermission(rr, withRoles("editor"), "posts", "create") {
+	if _, ok := h.checkPermission(rr, withRoles("editor"), "posts", "create"); ok {
 		t.Fatal("allowed although the rule store failed")
 	}
 	if rr.Code != http.StatusServiceUnavailable {
@@ -259,7 +259,7 @@ func TestContentHandler_Authorization_APIKey(t *testing.T) {
 			h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{tc.checker}}
 			rr := httptest.NewRecorder()
 			r := withKey(&core.AuthClaims{UserID: "key-1", Roles: []string{"reader"}, Scopes: []string{"content:read"}, Schemas: tc.schemas})
-			got := h.checkPermission(rr, r, tc.schema, "read")
+			_, got := h.checkPermission(rr, r, tc.schema, "read")
 			if got != (tc.status == http.StatusOK) {
 				t.Fatalf("allowed = %v, want status %d (got %d %s)", got, tc.status, rr.Code, rr.Body.String())
 			}
@@ -273,10 +273,10 @@ func TestContentHandler_Authorization_APIKey(t *testing.T) {
 		h := &ContentHandler{hooks: hooks.NewRegistry()}
 		rr := httptest.NewRecorder()
 		r := withKey(&core.AuthClaims{UserID: "key-1", Roles: []string{"super_admin"}, Schemas: []string{"posts"}})
-		if h.checkPermission(rr, r, "pages", "read") {
+		if _, ok := h.checkPermission(rr, r, "pages", "read"); ok {
 			t.Fatal("super_admin key reached a schema outside its list")
 		}
-		if !h.checkPermission(httptest.NewRecorder(), r, "posts", "read") {
+		if _, ok := h.checkPermission(httptest.NewRecorder(), r, "posts", "read"); !ok {
 			t.Fatal("super_admin key refused a schema on its list")
 		}
 	})
@@ -398,7 +398,7 @@ func TestContentHandler_Authorize_HoldsAKeyToItsNamedSchemas(t *testing.T) {
 			} else {
 				r = r.WithContext(context.WithValue(r.Context(), core.ClaimsKey, tc.claims))
 			}
-			err := h.authorize(r, tc.schema, tc.action)
+			_, err := h.authorize(r, tc.schema, tc.action)
 			if tc.want == nil {
 				require.NoError(t, err)
 			} else {
@@ -436,7 +436,7 @@ func (s *streamWriter) String() string {
 // mask to it as a read does.
 func TestContentHandler_Stream_AppliesTheMask(t *testing.T) {
 	reg := hooks.NewRegistry()
-	h := &ContentHandler{hooks: reg, perms: fakeProvider{fakeChecker{allow: true, mask: []string{"internal"}}}}
+	h := &ContentHandler{hooks: reg, schemas: newFakeSchemaSource(&core.Schema{Name: "posts"}), perms: fakeProvider{fakeChecker{allow: true, mask: []string{"internal"}}}}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r := withKey(&core.AuthClaims{UserID: "key-1", Roles: []string{"reader"}, Scopes: []string{"content:read"}})
