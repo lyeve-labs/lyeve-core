@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -233,15 +232,14 @@ func conditionClause(engine string, sc *domain.Schema, c ListCondition, n int) (
 	case OpIn, OpNotIn:
 		params := make([]string, len(c.Values))
 		for k := range c.Values {
-			params[k] = filterParam(engine, sc, c.Column, n+k)
+			params[k] = fieldParam(engine, f, n+k)
 		}
-		list := strings.Join(params, ", ")
 		if c.Op == OpIn {
-			return col + " IN (" + list + ")", c.Values, nil
+			return compareClause(engine, f, col, "IN", params...), c.Values, nil
 		}
-		return "(" + blank + " OR " + col + " NOT IN (" + list + "))", c.Values, nil
+		return "(" + blank + " OR " + compareClause(engine, f, col, "NOT IN", params...) + ")", c.Values, nil
 	case OpNotEqual:
-		return "(" + blank + " OR " + col + " <> " + filterParam(engine, sc, c.Column, n) + ")", c.Values, nil
+		return "(" + blank + " OR " + compareClause(engine, f, col, "<>", fieldParam(engine, f, n)) + ")", c.Values, nil
 	}
 	return "", nil, fmt.Errorf("content list: no predicate for operator %q", c.Op)
 }

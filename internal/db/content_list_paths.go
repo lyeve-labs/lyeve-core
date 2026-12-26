@@ -325,7 +325,7 @@ func (s *ContentStore) pathClause(ctx context.Context, p pathCondition, n int) (
 	case OpEmpty:
 		pred, args = "NOT "+blankExpr(engine, p.field, col), nil
 	case OpEqual:
-		pred = col + " = " + fieldParam(engine, p.field, n)
+		pred = compareClause(engine, p.field, col, "=", fieldParam(engine, p.field, n))
 	case OpContains:
 		pred = sqldialect.ILike(d.Name(), textExpr(engine, p.field, col), fmt.Sprintf("$%d", n)) + sqldialect.ILikeEscapeClause(d.Name())
 		args = []any{sqldialect.ILikeValue(d.Name(), p.cond.Values[0].(string))}
@@ -334,7 +334,7 @@ func (s *ContentStore) pathClause(ctx context.Context, p pathCondition, n int) (
 		for k := range args {
 			params[k] = fieldParam(engine, p.field, n+k)
 		}
-		pred = col + " IN (" + strings.Join(params, ", ") + ")"
+		pred = compareClause(engine, p.field, col, "IN", params...)
 	default:
 		cmpOp, ok := pathBounds[op]
 		if !ok {
