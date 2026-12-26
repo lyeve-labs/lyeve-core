@@ -723,8 +723,11 @@ func (h *ContentHandler) deliveryLocalizer(w http.ResponseWriter, r *http.Reques
 // answers 404. A localizer error, a page that does not line up with the
 // entries it was given, and a resolved locale that is not a language tag
 // answer 503, logged here and never relayed. Each entry keeps its source row
-// but for the fields deliveryLocalized takes from the localizer. Returns
-// false after answering.
+// but for the fields deliveryLocalized takes from the localizer. The
+// localizer gets copies of the rows, so one that writes into them cannot
+// reach the row the guard starts from, and a context without the
+// Accept-Language preference, so nothing it does can follow the header.
+// Returns false after answering.
 func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request, loc core.DeliveryLocalizer, locale string, sc *core.Schema, hidden core.HiddenFields, items []*domain.Content) bool {
 	if loc == nil {
 		return true
@@ -733,9 +736,10 @@ func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request
 	data := make([]map[string]any, len(items))
 	for i, item := range items {
 		ids[i] = item.ID.String()
-		data[i] = item.Data
+		data[i] = maps.Clone(item.Data)
 	}
-	out, resolved, served, err := loc.LocalizeDelivery(r.Context(), sc.Name, ids, locale, data)
+	ctx := core.WithContentLocale(r.Context(), "")
+	out, resolved, served, err := loc.LocalizeDelivery(ctx, sc.Name, ids, locale, data)
 	if err == nil && served && (len(out) != len(items) || len(resolved) != len(items)) {
 		err = fmt.Errorf("localizer answered %d entries and %d locales for %d", len(out), len(resolved), len(items))
 	}

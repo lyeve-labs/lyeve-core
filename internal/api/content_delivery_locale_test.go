@@ -14,21 +14,27 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // deliveryLocalizer stands in for a localizer that serves delivery. It
 // serves fr alone, compared byte for byte, and answers each row with title
 // and body translated and the keys of overlay laid over them, the way a
-// translation body can carry more than the schema marks. It records every
-// page it is asked for. fail, short and resolved make it answer the
-// failures a plugin can answer.
+// translation body can carry more than the schema marks. inPlace writes
+// those keys into the rows it was given and answers them, as a localizer
+// that breaks the contract does. It records every page it is asked for and
+// the Accept-Language preference its context carries. fail, short and
+// resolved make it answer the failures a plugin can answer.
 type deliveryLocalizer struct {
 	recordingLocalizer
-	pages    []deliveryPage
-	overlay  map[string]any
-	fail     error
-	short    bool
-	resolved *string
+	pages         []deliveryPage
+	headerLocales []string
+	overlay       map[string]any
+	inPlace       bool
+	fail          error
+	short         bool
+	resolved      *string
 }
 
 // deliveryPage is one call to LocalizeDelivery.
@@ -38,8 +44,9 @@ type deliveryPage struct {
 	locale string
 }
 
-func (f *deliveryLocalizer) LocalizeDelivery(_ context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, bool, error) {
+func (f *deliveryLocalizer) LocalizeDelivery(ctx context.Context, schema string, entryIDs []string, locale string, data []map[string]any) ([]map[string]any, []string, bool, error) {
 	f.pages = append(f.pages, deliveryPage{schema: schema, ids: slices.Clone(entryIDs), locale: locale})
+	f.headerLocales = append(f.headerLocales, core.ContentLocaleFromCtx(ctx))
 	if f.fail != nil {
 		return nil, nil, false, f.fail
 	}
@@ -49,7 +56,10 @@ func (f *deliveryLocalizer) LocalizeDelivery(_ context.Context, schema string, e
 	out := make([]map[string]any, len(data))
 	resolved := make([]string, len(data))
 	for i, row := range data {
-		m := maps.Clone(row)
+		m := row
+		if !f.inPlace {
+			m = maps.Clone(row)
+		}
 		m["title"] = "Titre"
 		m["body"] = "premier"
 		maps.Copy(m, f.overlay)
@@ -86,6 +96,14 @@ func deliveredItems(t *testing.T, rr *httptest.ResponseRecorder) []deliveredItem
 	var one deliveredItem
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &one), rr.Body.String())
 	return append(items, one)
+}
+
+// withQuery adds q to target, after its own query when it has one.
+func withQuery(target, q string) string {
+	if strings.Contains(target, "?") {
+		return target + "&" + q
+	}
+	return target + "?" + q
 }
 
 // variesOnLanguage reports whether a response names Accept-Language in Vary.
@@ -265,44 +283,101 @@ func TestDelivery_LocalizerFailureAnswersUnavailable(t *testing.T) {
 // A localizer replaces only the fields the schema marks localized. Every
 // other key it answers, a system column, a foreign key, a private field, a
 // field the schema does not mark and a key the schema does not have, is
-// served as the source row holds it, or not at all.
+// served as the source row holds it, or not at all. That holds for a
+// localizer that writes into the rows it was given too.
 func TestDelivery_LocalizedFieldGuard(t *testing.T) {
 	forEachDialectWithSchemas(t, []string{"delivery"}, func(t *testing.T, fx schemaContentFixture) {
-		loc := &deliveryLocalizer{overlay: map[string]any{
-			"_status":         "draft",
-			"_locale":         "de",
-			"author_id":       uuid.NewString(),
-			"id":              uuid.NewString(),
-			"meta":            map[string]any{"seo": "planted"},
-			"secret":          "leak",
-			"tally":           7,
-			"rank":            99,
-			"resolved_locale": "de",
-		}}
-		rg := newDeliveryRig(t, fx, nil, WithContentLocalizer(&localizerProvider{l: loc}))
-		id := rg.post(t, "t1", "dl_posts", "published", map[string]any{
-			"title": "pub", "body": "first", "secret": "hidden", "tally": 3, "rank": 3,
-		})
+		for name, inPlace := range map[string]bool{"answers copies": false, "writes in place": true} {
+			t.Run(name, func(t *testing.T) { checkLocalizedFieldGuard(t, fx, inPlace) })
+		}
+	})
+}
 
-		for _, path := range []string{deliveryPostsPath, deliveryPostsPath + "/" + id} {
-			plain := deliveredItems(t, rg.get(t, deliveryHostA, path, nil))
-			french := deliveredItems(t, rg.get(t, deliveryHostA, path+"?locale=fr", nil))
-			require.Len(t, plain, 1, path)
-			require.Len(t, french, 1, path)
-			assert.Equal(t, "premier", french[0].Data["body"], path)
-			assert.Equal(t, "fr", french[0].ResolvedLocale, path)
-			for k := range french[0].Data {
-				if _, ok := plain[0].Data[k]; !ok {
-					t.Errorf("%s: key %q served only in the localized answer", path, k)
-				}
-			}
-			for k := range plain[0].Data {
-				if k == "body" {
-					continue
-				}
-				assert.Equal(t, plain[0].Data[k], french[0].Data[k], path+" "+k)
+func checkLocalizedFieldGuard(t *testing.T, fx schemaContentFixture, inPlace bool) {
+	t.Helper()
+	loc := &deliveryLocalizer{inPlace: inPlace, overlay: map[string]any{
+		"_status":         "draft",
+		"_locale":         "de",
+		"author_id":       uuid.NewString(),
+		"id":              uuid.NewString(),
+		"meta":            map[string]any{"seo": "planted"},
+		"secret":          "leak",
+		"tally":           7,
+		"rank":            99,
+		"resolved_locale": "de",
+	}}
+	rg := newDeliveryRig(t, fx, nil, WithContentLocalizer(&localizerProvider{l: loc}))
+	id := rg.post(t, "t1", "dl_posts", "published", map[string]any{
+		"title": "pub", "body": "first", "secret": "hidden", "tally": 3, "rank": 3,
+	})
+
+	for _, path := range []string{deliveryPostsPath + "?filters[id]=" + id, deliveryPostsPath + "/" + id} {
+		plain := deliveredItems(t, rg.get(t, deliveryHostA, path, nil))
+		french := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "locale=fr"), nil))
+		require.Len(t, plain, 1, path)
+		require.Len(t, french, 1, path)
+		assert.Equal(t, "premier", french[0].Data["body"], path)
+		assert.Equal(t, "fr", french[0].ResolvedLocale, path)
+		for k := range french[0].Data {
+			if _, ok := plain[0].Data[k]; !ok {
+				t.Errorf("%s: key %q served only in the localized answer", path, k)
 			}
 		}
+		for k := range plain[0].Data {
+			if k == "body" {
+				continue
+			}
+			assert.Equal(t, plain[0].Data[k], french[0].Data[k], path+" "+k)
+		}
+	}
+}
+
+// A localizer cannot replace a populated relation: the related record is
+// served as the source read it, whatever the localizer answers for it.
+func TestDelivery_LocalizedPopulateKeepsTheRelatedRecord(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"delivery"}, func(t *testing.T, fx schemaContentFixture) {
+		for name, inPlace := range map[string]bool{"answers copies": false, "writes in place": true} {
+			t.Run(name, func(t *testing.T) {
+				loc := &deliveryLocalizer{inPlace: inPlace, overlay: map[string]any{
+					"author": map[string]any{"id": uuid.NewString(), "name": "planted"},
+				}}
+				rg := newDeliveryRig(t, fx, nil, WithContentLocalizer(&localizerProvider{l: loc}))
+				author := rg.post(t, "t1", "dl_people", "published", map[string]any{"name": "Ada"})
+				id := rg.post(t, "t1", "dl_posts", "published", map[string]any{"title": "pub", "body": "first", "author": author})
+
+				for _, path := range []string{deliveryPostsPath + "?filters[id]=" + id, deliveryPostsPath + "/" + id} {
+					plain := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "populate=author"), nil))
+					french := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "populate=author&locale=fr"), nil))
+					require.Len(t, plain, 1, path)
+					require.Len(t, french, 1, path)
+					require.IsType(t, map[string]any{}, plain[0].Data["author"], path)
+					assert.Equal(t, plain[0].Data["author"], french[0].Data["author"], path)
+					assert.Equal(t, "premier", french[0].Data["body"], path)
+				}
+			})
+		}
+	})
+}
+
+// A locale on an entry that is not published answers what a missing entry
+// answers, with or without the locale, and the localizer is not asked.
+func TestDelivery_LocaleOnUnpublishedEntryAnswersNotFound(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"delivery"}, func(t *testing.T, fx schemaContentFixture) {
+		loc := &deliveryLocalizer{}
+		rg := newDeliveryRig(t, fx, nil, WithContentLocalizer(&localizerProvider{l: loc}))
+		draft := rg.post(t, "t1", "dl_posts", "draft", map[string]any{"title": "draft", "body": "first"})
+
+		missing := rg.get(t, deliveryHostA, deliveryPostsPath+"/"+uuid.NewString(), nil)
+		require.Equal(t, http.StatusNotFound, missing.Code, missing.Body.String())
+		for _, q := range []string{"?locale=de", "?locale=fr", ""} {
+			for _, target := range []string{draft, uuid.NewString()} {
+				rr := rg.get(t, deliveryHostA, deliveryPostsPath+"/"+target+q, nil)
+				assert.Equal(t, http.StatusNotFound, rr.Code, q)
+				assert.Contains(t, rr.Header().Get("Cache-Control"), "no-store", q)
+				assert.JSONEq(t, stripRequestID(t, missing.Body.String()), stripRequestID(t, rr.Body.String()), q)
+			}
+		}
+		assert.Empty(t, loc.pages)
 	})
 }
 
@@ -333,8 +408,9 @@ func TestDelivery_AcceptLanguageDoesNotChangeTheAnswer(t *testing.T) {
 			assert.False(t, variesOnLanguage(asked), path)
 			require.Len(t, loc.pages, 1, path)
 			assert.Equal(t, "fr", loc.pages[0].locale, path)
+			assert.Equal(t, []string{""}, loc.headerLocales, path)
 			assert.Equal(t, http.StatusNotFound, rg.get(t, deliveryHostA, path+"?locale=de", lang("fr")).Code, path)
-			loc.pages = nil
+			loc.pages, loc.headerLocales = nil, nil
 		}
 	})
 }
