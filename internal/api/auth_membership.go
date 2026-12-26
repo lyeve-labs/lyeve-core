@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -12,9 +13,9 @@ import (
 )
 
 // errNotAMember reports that the caller holds no membership in the tenant they
-// asked to act in. It never reaches the client as its own status: answering
-// differently from a wrong password would turn login into a probe for which
-// tenants an address belongs to.
+// asked to act in, or none that a session may carry. It never reaches the
+// client as its own status: answering differently from a wrong password would
+// turn login into a probe for which tenants an address belongs to.
 var errNotAMember = errors.New("no membership in the requested tenant")
 
 // WithMemberships wires the cross-tenant membership reader a plugin supplied.
@@ -93,6 +94,24 @@ func (h *AuthHandler) resolveActingTenant(ctx context.Context, user *domain.User
 	return m.TenantID, core.MembershipRoles(m.Roles, user.Roles), nil
 }
 
+// resolveSessionTenant is resolveActingTenant for a caller about to sign a
+// session. It also refuses, as a non-member is refused, a session that would
+// hold the site member role and nothing else: a session of any role reaches
+// every route open to a signed-in caller. It judges the resolved roles, since
+// a membership can add a staff role to the account's own or take one away.
+func (h *AuthHandler) resolveSessionTenant(ctx context.Context, user *domain.User, requested string) (string, []string, error) {
+	tenant, roles, err := h.resolveActingTenant(ctx, user, requested)
+	if err != nil {
+		return "", nil, err
+	}
+	if core.MemberOnly(roles) {
+		slog.InfoContext(accountContext(ctx, tenant), "session refused: the account holds only the site member role",
+			"user_id", user.ID, "tenant", tenant)
+		return "", nil, errNotAMember
+	}
+	return tenant, roles, nil
+}
+
 // signInHostTenant returns the tenant a sign-in on the request's host is held
 // to, or "" when the host holds it to none. A host mapped to the default tenant
 // is the install's shared host, where every tenant's users reach the console,
@@ -110,7 +129,7 @@ func signInHostTenant(ctx context.Context) string {
 	return host
 }
 
-// resolveSignInTenant is resolveActingTenant for a credential sign-in, which
+// resolveSignInTenant is resolveSessionTenant for a credential sign-in, which
 // acts in the tenant of the host it arrives on when that host names one. A
 // mapped domain names its tenant, so the account must be at home there, a
 // member there or a super admin, and a requested tenant naming any other is
@@ -127,7 +146,7 @@ func (h *AuthHandler) resolveSignInTenant(ctx context.Context, user *domain.User
 		}
 		requested = host
 	}
-	return h.resolveActingTenant(ctx, user, requested)
+	return h.resolveSessionTenant(ctx, user, requested)
 }
 
 // hasRole reports whether roles contains name.

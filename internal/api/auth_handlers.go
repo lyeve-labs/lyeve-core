@@ -788,7 +788,7 @@ func (h *AuthHandler) MFAVerify(w http.ResponseWriter, r *http.Request) {
 	// and a forged tenant in a challenge token has to survive the same
 	// membership lookup the login did.
 	if liveUser != nil {
-		tenantID, roles, rerr := h.resolveActingTenant(r.Context(), liveUser, claims.TenantID)
+		tenantID, roles, rerr := h.resolveSessionTenant(r.Context(), liveUser, claims.TenantID)
 		if rerr != nil {
 			respondTenantResolution(w, r, rerr)
 			return

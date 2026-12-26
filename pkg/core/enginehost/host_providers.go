@@ -470,6 +470,11 @@ func (h *engineHost) SignSessionToken(ctx context.Context, userID uuid.UUID, ema
 			return "", err
 		}
 	}
+	// A session of any role reaches every route open to a signed-in caller,
+	// so an account holding only the site member role gets none.
+	if core.MemberOnly(roles) {
+		return "", core.ErrAccountInactive
+	}
 	return auth.Sign(h.cfg.JWTSecret, expiry, userID, email, roles, facts.tenantID, facts.tokenVersion, time.Now())
 }
 

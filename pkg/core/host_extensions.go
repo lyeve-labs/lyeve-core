@@ -58,15 +58,16 @@ type QueryCacheProvider interface {
 }
 
 // SessionTokenSigner is an optional interface for session JWT signing.
-// SignSessionToken refuses an account that is disabled or past its expiry
-// with ErrAccountInactive, the same accounts the password login refuses. A
-// login route answers that as it answers a failed credential.
+// SignSessionToken refuses an account that is disabled, past its expiry or
+// holds only RoleSiteMember with ErrAccountInactive, the same accounts the
+// password login refuses. A login route answers that as it answers a failed
+// credential.
 type SessionTokenSigner interface {
 	SignSessionToken(ctx context.Context, userID uuid.UUID, email string, roles []string) (string, error)
 }
 
-// ErrAccountInactive is SignSessionToken's answer for a disabled or expired
-// account.
+// ErrAccountInactive is SignSessionToken's answer for an account that gets no
+// session: one disabled, expired or holding only RoleSiteMember.
 var ErrAccountInactive = errors.New("account is disabled or expired")
 
 // MFAChallengeCompleter finishes a password sign-in's second-factor challenge
@@ -84,9 +85,10 @@ type MFAChallengeCompleter interface {
 
 	// CompleteMFAChallenge spends the challenge and signs the session. Call it
 	// only after the account's factor was verified. Of two calls for one
-	// challenge only one signs, and the other gets ErrMFAChallengeInvalid. A
-	// disabled or expired account gets ErrAccountInactive. Any other error is
-	// state the engine could not read or write, and nothing was signed.
+	// challenge only one signs, and the other gets ErrMFAChallengeInvalid, as
+	// does an account that now holds only RoleSiteMember. A disabled or
+	// expired account gets ErrAccountInactive. Any other error is state the
+	// engine could not read or write, and nothing was signed.
 	CompleteMFAChallenge(ctx context.Context, challengeToken string) (string, error)
 }
 

@@ -815,6 +815,12 @@ func admitExternal(ctx context.Context, p auth.IssuerPolicy, token string, ext *
 	if u.Disabled || (u.ExpiresAt != nil && time.Now().After(*u.ExpiresAt)) {
 		return nil, false, nil
 	}
+	// Checked after the account is written, so a policy that now grants only
+	// the site member role still takes the account's earlier roles away.
+	if core.MemberOnly(u.Roles) {
+		slog.WarnContext(ctx, "trusted issuer account refused: the policy grants it only the site member role", "issuer", p.Issuer)
+		return nil, false, nil
+	}
 	revokedAt, err := users.SessionsRevokedAt(ctx, id)
 	if err != nil {
 		slog.ErrorContext(ctx, "trusted issuer account unavailable", "issuer", p.Issuer)

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -35,11 +36,25 @@ const (
 	// for that resource. A rule naming it on "*" names it on every schema.
 	RoleAdmin = "admin"
 
+	// RoleSiteMember is the role of a person who signs in to a built site and
+	// has no place in the console. The name is not "member", because an
+	// install may already hold a custom role of that name, and its accounts
+	// would lose the console on the upgrade.
+	RoleSiteMember = "site_member"
+
 	// PermissionResourceAll is the wildcard rule that applies to every
 	// schema. It reaches schemas only, so a wildcard written for content never
 	// widens into a grant on a plugin resource.
 	PermissionResourceAll = "*"
 )
+
+// MemberOnly reports whether roles holds the site member role and nothing
+// else. An account that signs in with such a list gets no engine session,
+// because a session of any role reaches every route open to a signed-in
+// caller. A list with no roles is not member only.
+func MemberOnly(roles []string) bool {
+	return len(roles) > 0 && !slices.ContainsFunc(roles, func(r string) bool { return r != RoleSiteMember })
+}
 
 // IsPluginPermissionResource reports whether resource belongs to a
 // registered kind, as opposed to a schema or the wildcard. The checker treats
