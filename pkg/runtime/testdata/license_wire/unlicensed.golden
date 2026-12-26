@@ -3679,7 +3679,7 @@ body (json, newline):
             }
           },
           {
-            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, related records are served as stored, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
             "in": "query",
             "name": "locale",
             "required": false,
@@ -3769,7 +3769,7 @@ body (json, newline):
             }
           },
           {
-            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, related records are served as stored, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
             "in": "query",
             "name": "locale",
             "required": false,
@@ -6297,7 +6297,7 @@ body (json, newline):
             }
           },
           {
-            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, related records are served as stored, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
             "in": "query",
             "name": "locale",
             "required": false,
@@ -6387,7 +6387,7 @@ body (json, newline):
             }
           },
           {
-            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, related records are served as stored, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
             "in": "query",
             "name": "locale",
             "required": false,
