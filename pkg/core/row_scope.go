@@ -39,11 +39,14 @@ type RowScope struct {
 //
 // Public delivery asks it too, for reading, with claims that name no role and
 // no person. It serves a type only when the answer is All, so a type no rule
-// narrows answers All there as well.
+// narrows answers All there as well. It asks once for each type an anonymous
+// request reads, so an implementation answers claims that name no person
+// without a membership read. Otherwise every anonymous page view costs one
+// per type.
 //
-// The answer is read on every request, so a rule that reads a membership
-// reads it here and never from a claim. The error is a store failure and
-// nothing else, and the request that met it is answered 503.
+// For a person the answer is read on every request, so a rule that reads a
+// membership reads it here and never from a claim. The error is a store
+// failure and nothing else, and the request that met it is answered 503.
 type RowScoper interface {
 	RowScope(ctx context.Context, claims *AuthClaims, schema, action string) (RowScope, error)
 }

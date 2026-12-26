@@ -110,6 +110,18 @@ var contentDefaultSchemas = map[string][]string{
 			{"name": "meta", "field_type": "json"}
 		]
 	}`},
+	"categorized": {`{
+		"name": "categories",
+		"display_name": "Categories",
+		"fields": [{"name": "name", "field_type": "text", "required": true}]
+	}`, `{
+		"name": "posts",
+		"display_name": "Posts",
+		"fields": [
+			{"name": "title", "field_type": "text", "required": true},
+			{"name": "category", "field_type": "relation", "relation_to": "categories", "relation_type": "belongs_to"}
+		]
+	}`},
 	// Optional fields an empty string has to clear, beside one it does not.
 	"contacts": {`{
 		"name": "contacts",

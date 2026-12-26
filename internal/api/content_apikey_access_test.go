@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -424,6 +425,46 @@ func TestContentHandler_APIKey_RelationsAndRestore(t *testing.T) {
 			assert.Equal(t, "a", data["title"], "the restore did not answer with the restored entry")
 			assert.NotContains(t, data, "internal", "the restore served a masked field")
 		})
+	})
+}
+
+// A key links an entry to a type only when it may read that type, so a link
+// tells it nothing about an entry it cannot read. The rules here know nothing
+// of rows, which is how most installs run.
+func TestContentHandler_APIKey_LinkNeedsReadOnTheTarget(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"categorized"}, func(t *testing.T, fx schemaContentFixture) {
+		categoryID := createdID(t, fx.create(t, "categories", map[string]any{"name": "news"}))
+		fx.content.perms = fakeProvider{editorChecker{}}
+		editor := []string{"editor"}
+		postID := createdID(t, fx.create(t, "posts", map[string]any{"title": "plain"}))
+		r := keyRouter(fx, map[string]*core.AuthClaims{
+			"posts-only":   {Roles: editor, Scopes: []string{"content.posts:create", "content.posts:update"}},
+			"write-only":   {Roles: editor, Scopes: []string{"content:create", "content:update"}},
+			"off-the-list": {Roles: editor, Scopes: []string{"content:read", "content:write"}, Schemas: []string{"posts"}},
+			"both-types":   {Roles: editor, Scopes: []string{"content.posts:create", "content.posts:update", "content.categories:read"}},
+		})
+		write := func(key, method, path, category string) *httptest.ResponseRecorder {
+			t.Helper()
+			return call(t, r, method, key, path, strings.NewReader(`{"data":{"title":"a"`+category+`}}`))
+		}
+		for method, w := range map[string]struct {
+			path string
+			ok   int
+		}{
+			http.MethodPost: {"/api/v1/content/posts", http.StatusCreated},
+			http.MethodPut:  {"/api/v1/content/posts/" + postID, http.StatusOK},
+		} {
+			known, missing := `,"category":"`+categoryID+`"`, `,"category":"`+uuid.NewString()+`"`
+			for _, key := range []string{"posts-only", "write-only", "off-the-list"} {
+				rr := write(key, method, w.path, known)
+				require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s %s: %s", method, key, rr.Body.String())
+				assert.Equal(t, write(key, method, w.path, missing).Body.String(), rr.Body.String(), "%s %s confirms the category exists", method, key)
+				rr = write(key, method, w.path, "")
+				assert.Equal(t, w.ok, rr.Code, "%s %s without the link: %s", method, key, rr.Body.String())
+			}
+			rr := write("both-types", method, w.path, known)
+			assert.Equal(t, w.ok, rr.Code, "%s with read on the target: %s", method, rr.Body.String())
+		}
 	})
 }
 
