@@ -331,12 +331,7 @@ var (
 // to decide what to do with a refusal itself, such as a populated relation
 // that is left out rather than failing the read it belongs to.
 func (h *ContentHandler) authorize(r *http.Request, schema, action string) (core.RowReach, error) {
-	reach, err := core.AuthorizeContentRows(r.Context(), h.checker(), h.schemas, requestClaims(r), schema, action)
-	// A type nobody defined has no rows, and the store answers its own 404.
-	if errors.Is(err, domain.ErrNotFound) {
-		return core.RowReach{}, nil
-	}
-	return reach, err
+	return authorizeRows(r.Context(), h.checker(), h.schemas, requestClaims(r), schema, action)
 }
 
 // maskFor resolves this request's field mask once and returns the function
@@ -373,15 +368,6 @@ func (h *ContentHandler) hiddenFor(w http.ResponseWriter, r *http.Request, schem
 	return nil, false
 }
 
-// fieldMask is maskFor without the response.
-func (h *ContentHandler) fieldMask(r *http.Request, schema string) (func(map[string]any) map[string]any, error) {
-	hidden, err := h.hiddenFields(r, schema)
-	if err != nil {
-		return nil, err
-	}
-	return hidden.Apply, nil
-}
-
 // hiddenFields resolves the fields of schema the caller may not read, with
 // each relation's column and populated record hidden together through the
 // schema's own definition. A schema the source does not know keeps the names
@@ -389,11 +375,16 @@ func (h *ContentHandler) fieldMask(r *http.Request, schema string) (func(map[str
 // fails the read, because guessing which column a relation uses could serve
 // the one the rule meant to hide.
 func (h *ContentHandler) hiddenFields(r *http.Request, schema string) (core.HiddenFields, error) {
+	return h.hiddenFieldsBy(r, h.schemas, schema)
+}
+
+// hiddenFieldsBy is hiddenFields with the definition read from schemas.
+func (h *ContentHandler) hiddenFieldsBy(r *http.Request, schemas core.SchemaSource, schema string) (core.HiddenFields, error) {
 	hidden, err := core.ContentHiddenFields(r.Context(), h.checker(), requestClaims(r), schema)
-	if err != nil || len(hidden) == 0 || h.schemas == nil {
+	if err != nil || len(hidden) == 0 || schemas == nil {
 		return hidden, err
 	}
-	sc, err := h.schemas.GetByName(r.Context(), schema)
+	sc, err := schemas.GetByName(r.Context(), schema)
 	switch {
 	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
 		return hidden, nil

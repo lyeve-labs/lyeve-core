@@ -229,7 +229,7 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored, ok := h.asWriter(w, r, sc, owner)
+	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, input.Data))
 	if !ok {
 		return
 	}
@@ -296,10 +296,7 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	// The owner is judged after the row, so a body that carries one says
 	// nothing about a row the caller does not reach.
-	if refuseOwner(w, r, sc, input.Data) {
-		return
-	}
-	stored, ok := h.asWriter(w, r, sc, uuid.Nil)
+	input.Data, ok = dropOwner(w, r, sc, input.Data, mask(existing.Data))
 	if !ok {
 		return
 	}
@@ -313,6 +310,10 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Type: hooks.BeforeUpdate, Schema: schemaName, Data: input.Data, OldData: current.Data,
 		}); err != nil {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
+			return nil, errAnswered
+		}
+		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, input.Data))
+		if !ok {
 			return nil, errAnswered
 		}
 
@@ -484,7 +485,7 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stored, ok := h.asWriter(w, r, sc, owner)
+	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, body.Items...))
 	if !ok {
 		return
 	}

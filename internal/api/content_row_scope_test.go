@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,8 +23,8 @@ import (
 )
 
 func init() {
-	// A type whose rows have owners, a type that links to it both ways, and a
-	// child read through its parent.
+	// A type whose rows have owners, a child read through its parent, and a
+	// type that links to both.
 	contentDefaultSchemas["owned"] = []string{`{
 		"name": "own_notes",
 		"display_name": "Owned notes",
@@ -34,20 +35,22 @@ func init() {
 		"public_delivery": true,
 		"fields": [{"name": "title", "field_type": "text", "required": true}]
 	}`, `{
+		"name": "own_comments",
+		"display_name": "Comments",
+		"public_delivery": true,
+		"fields": [
+			{"name": "body", "field_type": "text", "required": true},
+			{"name": "note", "field_type": "relation", "relation_to": "own_notes", "relation_type": "belongs_to"}
+		]
+	}`, `{
 		"name": "own_folders",
 		"display_name": "Folders",
 		"public_delivery": true,
 		"fields": [
 			{"name": "name", "field_type": "text", "required": true},
 			{"name": "cover", "field_type": "relation", "relation_to": "own_notes", "relation_type": "belongs_to"},
-			{"name": "notes", "field_type": "relation", "relation_to": "own_notes", "relation_type": "many_to_many"}
-		]
-	}`, `{
-		"name": "own_comments",
-		"display_name": "Comments",
-		"fields": [
-			{"name": "body", "field_type": "text", "required": true},
-			{"name": "note", "field_type": "relation", "relation_to": "own_notes", "relation_type": "belongs_to"}
+			{"name": "notes", "field_type": "relation", "relation_to": "own_notes", "relation_type": "many_to_many"},
+			{"name": "about", "field_type": "relation", "relation_to": "own_comments", "relation_type": "belongs_to"}
 		]
 	}`}
 }
@@ -57,13 +60,27 @@ const (
 	ownerB = "00000000-0000-0000-0000-00000000000b"
 )
 
-// ownerRules grants every action on every type and narrows the types it
-// names to some of their rows.
-type ownerRules struct{ scopes map[string]core.RowScope }
+// ownerRules grants every action on every type but the ones it denies, and
+// narrows the types it names to some of their rows. It records in asked the
+// types it was asked to narrow.
+type ownerRules struct {
+	scopes map[string]core.RowScope
+	denied string
+	asked  *[]string
+	err    error
+}
 
-func (ownerRules) Allowed(context.Context, []string, string, string) (bool, error) { return true, nil }
+func (c ownerRules) Allowed(_ context.Context, _ []string, schema, _ string) (bool, error) {
+	return schema != c.denied, nil
+}
 
 func (c ownerRules) RowScope(_ context.Context, _ *core.AuthClaims, schema, _ string) (core.RowScope, error) {
+	if c.asked != nil {
+		*c.asked = append(*c.asked, schema)
+	}
+	if c.err != nil {
+		return core.RowScope{}, c.err
+	}
 	if scope, ok := c.scopes[schema]; ok {
 		return scope, nil
 	}
@@ -282,6 +299,69 @@ func TestContentRows_RelationsReachOnlyTheCallersOwn(t *testing.T) {
 	})
 }
 
+// A rule can narrow a type to every row and still not grant it, so a link
+// into a type the caller may not read answers as a link to no row does.
+func TestContentRows_LinkIntoATypeTheCallerMayNotReadIsRefused(t *testing.T) {
+	ownedRows(t, func(t *testing.T, fx schemaContentFixture, a1, _ string) {
+		folder := createdID(t, fx.create(t, "own_folders", map[string]any{"name": "f"}))
+		fx.content.perms = fakeProvider{ownerRules{denied: "own_notes"}}
+		asA := asAccount(ownerA)
+		for name, link := range map[string]func(id string) *httptest.ResponseRecorder{
+			"create": func(id string) *httptest.ResponseRecorder {
+				return fx.send(t, asA, http.MethodPost, "/api/v1/content/own_folders", map[string]string{"schema": "own_folders"},
+					map[string]any{"data": map[string]any{"name": "x", "cover": id}}, fx.content.Create)
+			},
+			"update": func(id string) *httptest.ResponseRecorder {
+				return fx.at(t, asA, http.MethodPut, "own_folders", folder, "", nil, map[string]any{"data": map[string]any{"cover_id": id}}, fx.content.Update)
+			},
+			"set relations": func(id string) *httptest.ResponseRecorder {
+				return fx.at(t, asA, http.MethodPut, "own_folders", folder, "/relations/notes", map[string]string{"field": "notes"},
+					map[string]any{"ids": []string{id}}, fx.content.SetRelations)
+			},
+		} {
+			known, missing := link(a1), link(uuid.NewString())
+			assert.Equal(t, http.StatusUnprocessableEntity, known.Code, "%s: %s", name, known.Body.String())
+			assert.Equal(t, missing.Body.String(), known.Body.String(), "%s confirms the row exists", name)
+		}
+	})
+}
+
+// A rule can cost a membership read, so a write asks only about the types it
+// links to.
+func TestContentRows_WriteResolvesOnlyTheTypesItLinksTo(t *testing.T) {
+	ownedRows(t, func(t *testing.T, fx schemaContentFixture, a1, _ string) {
+		folder := createdID(t, fx.create(t, "own_folders", map[string]any{"name": "f"}))
+		var asked []string
+		fx.content.perms = fakeProvider{ownerRules{asked: &asked, scopes: map[string]core.RowScope{"own_notes": {Own: true}}}}
+		asA := asAccount(ownerA)
+		targets := func(body map[string]any, want ...string) {
+			t.Helper()
+			asked = nil
+			rr := fx.at(t, asA, http.MethodPut, "own_folders", folder, "", nil, map[string]any{"data": body}, fx.content.Update)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			assert.Equal(t, append([]string{"own_folders"}, want...), asked)
+		}
+		targets(map[string]any{"name": "g"})
+		targets(map[string]any{"cover": a1}, "own_notes")
+		targets(map[string]any{"cover_id": a1}, "own_notes")
+		targets(map[string]any{"about": nil}, "own_comments")
+
+		asked = nil
+		rr := fx.at(t, asA, http.MethodPut, "own_folders", folder, "/relations/notes", map[string]string{"field": "notes"},
+			map[string]any{"ids": []string{a1}}, fx.content.SetRelations)
+		require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+		assert.Equal(t, []string{"own_folders", "own_notes"}, asked)
+
+		// A subscriber can add a link the body did not name, and the write is
+		// held to the caller's reach there too.
+		fx.content.hooks.RegisterDynamic("own_folders", hooks.BeforeUpdate, func(_ context.Context, ev hooks.Event) error {
+			ev.Data["cover_id"] = a1
+			return nil
+		})
+		targets(map[string]any{"name": "h"}, "own_notes")
+	})
+}
+
 func TestContentRows_PathFilterFindsNothingInAnothersRow(t *testing.T) {
 	ownedRows(t, func(t *testing.T, fx schemaContentFixture, a1, b1 string) {
 		folder := createdID(t, fx.create(t, "own_folders", map[string]any{"name": "f", "cover": b1}))
@@ -344,6 +424,46 @@ func TestContentRows_OwnerInABodyIsRefused(t *testing.T) {
 		}
 		assert.Equal(t, ownerA, dataOf(t, fx.get(t, "own_notes", a1))["_owner"])
 	})
+}
+
+// A client that reads a row, changes a field and sends the row back sends its
+// owner too, and the owner it read moves nothing.
+func TestContentRows_UpdateTakesTheOwnerItRead(t *testing.T) {
+	ownedRows(t, func(t *testing.T, fx schemaContentFixture, a1, _ string) {
+		put := func(ctx context.Context, data map[string]any) *httptest.ResponseRecorder {
+			return fx.at(t, ctx, http.MethodPut, "own_notes", a1, "", nil, map[string]any{"data": data}, fx.content.Update)
+		}
+		for _, ctx := range []context.Context{asAccount(ownerA), fx.ctx} {
+			row := dataOf(t, fx.at(t, ctx, http.MethodGet, "own_notes", a1, "", nil, nil, fx.content.Get))
+			require.Equal(t, ownerA, row["_owner"])
+			rr := put(ctx, map[string]any{"title": "sent back", "_owner": row["_owner"]})
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			assert.Equal(t, ownerA, dataOf(t, rr)["_owner"])
+			assert.Equal(t, "sent back", dataOf(t, rr)["title"])
+			assert.Equal(t, http.StatusUnprocessableEntity, put(ctx, map[string]any{"_owner": nil}).Code, "a null empties the owner")
+			assert.Equal(t, http.StatusUnprocessableEntity, put(ctx, map[string]any{"_owner": "someone"}).Code)
+		}
+
+		// A mask that hides the owner is not a way to guess it.
+		fx.content.perms = fakeProvider{ownerHidden{ownerRules{scopes: map[string]core.RowScope{"own_notes": {Own: true}}}}}
+		right, wrong := put(asAccount(ownerA), map[string]any{"_owner": ownerA}), put(asAccount(ownerA), map[string]any{"_owner": ownerB})
+		assert.Equal(t, http.StatusUnprocessableEntity, right.Code)
+		assert.Equal(t, wrong.Body.String(), right.Body.String())
+
+		_, err := fx.pool.Exec(fx.ctx, "UPDATE "+domain.TableName("own_notes")+" SET _owner = NULL WHERE id = $1", uuid.MustParse(a1))
+		require.NoError(t, err)
+		fx.content.store.FlushCaches(fx.ctx)
+		rr := put(fx.ctx, map[string]any{"title": "nobody's", "_owner": nil})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, http.StatusUnprocessableEntity, put(fx.ctx, map[string]any{"_owner": ownerA}).Code, "a row with no owner is not given one")
+	})
+}
+
+// ownerHidden is ownerRules with a field rule that hides the owner.
+type ownerHidden struct{ ownerRules }
+
+func (ownerHidden) FieldMask(context.Context, []string, string) ([]string, error) {
+	return []string{core.ContentOwnerKey}, nil
 }
 
 func TestContentRows_NewRowBelongsToThePersonWhoMadeIt(t *testing.T) {
@@ -417,7 +537,8 @@ func TestContentRows_ChildIsReadThroughItsParent(t *testing.T) {
 
 func TestContentRows_DeliveryServesNoOwnedType(t *testing.T) {
 	ownedRows(t, func(t *testing.T, fx schemaContentFixture, a1, _ string) {
-		folder := createdID(t, fx.create(t, "own_folders", map[string]any{"name": "f", "cover": a1}))
+		comment := createdID(t, fx.create(t, "own_comments", map[string]any{"body": "on a1", "note": a1}))
+		folder := createdID(t, fx.create(t, "own_folders", map[string]any{"name": "f", "cover": a1, "about": comment}))
 		anon := tenant.WithID(context.Background(), "t1")
 		get := func(schema, id string, serve func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
 			return fx.send(t, anon, http.MethodGet, "/api/v1/delivery/"+schema, map[string]string{"schema": schema, "id": id}, nil, serve)
@@ -427,6 +548,16 @@ func TestContentRows_DeliveryServesNoOwnedType(t *testing.T) {
 		rr := get("own_folders", folder, fx.content.DeliveryGet)
 		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 		assert.NotContains(t, rr.Body.String(), a1, "the link names an owned row")
+
+		// A child read through its parent keeps no owner itself, and a caller
+		// nobody knows reaches no parent.
+		assert.Equal(t, http.StatusNotFound, get("own_comments", "", fx.content.DeliveryList).Code)
+		assert.Equal(t, http.StatusNotFound, get("own_comments", comment, fx.content.DeliveryGet).Code)
+		assert.NotContains(t, rr.Body.String(), comment, "the link names a comment on an owned row")
+		fx.content.perms = fakeProvider{ownerRules{}}
+		assert.Equal(t, http.StatusOK, get("own_comments", comment, fx.content.DeliveryGet).Code, "no rule narrows the type")
+		fx.content.perms = fakeProvider{ownerRules{err: errors.New("rule store down")}}
+		assert.Equal(t, http.StatusServiceUnavailable, get("own_comments", comment, fx.content.DeliveryGet).Code)
 	})
 }
 

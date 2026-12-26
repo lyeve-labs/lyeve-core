@@ -138,17 +138,13 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 		targetIDs = append(targetIDs, tid)
 	}
 
-	sc, ok := h.schemaForValidation(w, r, schemaName)
-	if !ok {
-		return
-	}
 	if !reach.All {
 		if _, err := h.reachedRow(r, schemaName, id, reach); err != nil {
 			httpx.ErrorReq(w, r, storeFailureStatus(r, err), "failed to set relations")
 			return
 		}
 	}
-	stored, ok := h.asWriter(w, r, sc, uuid.Nil)
+	stored, ok := h.asWriter(w, r, uuid.Nil, []string{f.RelationTo})
 	if !ok {
 		return
 	}

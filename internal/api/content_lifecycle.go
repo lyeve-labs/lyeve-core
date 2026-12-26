@@ -226,10 +226,6 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	stored, ok := h.asWriter(w, r, sc, uuid.Nil)
-	if !ok {
-		return
-	}
 	// A restore that loses a race to another write tries once more against
 	// the entry as it now stands, as an update does.
 	item, existing, err := h.saveRacing(r, schemaName, id, existing, reach, func(current *domain.Content) (*domain.Content, error) {
@@ -249,6 +245,10 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 			Type: hooks.BeforeUpdate, Schema: schemaName, Data: restored, OldData: current.Data,
 		}); err != nil {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
+			return nil, errAnswered
+		}
+		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, restored))
+		if !ok {
 			return nil, errAnswered
 		}
 		h.snapshot(r, schemaName, id, current.Data)
@@ -522,12 +522,11 @@ func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[s
 	// One read of the definition judges the whole event, so a write costs an
 	// open stream one lookup and every check below agrees on the type.
 	def := &eventSchema{SchemaSource: h.schemas, name: schema}
+	var schemas core.SchemaSource
 	if h.schemas != nil {
-		judge := *h
-		judge.schemas = def
-		h = &judge
+		schemas = def
 	}
-	reach, err := h.authorize(r, schema, "read")
+	reach, err := authorizeRows(r.Context(), h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
 	switch {
 	case err != nil && def.err != nil:
 		// The rules grant the read, and whether the type's rows have owners
@@ -539,14 +538,14 @@ func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[s
 	if reached, err := h.store.Reaches(r.Context(), reach, data); err != nil || !reached {
 		return nil, false, err
 	}
-	if !core.ContentEventPublished(h.streamDraftPublish(r, schema), data) && !h.canReadDrafts(r, schema) {
+	if !core.ContentEventPublished(streamDraftPublish(r, schemas, schema), data) && !h.canReadDrafts(r, schema) {
 		return nil, false, nil
 	}
-	mask, err = h.fieldMask(r, schema)
+	hidden, err := h.hiddenFieldsBy(r, schemas, schema)
 	if err != nil {
 		return nil, false, err
 	}
-	return mask, true, nil
+	return hidden.Apply, true, nil
 }
 
 // eventSchema is a schema source that reads the definition of one type once.
@@ -577,11 +576,11 @@ func (e *eventSchema) GetByName(ctx context.Context, name string) (*core.Schema,
 // source cannot read is treated as having draft and publish, so a failed
 // lookup withholds a change rather than sending it. A handler built with no
 // source at all has no schema that could have one.
-func (h *ContentHandler) streamDraftPublish(r *http.Request, schema string) bool {
-	if h.schemas == nil {
+func streamDraftPublish(r *http.Request, schemas core.SchemaSource, schema string) bool {
+	if schemas == nil {
 		return false
 	}
-	sc, err := h.schemas.GetByName(r.Context(), schema)
+	sc, err := schemas.GetByName(r.Context(), schema)
 	if err != nil || sc == nil {
 		return true
 	}

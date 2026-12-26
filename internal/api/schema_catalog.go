@@ -32,10 +32,7 @@ type schemaCatalog struct {
 // who reaches only some of its rows reads the definition whole, because it
 // describes the type and holds no entry.
 func (h *schemaCatalog) authorize(r *http.Request, schema string) error {
-	_, err := core.AuthorizeContentRows(r.Context(), core.PermissionCheckerOf(h.perms), h.source, requestClaims(r), schema, "read")
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil
-	}
+	_, err := authorizeRows(r.Context(), core.PermissionCheckerOf(h.perms), h.source, requestClaims(r), schema, "read")
 	return err
 }
 
@@ -45,7 +42,7 @@ func (h *schemaCatalog) readable(r *http.Request, schema string) (bool, error) {
 	switch err := h.authorize(r, schema); {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, core.ErrSchemaNotAllowed), errors.Is(err, core.ErrScopeDenied), errors.Is(err, core.ErrPermissionDenied):
+	case refusedType(err):
 		return false, nil
 	default:
 		return false, err
