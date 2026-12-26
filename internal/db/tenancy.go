@@ -616,6 +616,7 @@ type LazyTenantConn struct {
 	loans   map[*LazyTenantConn]struct{} // what BorrowTenantConn has out
 	issuing atomic.Int64                 // statements handed conn and not yet sent on it
 	handed  atomic.Uint64                // statements ever handed conn
+	cancel  context.CancelFunc           // on a loan, ends the work it was made for, or nil
 }
 
 // NewLazyTenantConn returns a LazyTenantConn that acquires from db and applies
@@ -747,7 +748,19 @@ func discard(conn *sql.Conn) {
 
 type lazyTenantConnKey struct{}
 
-func init() { engine.SetSessionDetacher(detachSession) }
+func init() {
+	engine.SetSessionDetacher(detachSession)
+	engine.SetSessionLender(func(ctx context.Context) (context.Context, func(), bool) {
+		// The work ends with the loan, so one that leaves a transaction or a
+		// result open does not keep the connection.
+		ctx, cancel := context.WithCancel(ctx)
+		lent, giveBack, ok := lend(ctx, core.TenantIDFromCtx(ctx), cancel)
+		if !ok {
+			cancel()
+		}
+		return lent, giveBack, ok
+	})
+}
 
 // detachSession takes the request's tenant session off ctx for work that
 // outlives the request. The request closes its session when it returns, and

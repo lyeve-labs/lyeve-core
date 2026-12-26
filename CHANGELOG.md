@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `engine.DetachOnHeldConn` gives a plugin a context for a short piece of work inside a request, such as recording an event in a hook. Its queries run on the tenant connection the request holds, or on a pooled one when the request holds none. The work is not canceled with the request, and a wait it loses does not refuse the rest of the request.
+
 ### Fixed
 
 - On PostgreSQL, a plugin migration runs as long as it needs. Before, a statement in one that took longer than 30 s, such as an index build on a table of millions of rows, was canceled and the engine did not start. A migration that waits for a lock another session holds still fails after 30 s, so a start behind a long transaction does not hang. A `lock_timeout` set on the database or its role is kept.

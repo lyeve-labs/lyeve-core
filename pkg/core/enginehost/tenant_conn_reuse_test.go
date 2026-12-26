@@ -257,6 +257,10 @@ func TestAcquireTenantConn_AFirstQueryUnderAnotherTenant(t *testing.T) {
 				assert.Contains(t, rig.scopeOf(t, tctx), sqlx.TenantSchemaName(tenant))
 				assert.Equal(t, lent, rig.mustSession(t, tctx) == own, tenant)
 				release()
+
+				dctx, end := engine.DetachOnHeldConn(core.WithTenantID(ctx, tenant))
+				assert.Equal(t, lent, rig.mustSession(t, dctx) == own, tenant)
+				end()
 			}
 		})
 		rig.requirePoolFree(t)

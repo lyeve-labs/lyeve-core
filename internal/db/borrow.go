@@ -35,11 +35,17 @@ const idleCheckWait = 100 * time.Millisecond
 // engine's own account of its connections on MySQL and SQL Server. A pool
 // opened any other way than ConnectWithOptions lends none on those two.
 func BorrowTenantConn(ctx context.Context, tenant string) (borrowed context.Context, giveBack func(), ok bool) {
+	return lend(ctx, tenant, nil)
+}
+
+// lend is BorrowTenantConn for work whose context cancel ends, which the end
+// of the loan calls. cancel is nil when the work ends another way.
+func lend(ctx context.Context, tenant string, cancel context.CancelFunc) (borrowed context.Context, giveBack func(), ok bool) {
 	lc := LazyTenantConnFromCtx(ctx)
 	if lc == nil || tenant == "" {
 		return ctx, nil, false
 	}
-	loan := &LazyTenantConn{db: lc.db, tenancy: lc.tenancy, tenant: tenant, scoped: true, once: true}
+	loan := &LazyTenantConn{db: lc.db, tenancy: lc.tenancy, tenant: tenant, scoped: true, once: true, cancel: cancel}
 	if !lc.takeIdle(tenant, func(conn *sql.Conn) {
 		loan.conn = conn
 		if lc.loans == nil {
@@ -96,6 +102,9 @@ func (l *LazyTenantConn) takeIdle(tenant string, take func(*sql.Conn)) bool {
 // takeBack ends a loan of l's connection, and gives l the connection again
 // when it comes back idle.
 func (l *LazyTenantConn) takeBack(loan *LazyTenantConn) {
+	if loan.cancel != nil {
+		loan.cancel()
+	}
 	loan.mu.Lock()
 	tenant := loan.tenant
 	loan.mu.Unlock()
@@ -127,6 +136,9 @@ func (l *LazyTenantConn) takeBack(loan *LazyTenantConn) {
 // what is still open, so it runs aside.
 func (l *LazyTenantConn) recall() {
 	conn, nested := l.end()
+	if l.cancel != nil {
+		l.cancel()
+	}
 	for _, n := range nested {
 		n.recall()
 	}

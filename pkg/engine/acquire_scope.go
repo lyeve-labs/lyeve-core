@@ -66,9 +66,38 @@ func DetachTask(ctx context.Context) (detached context.Context, release func()) 
 	return detach(ctx, true)
 }
 
-func detach(ctx context.Context, own bool) (context.Context, func()) {
+// DetachOnHeldConn is Detach for a short piece of work the request waits for,
+// such as recording an event in a hook. While the request holds a tenant
+// connection, the work's queries run on it, so the request does not wait for
+// a second one while it keeps the first from everybody else. The connection
+// must be idle: when the request holds none, or is in the middle of a
+// transaction or a result on it, the context is the one Detach returns and
+// its queries take a pooled connection on their own terms.
+//
+// Either way the tenant stays, the work is not canceled with the request, and
+// a refusal it meets is not charged to the request. Give the context a
+// deadline, because nothing else bounds its wait. Call release when the work
+// ends and before the request does, and do not use the context after it. A
+// lent connection nobody released is closed when the request ends, and the
+// work on it is canceled.
+func DetachOnHeldConn(ctx context.Context) (detached context.Context, release func()) {
+	if f := sessionLender.Load(); f != nil {
+		if lent, giveBack, ok := (*f)(withoutRequestTerms(ctx)); ok {
+			return lent, giveBack
+		}
+	}
+	return detach(ctx, false)
+}
+
+// withoutRequestTerms takes the request's cancellation, acquire scope and
+// write bound off ctx.
+func withoutRequestTerms(ctx context.Context) context.Context {
 	ctx = context.WithValue(context.WithoutCancel(ctx), acquireScopeKey{}, (*AcquireScope)(nil))
-	ctx = context.WithValue(ctx, writeBoundKey{}, (*WriteBound)(nil))
+	return context.WithValue(ctx, writeBoundKey{}, (*WriteBound)(nil))
+}
+
+func detach(ctx context.Context, own bool) (context.Context, func()) {
+	ctx = withoutRequestTerms(ctx)
 	if f := sessionDetacher.Load(); f != nil {
 		return (*f)(ctx, own)
 	}
@@ -80,13 +109,25 @@ func detach(ctx context.Context, own bool) (context.Context, func()) {
 // function that closes it.
 type SessionDetacher func(ctx context.Context, own bool) (context.Context, func())
 
-var sessionDetacher atomic.Pointer[SessionDetacher]
+// SessionLender lends the idle database session ctx holds: a context whose
+// queries run on it, and the function that gives it back. ok is false when
+// there is none to lend.
+type SessionLender func(ctx context.Context) (lent context.Context, giveBack func(), ok bool)
+
+var (
+	sessionDetacher atomic.Pointer[SessionDetacher]
+	sessionLender   atomic.Pointer[SessionLender]
+)
 
 // SetSessionDetacher installs f for Detach and DetachTask. The database
 // layer, which owns the request's session, installs it once at start.
 // pkg/engine cannot import that layer, which is why it is installed rather
 // than called.
 func SetSessionDetacher(f SessionDetacher) { sessionDetacher.Store(&f) }
+
+// SetSessionLender installs f for DetachOnHeldConn, the way
+// SetSessionDetacher installs the detacher.
+func SetSessionLender(f SessionLender) { sessionLender.Store(&f) }
 
 // Detached reports whether ctx came from Detach, so a caller that would
 // give a request a scope leaves work that outlived its request without one.
