@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `BACKPRESSURE_POOL_PRESSURE_THRESHOLD` has no effect. It is still read and checked, with a warning at start, until the next minor release. The shedder's queue signal needs no setting.
 
+### Removed
+
+- **Breaking:** the engine no longer reads `ADMIN_CONSOLE_KEY` or `ADMIN_CONSOLE_KEY_PREVIOUS`. Set the console's signing key as `LYEVE_CONSOLE_KEY` and its rotation partner as `LYEVE_CONSOLE_KEY_PREVIOUS` before you upgrade. An install that still sets only an old name boots with no console key, so sign-in limits count the console as one client again. A start that sets an old name logs a warning that names the new one.
+
 ### Security
 
 - **Breaking:** setting a relation needs read access to the content type it points to, on every install, for every caller below admin. This covers a create, an update and a write to an entry's relations. An API key scoped to `content.posts:create` alone, a write-only `content:create` key, and a key whose schema list leaves out the target type now answer 422 when they set a relation they could set before. The message is the one for an entry that does not exist, so a caller cannot learn which entries a type it may not read holds. To keep such a client working, give the key a read scope on the target type, such as `content.categories:read`, and add the type to the key's schema list when it has one. The key's role needs read on the type as well. Writes that set no relation are unchanged.

@@ -1445,9 +1445,9 @@ func TestLoad_SetupToken(t *testing.T) {
 	})
 }
 
-// The console key is read as LYEVE_CONSOLE_KEY, and the old ADMIN_CONSOLE_KEY
-// names still work for one more minor release. Each error names the variable
-// the value came from, and an old name that is read is reported as deprecated.
+// The console key is read as LYEVE_CONSOLE_KEY and LYEVE_CONSOLE_KEY_PREVIOUS
+// only. A boot that still sets an old ADMIN_CONSOLE_KEY name is told the
+// engine no longer reads it and which name to set, and boots.
 func TestLoad_ConsoleKeyNames(t *testing.T) {
 	current, previous, other := strings.Repeat("n", 32), strings.Repeat("o", 32), strings.Repeat("x", 32)
 	tests := []struct {
@@ -1463,21 +1463,15 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 			wantKeys: [][]byte{[]byte(current)},
 		},
 		{
-			name:     "old name alone",
+			name:     "old name alone is not read",
 			env:      map[string]string{"ADMIN_CONSOLE_KEY": current},
-			wantKeys: [][]byte{[]byte(current)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY is deprecated", "LYEVE_CONSOLE_KEY"},
+			wantWarn: []string{"ADMIN_CONSOLE_KEY is no longer read by the engine", "Set LYEVE_CONSOLE_KEY instead"},
 		},
 		{
-			name:     "both names equal",
-			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY": current},
+			name:     "old name beside the new one is ignored",
+			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY": other},
 			wantKeys: [][]byte{[]byte(current)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY is deprecated"},
-		},
-		{
-			name:    "both names different",
-			env:     map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY": other},
-			wantErr: []string{"LYEVE_CONSOLE_KEY and ADMIN_CONSOLE_KEY are set to different values"},
+			wantWarn: []string{"ADMIN_CONSOLE_KEY is no longer read by the engine"},
 		},
 		{
 			name:     "previous from the new name",
@@ -1485,21 +1479,10 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 			wantKeys: [][]byte{[]byte(current), []byte(previous)},
 		},
 		{
-			name:     "previous from the old name",
+			name:     "old previous name is not read",
 			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY_PREVIOUS": previous},
-			wantKeys: [][]byte{[]byte(current), []byte(previous)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is deprecated", "LYEVE_CONSOLE_KEY_PREVIOUS"},
-		},
-		{
-			name:     "previous under both names equal",
-			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "LYEVE_CONSOLE_KEY_PREVIOUS": previous, "ADMIN_CONSOLE_KEY_PREVIOUS": previous},
-			wantKeys: [][]byte{[]byte(current), []byte(previous)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is deprecated"},
-		},
-		{
-			name:    "previous under both names different",
-			env:     map[string]string{"LYEVE_CONSOLE_KEY": current, "LYEVE_CONSOLE_KEY_PREVIOUS": previous, "ADMIN_CONSOLE_KEY_PREVIOUS": other},
-			wantErr: []string{"LYEVE_CONSOLE_KEY_PREVIOUS and ADMIN_CONSOLE_KEY_PREVIOUS are set to different values"},
+			wantKeys: [][]byte{[]byte(current)},
+			wantWarn: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is no longer read by the engine", "Set LYEVE_CONSOLE_KEY_PREVIOUS instead"},
 		},
 		{
 			name:    "new previous without any current key",
@@ -1507,29 +1490,14 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 			wantErr: []string{"LYEVE_CONSOLE_KEY_PREVIOUS is set without LYEVE_CONSOLE_KEY"},
 		},
 		{
-			name:    "old previous without any current key",
-			env:     map[string]string{"ADMIN_CONSOLE_KEY_PREVIOUS": previous},
-			wantErr: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is set without ADMIN_CONSOLE_KEY"},
-		},
-		{
-			name:    "short key under the new name",
+			name:    "short key",
 			env:     map[string]string{"LYEVE_CONSOLE_KEY": "short"},
 			wantErr: []string{"LYEVE_CONSOLE_KEY must be at least 32 characters"},
 		},
 		{
-			name:    "short key under the old name",
-			env:     map[string]string{"ADMIN_CONSOLE_KEY": "short"},
-			wantErr: []string{"ADMIN_CONSOLE_KEY must be at least 32 characters"},
-		},
-		{
-			name:    "short previous under the new name",
+			name:    "short previous",
 			env:     map[string]string{"LYEVE_CONSOLE_KEY": current, "LYEVE_CONSOLE_KEY_PREVIOUS": "short"},
 			wantErr: []string{"LYEVE_CONSOLE_KEY_PREVIOUS must be at least 32 characters"},
-		},
-		{
-			name:    "short previous under the old name",
-			env:     map[string]string{"ADMIN_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY_PREVIOUS": "short"},
-			wantErr: []string{"ADMIN_CONSOLE_KEY_PREVIOUS must be at least 32 characters"},
 		},
 	}
 	for _, tt := range tests {
@@ -1541,8 +1509,8 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 				t.Setenv(k, tt.env[k])
 			}
 
-			// The engine logs one JSON object per line, so the deprecation
-			// goes through slog and never to stderr as plain text.
+			// The engine logs one JSON object per line, so the warning goes
+			// through slog and never to stderr as plain text.
 			var logs bytes.Buffer
 			prev, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
