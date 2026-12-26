@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -41,6 +42,14 @@ type unreadableSchemas struct{ rowSchemas }
 
 func (unreadableSchemas) GetByName(context.Context, string) (*Schema, error) {
 	return nil, errors.New("connection refused")
+}
+
+// missingSchemas answers an unknown type as a row that does not exist, which
+// an engine that stores its definitions in a table does.
+type missingSchemas struct{ rowSchemas }
+
+func (missingSchemas) GetByName(context.Context, string) (*Schema, error) {
+	return nil, fmt.Errorf("get schema: %w", ErrNotFound)
 }
 
 var ownedTypes = rowSchemas{
@@ -111,6 +120,9 @@ func TestContentRowScope_FailuresReachNothing(t *testing.T) {
 	reach, err = ContentRowScope(ctx, allowAll{}, unreadableSchemas{}, member, "comments", ActionRead)
 	require.Error(t, err)
 	assert.Zero(t, reach)
+	reach, err = ContentRowScope(ctx, allowAll{}, missingSchemas{}, member, "ghosts", ActionRead)
+	require.NoError(t, err, "a type nobody defined is no failure")
+	assert.Zero(t, reach)
 	reach, err = ContentRowScope(ctx, allowAll{}, nil, member, "comments", ActionRead)
 	require.NoError(t, err)
 	assert.Zero(t, reach, "no source of definitions knows no type")
@@ -142,6 +154,7 @@ func TestAuthClaims_PersonID(t *testing.T) {
 	}{
 		"a session":         {&AuthClaims{UserID: id.String()}, id},
 		"an API key":        {&AuthClaims{UserID: id.String(), IsAPIKey: true}, uuid.Nil},
+		"a key by its id":   {&AuthClaims{UserID: id.String(), APIKeyID: "key_1"}, uuid.Nil},
 		"no caller":         {nil, uuid.Nil},
 		"a subject no UUID": {&AuthClaims{UserID: "service"}, uuid.Nil},
 		"the nil UUID":      {&AuthClaims{UserID: uuid.Nil.String()}, uuid.Nil},
@@ -150,4 +163,30 @@ func TestAuthClaims_PersonID(t *testing.T) {
 		assert.Equal(t, tc.want, got, name)
 		assert.Equal(t, tc.want != uuid.Nil, ok, name)
 	}
+}
+
+// Rules that know nothing of rows cannot vouch for a type whose rows have
+// owners, so a transport that asks only about the type is refused it.
+func TestAuthorizeContent_RulesWithNoRowScopesCloseATypeWithOwners(t *testing.T) {
+	member := &AuthClaims{UserID: uuid.NewString(), Roles: []string{"editor"}}
+	ctx := context.Background()
+	t.Cleanup(RegisterContentDefinitions(ownedTypes))
+
+	require.ErrorIs(t, AuthorizeContent(ctx, allowAll{}, member, "notes", ActionRead), ErrPermissionDenied)
+	require.NoError(t, AuthorizeContent(ctx, allowAll{}, member, "comments", ActionRead))
+	require.NoError(t, AuthorizeContent(ctx, allowAll{}, member, "ghosts", ActionRead), "a type nobody defined has no owners")
+	require.NoError(t, AuthorizeContent(ctx, allowAll{}, &AuthClaims{Roles: []string{RoleAdmin}}, "notes", ActionRead))
+
+	// A second source closes what it says has owners and opens nothing.
+	t.Cleanup(RegisterContentDefinitions(missingSchemas{}))
+	require.ErrorIs(t, AuthorizeContent(ctx, allowAll{}, member, "notes", ActionRead), ErrPermissionDenied)
+	require.NoError(t, AuthorizeContent(ctx, allowAll{}, member, "ghosts", ActionRead), "a type nobody defined has no owners")
+
+	remove := RegisterContentDefinitions(unreadableSchemas{})
+	err := AuthorizeContent(ctx, allowAll{}, member, "comments", ActionRead)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrPermissionDenied, "a definition that cannot be read is no refusal")
+	require.NoError(t, AuthorizeContent(ctx, allowAll{}, &AuthClaims{Roles: []string{RoleSuperAdmin}}, "notes", ActionRead))
+	remove()
+	require.NoError(t, AuthorizeContent(ctx, allowAll{}, member, "comments", ActionRead), "a removed source is not read")
 }

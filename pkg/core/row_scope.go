@@ -25,8 +25,10 @@ type RowScope struct {
 	Own bool
 	// Parent names a belongs_to field of the type. It adds the rows whose
 	// parent the caller reaches for reading, one level up: a parent type
-	// whose own scope names a Parent adds nothing by it. Only a read follows
-	// it. Any other action is decided by All and Own.
+	// whose own scope names a Parent adds nothing by it. A type is read
+	// through one parent, so a rule on a type with several belongs_to fields
+	// names the one that carries access. Only a read follows it. Any other
+	// action is decided by All and Own.
 	Parent string
 }
 
@@ -34,6 +36,10 @@ type RowScope struct {
 // PermissionChecker, like FieldMasker, and the plugin that owns the rules
 // implements it. It is asked after Allowed has granted action on schema, for
 // every caller below admin.
+//
+// Public delivery asks it too, for reading, with claims that name no role and
+// no person. It serves a type only when the answer is All, so a type no rule
+// narrows answers All there as well.
 //
 // The answer is read on every request, so a rule that reads a membership
 // reads it here and never from a claim. The error is a store failure and
@@ -50,7 +56,8 @@ type RowReach struct {
 	All bool
 	// Owner is the account whose rows are reached, or uuid.Nil for none.
 	Owner uuid.UUID
-	// Parent is the rows reached through their parent, or nil for none.
+	// Parent is the rows reached through their parent, or nil for none. It is
+	// one level deep and one parent wide, as RowScope.Parent is.
 	Parent *ParentReach
 }
 
@@ -71,7 +78,7 @@ type ParentReach struct {
 // none: nil claims, an API key, whose UserID is the key's own id, or a
 // subject that is no account id. An admin token acts for its owner.
 func (c *AuthClaims) PersonID() (uuid.UUID, bool) {
-	if c == nil || c.IsAPIKey {
+	if c == nil || c.IsAPIKey || c.APIKeyID != "" {
 		return uuid.Nil, false
 	}
 	id, err := uuid.Parse(c.UserID)
@@ -158,7 +165,7 @@ func rowScopeOf(ctx context.Context, checker PermissionChecker, schemas SchemaSo
 		return nil, RowScope{}, nil
 	}
 	sc, err := schemas.GetByName(ctx, schema)
-	if errors.Is(err, ErrSchemaNotFound) || (err == nil && sc == nil) {
+	if unknownType(err) || (err == nil && sc == nil) {
 		return nil, RowScope{}, nil
 	}
 	if err != nil {
@@ -173,6 +180,13 @@ func rowScopeOf(ctx context.Context, checker PermissionChecker, schemas SchemaSo
 		return nil, RowScope{}, fmt.Errorf("row scope %s: %w", schema, err)
 	}
 	return sc, scope, nil
+}
+
+// unknownType reports whether err is a definition lookup answering that no
+// such type exists. An engine that keeps its definitions in a table answers
+// ErrNotFound for one, as it does for any other row.
+func unknownType(err error) bool {
+	return errors.Is(err, ErrSchemaNotFound) || errors.Is(err, ErrNotFound)
 }
 
 // ownerReached is the account whose rows of sc scope reaches. A type with no

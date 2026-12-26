@@ -57,24 +57,37 @@ func PermissionCheckerOf(v any) PermissionChecker {
 //
 // It answers for the whole type, so a caller whose rules narrow the type to
 // some of its rows is refused: a transport that asks only this would serve
-// the rest of them too. One that holds each row to the caller's reach asks
-// AuthorizeContentRows instead.
+// the rest of them too. A checker with no RowScoper cannot say which rows,
+// so it is refused a type whose rows have owners, and a definition that
+// cannot be read is an error. A transport that holds each row to the caller's
+// reach asks AuthorizeContentRows instead.
 func AuthorizeContent(ctx context.Context, checker PermissionChecker, claims *AuthClaims, schema, action string) error {
 	if err := authorizeContentType(ctx, checker, claims, schema, action); err != nil {
 		return err
 	}
-	scoper, ok := checker.(RowScoper)
-	if !ok || claims.AboveRowScope() {
+	if claims.AboveRowScope() {
 		return nil
 	}
-	scope, err := scoper.RowScope(ctx, claims, schema, action)
+	whole, err := reachesWholeType(ctx, checker, claims, schema, action)
 	if err != nil {
 		return fmt.Errorf("row scope %s: %w", schema, err)
 	}
-	if !scope.All {
+	if !whole {
 		return ErrPermissionDenied
 	}
 	return nil
+}
+
+// reachesWholeType reports whether checker's rules give the caller every row
+// of schema. The caller hands no definition, so a checker that knows nothing
+// of rows is judged by the ones registered for the process.
+func reachesWholeType(ctx context.Context, checker PermissionChecker, claims *AuthClaims, schema, action string) (bool, error) {
+	if scoper, ok := checker.(RowScoper); ok {
+		scope, err := scoper.RowScope(ctx, claims, schema, action)
+		return scope.All, err
+	}
+	owned, err := typeKeepsOwner(ctx, schema)
+	return !owned, err
 }
 
 // authorizeContentType decides the action on the type alone.
