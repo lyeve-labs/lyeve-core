@@ -56,6 +56,36 @@ func (s *ContentStore) reachWhere(ctx context.Context, reach core.RowReach, alia
 	return " AND (" + strings.Join(terms, " OR ") + ")", args
 }
 
+// listReachWhere is reachWhere for a list of table, which reads the whole type
+// under the alias r and stops at a page. A caller who reaches rows two ways
+// gets each way as a seek of its own. Joined by OR they give the database no
+// index to start from, so a page read every row of the type: at 100,000 rows
+// one took 1.5 seconds on MySQL. A parent every row of which is reached covers
+// too much of the type to collect first, and the page fills early without it.
+//
+// It binds what reachWhere binds, in the same order, so a statement can hold
+// both.
+func (s *ContentStore) listReachWhere(ctx context.Context, reach core.RowReach, table string, n int) (string, []any) {
+	where, args := s.reachWhere(ctx, reach, "r", n)
+	p := reach.Parent
+	if reach.All || reach.Owner == uuid.Nil || p == nil || p.All {
+		return where, args
+	}
+	qi := dialect.Must(s.pool.Engine()).QuoteIdentifier
+	owner := qi(core.ContentOwnerKey)
+	live := ""
+	if p.SoftDelete {
+		live = " AND own_p.deleted_at IS NULL"
+	}
+	// The derived table keeps MySQL from running the union once for each row.
+	return fmt.Sprintf(` AND r.id IN (SELECT reached.id FROM (
+			SELECT own_r.id FROM %[1]s own_r WHERE own_r.tenant_id = $%[5]d AND own_r.%[2]s = $%[4]d
+			UNION
+			SELECT own_c.id FROM %[3]s own_p JOIN %[1]s own_c ON own_c.%[7]s = own_p.id
+			WHERE own_p.tenant_id = $%[5]d AND own_p.%[2]s = $%[6]d%[8]s) reached)`,
+		table, owner, s.qualify(domain.TableName(p.Schema)), n, n+1, n+2, qi(p.Column), live), args
+}
+
 // Reaches reports whether reach covers a row of which data is what a read or
 // an event carries. It reads the owner from data, so it judges a row that was
 // just deleted as well. Data that names no owner, such as an event from a

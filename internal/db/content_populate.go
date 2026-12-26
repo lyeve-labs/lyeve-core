@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -279,13 +278,16 @@ const maxBatchSize = 500
 // silently omitted from the result map (same behavior as GetByID returning
 // ErrNotFound for a missing ID: the caller assigns nil to that field).
 func (s *ContentStore) GetByIDs(ctx context.Context, schemaName string, ids []uuid.UUID) (map[uuid.UUID]*domain.Content, error) {
-	return s.getByIDs(ctx, schemaName, ids, nil)
+	return s.getByIDs(ctx, schemaName, ids, everyRow, nil)
 }
 
 // getByIDs is GetByIDs with each row handed to take as it is read, with the
 // bytes of its data, so a caller can stop the read part way. A row from the
 // item cache has no size from the database, so its data is measured as JSON.
-func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uuid.UUID, take func(c *domain.Content, size int) error) (map[uuid.UUID]*domain.Content, error) {
+//
+// Only the rows reach covers are returned. A narrowed reach reads past the
+// item cache, because the database decides it in the read of the row.
+func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uuid.UUID, reach core.RowReach, take func(c *domain.Content, size int) error) (map[uuid.UUID]*domain.Content, error) {
 	if len(ids) == 0 {
 		return map[uuid.UUID]*domain.Content{}, nil
 	}
@@ -302,7 +304,7 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 	tenantID := tenant.ID(ctx)
 	gen := s.gen.Load()
 	for _, id := range ids {
-		if s.itemCache != nil && writeTx(ctx) == nil {
+		if s.itemCache != nil && reach.All && writeTx(ctx) == nil {
 			key := cacheItemKey(tenantID, sc.Name, id)
 			if cached, ok := s.itemCache.Get(ctx, key); ok {
 				c := cloneContent(cached)
@@ -345,13 +347,15 @@ func (s *ContentStore) getByIDs(ctx context.Context, schemaName string, ids []uu
 			args[i] = id
 		}
 		args[len(chunk)] = tenantID
+		reached, bound := s.reachWhere(ctx, reach, "r", len(args)+1)
+		args = append(args, bound...)
 
 		query := fmt.Sprintf(`
 			SELECT id, created_at, updated_at,
 			       %s
 			FROM %s r
-			WHERE id IN (%s) AND tenant_id = $%d%s`,
-			dataExpr, table, strings.Join(phs, ", "), len(chunk)+1, sw)
+			WHERE id IN (%s) AND tenant_id = $%d%s%s`,
+			dataExpr, table, strings.Join(phs, ", "), len(chunk)+1, sw, reached)
 
 		rows, qErr := s.pool.Query(ctx, query, args...)
 		if qErr != nil {
@@ -941,29 +945,18 @@ func (s *ContentStore) populateBelongsToBatch(ctx context.Context, items []*doma
 // is read, so a read past the bound stops at the row that passes it rather
 // than after every row is in memory. A belongs_to reads at most one row for
 // each id, so an id list longer than the entries the walk may still read is
-// refused before any query. An id outside reach is dropped before its row is
-// read, so the item cache serves no such row and the bounds count none.
+// refused before any query. A row outside reach is never read, so the bounds
+// count none.
 func (s *ContentStore) getByIDsCounted(ctx context.Context, w *populateWalk, schemaName string, ids []uuid.UUID, reach core.RowReach) (map[uuid.UUID]*domain.Content, error) {
 	if len(ids) > maxPopulateEntries-w.read.entries {
 		return nil, ErrPopulateTooLarge
 	}
-	queries := (len(ids) + maxBatchSize - 1) / maxBatchSize
-	if !reach.All {
-		queries *= 2
-	}
-	for range queries {
+	for range (len(ids) + maxBatchSize - 1) / maxBatchSize {
 		if err := w.query(); err != nil {
 			return nil, err
 		}
 	}
-	if !reach.All {
-		reached, err := s.reachable(ctx, schemaName, ids, reach, false)
-		if err != nil {
-			return nil, err
-		}
-		ids = slices.DeleteFunc(ids, func(id uuid.UUID) bool { return !reached[id] })
-	}
-	return s.getByIDs(ctx, schemaName, ids, w.take)
+	return s.getByIDs(ctx, schemaName, ids, reach, w.take)
 }
 
 // itemIDs is the id of each item.

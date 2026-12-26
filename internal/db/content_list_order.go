@@ -290,7 +290,7 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 	if cursor != "" {
 		first = 4
 	}
-	reached, bound := s.reachWhere(ctx, reach, "r", first)
+	reached, bound := s.listReachWhere(ctx, reach, table, first)
 	where := "r.tenant_id = $2" + softDeleteWhere(sc) + draftWhere(sc, "r", drafts) + reached
 	col := "r." + d.QuoteIdentifier(sort.Column)
 	valued, null := col+" IS NOT NULL", col+" IS NULL"

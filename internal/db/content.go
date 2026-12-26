@@ -779,7 +779,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	if len(whereClauses) > 0 {
 		where = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
-	reached, rargs := s.reachWhere(ctx, q.Rows, "r", i)
+	reached, rargs := s.listReachWhere(ctx, q.Rows, table, i)
 	where += reached
 	args = append(args, rargs...)
 	orderBy, pageOrder := "created_at DESC, id DESC", "r.created_at DESC, r.id DESC"
@@ -1618,7 +1618,7 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 		args  []any
 	)
 	if cursor == "" {
-		reached, bound := s.reachWhere(ctx, reach, "r", 3)
+		reached, bound := s.listReachWhere(ctx, reach, table, 3)
 		query = fmt.Sprintf(`
 			SELECT id, created_at, updated_at,
 			       %s
@@ -1632,7 +1632,7 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 		if parseErr != nil {
 			return nil, fmt.Errorf("invalid cursor: %w", parseErr)
 		}
-		reached, bound := s.reachWhere(ctx, reach, "r", 4)
+		reached, bound := s.listReachWhere(ctx, reach, table, 4)
 		query = fmt.Sprintf(`
 			SELECT id, created_at, updated_at,
 			       %s
