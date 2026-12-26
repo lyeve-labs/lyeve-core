@@ -903,14 +903,15 @@ func documentDelivery(paths map[string]openAPIPath) {
 	populate := openAPIParameter{Name: "populate", In: "query", Description: "Relation fields to resolve inline, comma-separated, at most 8, each a path of at most 2 dot-separated segments. Each segment names a belongs_to relation into a marked content type, and anything else, a wildcard or a field mask included, is refused. A related record that is not published reads as null.", Schema: map[string]any{"type": "string"}}
 	depth := openAPIParameter{Name: "depth", In: "query", Description: "How many levels of belongs_to relations into marked content types to resolve. Other relations are not resolved.", Schema: map[string]any{"type": "integer", "minimum": 0, "maximum": deliveryMaxDepth}}
 	fields := openAPIParameter{Name: "fields", In: "query", Description: "The fields of each record's data to return, comma-separated. A relation field keeps both its stored column and its populated record. Every record carries id, created_at and updated_at, so the list may not name them. Each name appears once, with no spaces around it. A field marked private, a relation into a content type that is not marked and a field the content type does not have are refused alike.", Schema: map[string]any{"type": "string"}}
+	locale := openAPIParameter{Name: "locale", In: "query", Description: "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.", Schema: map[string]any{"type": "string"}}
 	const served = "Published records only, without the fields marked private and the relations into content types that are not marked. Served public with s-maxage and a strong ETag, so a CDN may keep the answer. The tenant comes from the host. A parameter outside the ones listed, or one sent twice, is refused."
 	responses := map[string]any{
 		"200": map[string]any{"description": "OK"},
 		"304": map[string]any{"description": "Not modified"},
 		"400": map[string]any{"description": "A parameter outside the grammar, or a request that carries a credential"},
-		"404": map[string]any{"description": "No such record, or a content type that is not marked for public delivery"},
+		"404": map[string]any{"description": "No such record, a content type that is not marked for public delivery, or a locale the tenant does not serve on delivery"},
 		"429": map[string]any{"description": "Too many requests from this address"},
-		"503": map[string]any{"description": "The content type's definition or a related record could not be read"},
+		"503": map[string]any{"description": "The content type's definition, a related record or a localized record could not be read"},
 	}
 	paths["/api/v1/delivery/{schema}"] = openAPIPath{
 		"get": {
@@ -919,14 +920,14 @@ func documentDelivery(paths map[string]openAPIPath) {
 				{Name: "limit", In: "query", Description: "Records per page.", Schema: map[string]any{"type": "integer", "default": contentListDefaultLimit, "minimum": contentListMinLimit, "maximum": contentListMaxLimit}},
 				{Name: "offset", In: "query", Schema: map[string]any{"type": "integer", "default": 0, "minimum": 0, "maximum": deliveryMaxOffset}},
 				{Name: "sort", In: "query", Description: "The order of the list: sort=created_at for oldest first, or sort=-created_at for newest first, which is also the order without it. Records created at the same moment follow their id. Any other field answers 400.", Schema: map[string]any{"type": "string"}},
-				populate, depth, fields},
+				populate, depth, fields, locale},
 			Responses: responses,
 		},
 	}
 	paths["/api/v1/delivery/{schema}/{id}"] = openAPIPath{
 		"get": {
 			Tags: []string{tag}, Summary: "Get a published record", Description: served,
-			Parameters: []openAPIParameter{schema, id, populate, depth, fields},
+			Parameters: []openAPIParameter{schema, id, populate, depth, fields, locale},
 			Responses:  responses,
 		},
 	}

@@ -3677,6 +3677,15 @@ body (json, newline):
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3690,13 +3699,13 @@ body (json, newline):
             "description": "A parameter outside the grammar, or a request that carries a credential"
           },
           "404": {
-            "description": "No such record, or a content type that is not marked for public delivery"
+            "description": "No such record, a content type that is not marked for public delivery, or a locale the tenant does not serve on delivery"
           },
           "429": {
             "description": "Too many requests from this address"
           },
           "503": {
-            "description": "The content type's definition or a related record could not be read"
+            "description": "The content type's definition, a related record or a localized record could not be read"
           }
         },
         "summary": "List published records",
@@ -3758,6 +3767,15 @@ body (json, newline):
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3771,13 +3789,13 @@ body (json, newline):
             "description": "A parameter outside the grammar, or a request that carries a credential"
           },
           "404": {
-            "description": "No such record, or a content type that is not marked for public delivery"
+            "description": "No such record, a content type that is not marked for public delivery, or a locale the tenant does not serve on delivery"
           },
           "429": {
             "description": "Too many requests from this address"
           },
           "503": {
-            "description": "The content type's definition or a related record could not be read"
+            "description": "The content type's definition, a related record or a localized record could not be read"
           }
         },
         "summary": "Get a published record",
@@ -6277,6 +6295,15 @@ body (json, newline):
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6290,13 +6317,13 @@ body (json, newline):
             "description": "A parameter outside the grammar, or a request that carries a credential"
           },
           "404": {
-            "description": "No such record, or a content type that is not marked for public delivery"
+            "description": "No such record, a content type that is not marked for public delivery, or a locale the tenant does not serve on delivery"
           },
           "429": {
             "description": "Too many requests from this address"
           },
           "503": {
-            "description": "The content type's definition or a related record could not be read"
+            "description": "The content type's definition, a related record or a localized record could not be read"
           }
         },
         "summary": "List published records",
@@ -6358,6 +6385,15 @@ body (json, newline):
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6371,13 +6407,13 @@ body (json, newline):
             "description": "A parameter outside the grammar, or a request that carries a credential"
           },
           "404": {
-            "description": "No such record, or a content type that is not marked for public delivery"
+            "description": "No such record, a content type that is not marked for public delivery, or a locale the tenant does not serve on delivery"
           },
           "429": {
             "description": "Too many requests from this address"
           },
           "503": {
-            "description": "The content type's definition or a related record could not be read"
+            "description": "The content type's definition, a related record or a localized record could not be read"
           }
         },
         "summary": "Get a published record",

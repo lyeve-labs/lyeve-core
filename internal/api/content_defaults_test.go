@@ -425,9 +425,10 @@ var contentDefaultSchemas = map[string][]string{
 		"display_name": "Orphans",
 		"fields": [{"name": "body", "field_type": "text", "required": true}]
 	}`},
-	// The public delivery routes: a marked type with a private field, typed
-	// fields, a relation into another marked type and into an unmarked one,
-	// and a many_to_many. dl_tags is marked and has no draft and publish.
+	// The public delivery routes: a marked type with a private field, a
+	// localized field, typed fields, a relation into another marked type and
+	// into an unmarked one, and a many_to_many. dl_tags is marked and has no
+	// draft and publish.
 	"delivery": {`{
 		"name": "dl_tags",
 		"display_name": "Tags",
@@ -457,7 +458,7 @@ var contentDefaultSchemas = map[string][]string{
 		"public_delivery": true,
 		"fields": [
 			{"name": "title", "field_type": "text", "required": true, "indexed": true},
-			{"name": "body", "field_type": "text"},
+			{"name": "body", "field_type": "text", "localized": true},
 			{"name": "secret", "field_type": "text", "private": true},
 			{"name": "tally", "field_type": "integer", "private": true},
 			{"name": "author", "field_type": "relation", "relation_to": "dl_people", "relation_type": "belongs_to"},
