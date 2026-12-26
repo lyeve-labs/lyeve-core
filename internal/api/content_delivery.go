@@ -736,7 +736,7 @@ func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request
 	data := make([]map[string]any, len(items))
 	for i, item := range items {
 		ids[i] = item.ID.String()
-		data[i] = maps.Clone(item.Data)
+		data[i] = deepCopyRow(item.Data)
 	}
 	ctx := core.WithContentLocale(r.Context(), "")
 	out, resolved, served, err := loc.LocalizeDelivery(ctx, sc.Name, ids, locale, data)
@@ -765,6 +765,42 @@ func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request
 		item.ResolvedLocale = resolved[i]
 	}
 	return true
+}
+
+// deepCopyRow copies row and every map and slice of maps inside it, such as a
+// populated related record, so nothing written into the copy reaches row.
+// Every other value is shared, because a scalar cannot be written through.
+func deepCopyRow(row map[string]any) map[string]any {
+	if row == nil {
+		return nil
+	}
+	out := make(map[string]any, len(row))
+	for k, v := range row {
+		out[k] = deepCopyValue(v)
+	}
+	return out
+}
+
+// deepCopyValue copies v when it is a map or a slice that can hold one, and
+// returns it as is otherwise.
+func deepCopyValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return deepCopyRow(t)
+	case []map[string]any:
+		out := make([]map[string]any, len(t))
+		for i, m := range t {
+			out[i] = deepCopyRow(m)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = deepCopyValue(e)
+		}
+		return out
+	}
+	return v
 }
 
 // deliveryLocalized copies row and lays over it, from localized, each field

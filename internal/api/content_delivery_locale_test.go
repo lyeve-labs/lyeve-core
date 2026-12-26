@@ -23,7 +23,8 @@ import (
 // and body translated and the keys of overlay laid over them, the way a
 // translation body can carry more than the schema marks. inPlace writes
 // those keys into the rows it was given and answers them, as a localizer
-// that breaks the contract does. It records every page it is asked for and
+// that breaks the contract does, and nested writes into the related records
+// populate put in each row. It records every page it is asked for and
 // the Accept-Language preference its context carries. fail, short and
 // resolved make it answer the failures a plugin can answer.
 type deliveryLocalizer struct {
@@ -32,6 +33,7 @@ type deliveryLocalizer struct {
 	headerLocales []string
 	overlay       map[string]any
 	inPlace       bool
+	nested        bool
 	fail          error
 	short         bool
 	resolved      *string
@@ -56,6 +58,12 @@ func (f *deliveryLocalizer) LocalizeDelivery(ctx context.Context, schema string,
 	out := make([]map[string]any, len(data))
 	resolved := make([]string, len(data))
 	for i, row := range data {
+		if author, ok := row["author"].(map[string]any); ok && f.nested {
+			author["name"] = "planted"
+			if badge, ok := author["badge"].(map[string]any); ok {
+				badge["label"] = "planted"
+			}
+		}
 		m := row
 		if !f.inPlace {
 			m = maps.Clone(row)
@@ -332,25 +340,36 @@ func checkLocalizedFieldGuard(t *testing.T, fx schemaContentFixture, inPlace boo
 	}
 }
 
-// A localizer cannot replace a populated relation: the related record is
-// served as the source read it, whatever the localizer answers for it.
+// A localizer cannot replace a populated relation or write inside it: the
+// related record, and the one populated inside it, are served as the source
+// read them, whatever the localizer answers or writes.
 func TestDelivery_LocalizedPopulateKeepsTheRelatedRecord(t *testing.T) {
 	forEachDialectWithSchemas(t, []string{"delivery"}, func(t *testing.T, fx schemaContentFixture) {
-		for name, inPlace := range map[string]bool{"answers copies": false, "writes in place": true} {
+		modes := map[string]deliveryLocalizer{
+			"answers copies":                   {},
+			"writes in place":                  {inPlace: true},
+			"writes inside the related record": {nested: true},
+		}
+		for name, mode := range modes {
 			t.Run(name, func(t *testing.T) {
-				loc := &deliveryLocalizer{inPlace: inPlace, overlay: map[string]any{
+				loc := &deliveryLocalizer{inPlace: mode.inPlace, nested: mode.nested, overlay: map[string]any{
 					"author": map[string]any{"id": uuid.NewString(), "name": "planted"},
 				}}
+				if mode.nested {
+					loc.overlay = nil
+				}
 				rg := newDeliveryRig(t, fx, nil, WithContentLocalizer(&localizerProvider{l: loc}))
-				author := rg.post(t, "t1", "dl_people", "published", map[string]any{"name": "Ada"})
+				tag := rg.post(t, "t1", "dl_tags", "", map[string]any{"label": "go"})
+				author := rg.post(t, "t1", "dl_people", "published", map[string]any{"name": "Ada", "badge": tag})
 				id := rg.post(t, "t1", "dl_posts", "published", map[string]any{"title": "pub", "body": "first", "author": author})
 
 				for _, path := range []string{deliveryPostsPath + "?filters[id]=" + id, deliveryPostsPath + "/" + id} {
-					plain := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "populate=author"), nil))
-					french := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "populate=author&locale=fr"), nil))
+					plain := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "populate=author.badge"), nil))
+					french := deliveredItems(t, rg.get(t, deliveryHostA, withQuery(path, "populate=author.badge&locale=fr"), nil))
 					require.Len(t, plain, 1, path)
 					require.Len(t, french, 1, path)
 					require.IsType(t, map[string]any{}, plain[0].Data["author"], path)
+					require.IsType(t, map[string]any{}, plain[0].Data["author"].(map[string]any)["badge"], path)
 					assert.Equal(t, plain[0].Data["author"], french[0].Data["author"], path)
 					assert.Equal(t, "premier", french[0].Data["body"], path)
 				}
@@ -413,4 +432,34 @@ func TestDelivery_AcceptLanguageDoesNotChangeTheAnswer(t *testing.T) {
 			loc.pages, loc.headerLocales = nil, nil
 		}
 	})
+}
+
+// A write anywhere inside the copy, a nested record, a slice of records or a
+// record inside a slice, leaves the row it was copied from as it was.
+func TestDeepCopyRow_WritesDoNotReachTheRow(t *testing.T) {
+	row := map[string]any{
+		"title":   "pub",
+		"author":  map[string]any{"name": "Ada", "badge": map[string]any{"label": "go"}},
+		"tags":    []map[string]any{{"label": "go"}},
+		"mixed":   []any{map[string]any{"label": "go"}, "plain"},
+		"missing": nil,
+	}
+	want := map[string]any{
+		"title":   "pub",
+		"author":  map[string]any{"name": "Ada", "badge": map[string]any{"label": "go"}},
+		"tags":    []map[string]any{{"label": "go"}},
+		"mixed":   []any{map[string]any{"label": "go"}, "plain"},
+		"missing": nil,
+	}
+	cp := deepCopyRow(row)
+	require.Equal(t, want, cp)
+
+	cp["title"] = "planted"
+	cp["author"].(map[string]any)["name"] = "planted"
+	cp["author"].(map[string]any)["badge"].(map[string]any)["label"] = "planted"
+	cp["tags"].([]map[string]any)[0]["label"] = "planted"
+	cp["mixed"].([]any)[0].(map[string]any)["label"] = "planted"
+	cp["mixed"].([]any)[1] = "planted"
+	assert.Equal(t, want, row)
+	assert.Nil(t, deepCopyRow(nil))
 }
