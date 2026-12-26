@@ -183,6 +183,7 @@ func TestAuthorizeContent_RulesWithNoRowScopesCloseATypeWithOwners(t *testing.T)
 	require.NoError(t, AuthorizeContent(ctx, allowAll{}, member, "ghosts", ActionRead), "a type nobody defined has no owners")
 
 	remove := RegisterContentDefinitions(unreadableSchemas{})
+	t.Cleanup(remove)
 	err := AuthorizeContent(ctx, allowAll{}, member, "comments", ActionRead)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrPermissionDenied, "a definition that cannot be read is no refusal")
