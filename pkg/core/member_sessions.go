@@ -14,8 +14,8 @@ import (
 //
 // The tenant is the one in the context, and a call without one answers
 // ErrTenantRequired. A member is an account of that tenant which holds
-// RoleSiteMember and no other role. Every other account, a super admin's
-// included, is answered as an address nobody holds.
+// RoleSiteMember and no other role, there or in any other tenant. Every other
+// account, a super admin's included, is answered as an address nobody holds.
 //
 // ErrMemberRefused is the one refusal of every call that yields a session. A
 // wrong password, a locked account, a wrong code, a spent challenge and a

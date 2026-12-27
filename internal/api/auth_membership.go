@@ -149,6 +149,27 @@ func (h *AuthHandler) resolveSignInTenant(ctx context.Context, user *domain.User
 	return h.resolveSessionTenant(ctx, user, requested)
 }
 
+// holdsStaffMembership reports whether the account holds, in any tenant, a
+// membership with a role other than the site member role. No reader is the
+// single-tenant install, where nobody holds one.
+func holdsStaffMembership(ctx context.Context, members core.MembershipReader, userID uuid.UUID) (bool, error) {
+	if members == nil {
+		return false, nil
+	}
+	list, err := members.ListForUser(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range list {
+		for _, role := range m.Roles {
+			if role != core.RoleSiteMember {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // hasRole reports whether roles contains name.
 func hasRole(roles []string, name string) bool {
 	for _, r := range roles {
