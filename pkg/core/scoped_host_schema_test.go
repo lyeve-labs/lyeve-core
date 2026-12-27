@@ -131,29 +131,58 @@ func (e *renamingSchemaEngine) RenamedFrom(_ context.Context, origin string) ([]
 	return e.renamed[origin], nil
 }
 
-// A plugin holding CapSchema can ask the engine which types were renamed,
-// through its scoped host. An engine that cannot say does not offer the
-// question, and neither does the refusing engine a plugin without CapSchema
-// gets.
-func TestScopedHostSchema_RenamesFollowCapSchema(t *testing.T) {
+// Which types were renamed is a read, so a plugin asks the engine through its
+// scoped host with or without CapSchema, and without it still cannot write.
+// An engine that cannot say does not offer the question to either.
+func TestScopedHostSchema_RenamesNeedNoCapSchema(t *testing.T) {
+	ctx := context.Background()
 	want := RenamedType{Name: "feedback", Table: "_feedback"}
 	inner := &schemaHost{schema: &renamingSchemaEngine{renamed: map[string][]RenamedType{"comments": {want}}}}
-
-	r, ok := NewScopedHost(inner, "owner", CapSchema).Schema().(SchemaRenames)
-	if !ok {
-		t.Fatal("Schema() with CapSchema is not a SchemaRenames, want the engine's answer passed through")
-	}
-	got, err := r.RenamedFrom(context.Background(), "comments")
-	if err != nil || len(got) != 1 || got[0] != want {
-		t.Fatalf("RenamedFrom = (%v, %v), want [%v]", got, err, want)
-	}
-
-	if se, ok := NewScopedHost(inner, "reader", CapDBRead).Schema().(SchemaRenames); ok {
-		t.Fatalf("Schema() without CapSchema = %T, a SchemaRenames, want the question not offered", se)
-	}
 	plain := &schemaHost{schema: &stubSchemaEngine{}}
-	if se, ok := NewScopedHost(plain, "owner", CapSchema).Schema().(SchemaRenames); ok {
-		t.Fatalf("Schema() of an engine without the method = %T, a SchemaRenames, want it not offered", se)
+
+	for name, granted := range map[string]Capability{"owner": CapSchema, "reader": CapDBRead} {
+		r, ok := NewScopedHost(inner, name, granted).Schema().(SchemaRenames)
+		if !ok {
+			t.Fatalf("%s: Schema() is not a SchemaRenames, want the engine's answer passed through", name)
+		}
+		got, err := r.RenamedFrom(ctx, "comments")
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: RenamedFrom = (%v, %v), want [%v]", name, got, err, want)
+		}
+		if se, ok := NewScopedHost(plain, name, granted).Schema().(SchemaRenames); ok {
+			t.Fatalf("%s: Schema() of an engine without the method = %T, a SchemaRenames, want it not offered", name, se)
+		}
+	}
+
+	se := NewScopedHost(inner, "reader", CapDBRead).Schema()
+	if err := se.Apply(ctx, "comments", nil); !errors.Is(err, ErrCapDenied) {
+		t.Errorf("Apply without CapSchema = %v, want ErrCapDenied", err)
+	}
+	if err := se.Delete(ctx, "comments"); !errors.Is(err, ErrCapDenied) {
+		t.Errorf("Delete without CapSchema = %v, want ErrCapDenied", err)
+	}
+	if _, err := se.ApplyPending(ctx); !errors.Is(err, ErrCapDenied) {
+		t.Errorf("ApplyPending without CapSchema = %v, want ErrCapDenied", err)
+	}
+}
+
+// A plugin can keep the value while the engine is withdrawn or replaced by one
+// that cannot say. Either is an error, never an answer of no renames, because
+// an erasure would take that for nothing left to erase.
+func TestScopedHostSchema_RenamesFailOnceNoEngineAnswers(t *testing.T) {
+	inner := &schemaHost{schema: &renamingSchemaEngine{}}
+	r, ok := NewScopedHost(inner, "reader", CapDBRead).Schema().(SchemaRenames)
+	if !ok {
+		t.Fatal("Schema() is not a SchemaRenames, want the question offered")
+	}
+
+	inner.schema = nil
+	if _, err := r.RenamedFrom(context.Background(), "comments"); !errors.Is(err, ErrNoSchemaEngine) {
+		t.Errorf("RenamedFrom after withdrawal = %v, want ErrNoSchemaEngine", err)
+	}
+	inner.schema = &stubSchemaEngine{}
+	if _, err := r.RenamedFrom(context.Background(), "comments"); !errors.Is(err, ErrNoSchemaEngine) {
+		t.Errorf("RenamedFrom of an engine without the method = %v, want ErrNoSchemaEngine", err)
 	}
 }
 

@@ -304,10 +304,15 @@ func (h *ScopedHost) MigrationDB() *sql.DB {
 // With CapSchema it is the host's engine itself, nil while no plugin has
 // registered one, which every caller tests for. Without it the plugin always
 // gets the refusing engine, which answers ErrNoSchemaEngine to a read while
-// there is none.
+// there is none. The refusing engine is a SchemaRenames when the host's engine
+// is one at the time of the call.
 func (h *ScopedHost) Schema() SchemaEngine {
 	if !h.has(CapSchema) {
-		return &scopedSchemaEngine{host: h.inner}
+		scoped := scopedSchemaEngine{host: h.inner}
+		if _, ok := h.inner.Schema().(SchemaRenames); ok {
+			return &scopedSchemaRenames{scoped}
+		}
+		return &scoped
 	}
 	return h.inner.Schema()
 }
@@ -1587,6 +1592,27 @@ func (s *scopedSchemaEngine) ValidateContent(ctx context.Context, schemaName str
 		return nil, err
 	}
 	return e.ValidateContent(ctx, schemaName, data)
+}
+
+// scopedSchemaRenames is the refusing engine over an engine that can say which
+// types were renamed. It is a type of its own so that a plugin asserting
+// SchemaRenames learns whether the engine answers at all.
+type scopedSchemaRenames struct {
+	scopedSchemaEngine
+}
+
+// RenamedFrom fails when the engine it finds now cannot answer, because an
+// empty list would say that nothing was renamed.
+func (s *scopedSchemaRenames) RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error) {
+	e, err := s.engine()
+	if err != nil {
+		return nil, err
+	}
+	r, ok := e.(SchemaRenames)
+	if !ok {
+		return nil, fmt.Errorf("%w, or it does not record renames", ErrNoSchemaEngine)
+	}
+	return r.RenamedFrom(ctx, origin)
 }
 
 // Denied stubs
