@@ -66,6 +66,7 @@ var wiredRoles = []Role{
 	singleRole[core.TenantSlugsProvider](),
 	singleRole[core.DefaultTenantProvider](),
 	singleRole[core.MembershipProvider](),
+	singleRole[core.MemberTypeSourceProvider](),
 	singleRole[core.AdminTokenStoreProvider](),
 	singleRole[core.AuthBackendProvider](),
 	singleRole[core.CacheBackendProvider](),

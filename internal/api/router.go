@@ -55,6 +55,7 @@ type routerOptions struct {
 	tenantLimits         apimw.TenantLimitSource                // nil -> every request spends the global per-address limit
 	defaultTenant        core.DefaultTenantFunc                 // nil -> first-run setup registers no tenant
 	memberships          core.MembershipReader                  // nil -> every session acts in its home tenant only
+	memberTypes          core.MemberTypeSource                  // nil -> a site member reaches no content type
 	adminTokens          core.AdminTokenStore                   // nil -> every admin token is refused and no token route is served
 	requestCapture       observability.CaptureSink              // nil -> no request capture
 	capturePolicy        core.CapturePolicy                     // nil -> every request captured for core.DefaultCaptureTTL
@@ -396,6 +397,14 @@ func WithDefaultTenant(fn core.DefaultTenantFunc) RouterOption {
 func WithMembershipStore(m core.MembershipReader) RouterOption {
 	return func(o *routerOptions) {
 		o.memberships = m
+	}
+}
+
+// WithMemberTypes injects the source a plugin supplied for the content types
+// each built site opens to its members. Without it a member reaches none.
+func WithMemberTypes(src core.MemberTypeSource) RouterOption {
+	return func(o *routerOptions) {
+		o.memberTypes = src
 	}
 }
 

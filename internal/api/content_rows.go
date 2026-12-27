@@ -112,6 +112,49 @@ func answerOwnerRefused(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
+// draftForMember returns the body of a new entry with the status a member may
+// give it. Publishing is a staff act, so a member's entry of a type with draft
+// and publish starts as a draft: the column's own default would publish it.
+// A body that asks for any other status is answered 422, null included,
+// because a null status reads as published. Any other caller's body is
+// returned as it came.
+func draftForMember(w http.ResponseWriter, r *http.Request, sc *domain.Schema, data map[string]any) (map[string]any, bool) {
+	if !sc.WithDraftPublish || !isMember(r) {
+		return data, true
+	}
+	if status, sent := data[core.ContentStatusKey]; sent && status != core.ContentStatusDraft {
+		answerStatusRefused(w, r)
+		return nil, false
+	}
+	out := make(map[string]any, len(data)+1)
+	maps.Copy(out, data)
+	out[core.ContentStatusKey] = core.ContentStatusDraft
+	return out, true
+}
+
+// refuseMemberStatus answers 422 when a member's update carries a status
+// other than the one the entry has, and reports whether it did. An update
+// never writes a status, so a member who sends back the entry they read
+// changes nothing. sent is the body as it came, and stored the entry as the
+// caller reads it, so one whose mask hides the status learns nothing from the
+// answer.
+func refuseMemberStatus(w http.ResponseWriter, r *http.Request, sc *domain.Schema, sent, stored map[string]any) bool {
+	status, named := sent[core.ContentStatusKey]
+	if !named || !sc.WithDraftPublish || !isMember(r) || status == stored[core.ContentStatusKey] {
+		return false
+	}
+	answerStatusRefused(w, r)
+	return true
+}
+
+func answerStatusRefused(w http.ResponseWriter, r *http.Request) {
+	respondValidation(w, r, []core.SchemaValidationError{{
+		Field: core.ContentStatusKey,
+		Code:  string(i18n.CodeValidationStatusNotWritable),
+		Rule:  "status",
+	}})
+}
+
 // ownerFor is the account a new row of sc belongs to. It answers 403 and
 // returns false for a caller who may not create one: a caller below admin
 // whose rules reach no row they create, or with no person to own the row on a

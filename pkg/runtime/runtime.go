@@ -802,6 +802,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	var tenantSlugs core.TenantSlugsFunc
 	var defaultTenant core.DefaultTenantFunc
 	var memberships core.MembershipReader
+	var memberTypes core.MemberTypeSource
 	var adminTokens core.AdminTokenStore
 	if acp, ok, err := plugin.Only[core.ArchivedCheckerProvider](activator); err != nil {
 		return fmt.Errorf("plugin roles: %w", err)
@@ -839,6 +840,14 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		if reader := mp.MembershipReader(); reader != nil {
 			memberships = reader
 			logger.Info("cross-tenant membership wired - a session may act in a tenant other than the account's home one")
+		}
+	}
+	if mtp, ok, err := plugin.Only[core.MemberTypeSourceProvider](activator); err != nil {
+		return fmt.Errorf("plugin roles: %w", err)
+	} else if ok {
+		if src := mtp.MemberTypeSource(); src != nil {
+			memberTypes = src
+			logger.Info("member content types wired - a site member reaches the content types their site lists")
 		}
 	}
 	// The admin seat guard plugins read from the host counts the seats a
@@ -1375,6 +1384,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithTenantRoster(tenantRoster),
 			api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 			api.WithMembershipStore(memberships),
+			api.WithMemberTypes(memberTypes),
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithPreAuthMiddleware(preAuthMW()...),

@@ -62,6 +62,12 @@ func sensitiveRoutes(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Req
 	if len(keys) == 0 {
 		return nil
 	}
+	return routeIn(mux, keys)
+}
+
+// routeIn answers whether the route mux serves a request under is one of
+// keys, which hold "METHOD pattern" as grantKey writes it.
+func routeIn(mux routeFinder, keys map[string]bool) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		pattern := routePatternOf(mux, r)
 		if pattern == "" {

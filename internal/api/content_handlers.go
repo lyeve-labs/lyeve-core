@@ -199,7 +199,11 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseOwner(w, r, sc, input.Data) {
 		return
 	}
-	data, ok := h.prepareCreate(w, r, sc, input.Data)
+	data, ok := draftForMember(w, r, sc, input.Data)
+	if !ok {
+		return
+	}
+	data, ok = h.prepareCreate(w, r, sc, data)
 	if !ok {
 		return
 	}
@@ -265,7 +269,8 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
-	input.Data = withoutStatus(input.Data)
+	sent := input.Data
+	input.Data = withoutStatus(sent)
 	if err := coerceNumbers(sc, input.Data); err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 		return
@@ -277,10 +282,11 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The owner is judged after the row, so a body that carries one says
-	// nothing about a row the caller does not reach.
-	input.Data, ok = dropOwner(w, r, sc, input.Data, mask(existing.Data))
-	if !ok {
+	// The owner and a member's status are judged after the row, so a body that
+	// carries one says nothing about a row the caller does not reach.
+	readable := mask(existing.Data)
+	input.Data, ok = dropOwner(w, r, sc, input.Data, readable)
+	if !ok || refuseMemberStatus(w, r, sc, sent, readable) {
 		return
 	}
 

@@ -277,6 +277,10 @@ var translations = map[Code]map[string]string{
 		"en": "The field {field} is set by the engine to the account that created the entry, so it cannot be written.",
 		"fr": "Le champ {field} est renseigné par le moteur avec le compte qui a créé l'entrée. Il ne peut donc pas être écrit.",
 	},
+	CodeValidationStatusNotWritable: {
+		"en": "Only the site's staff can publish an entry or change its status, so the field {field} cannot be written.",
+		"fr": "Seule l'équipe du site peut publier une entrée ou changer son statut. Le champ {field} ne peut donc pas être écrit.",
+	},
 
 	// Schema Validation
 	CodeSchemaValidationEmail: {

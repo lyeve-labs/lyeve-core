@@ -51,6 +51,9 @@ func PermissionCheckerOf(v any) PermissionChecker {
 // super_admin answers to its role instead of its scopes. A caller that is
 // not an API key is judged by its roles alone.
 //
+// A member of a built site is refused a type their site does not list, before
+// any rule is asked. See MemberTypeSource.
+//
 // Nil claims are refused. Every content transport authenticates first, so a
 // missing caller means a route mounted without authentication, and a gate
 // that waves through what it cannot identify is open to everyone.
@@ -97,6 +100,15 @@ func authorizeContentType(ctx context.Context, checker PermissionChecker, claims
 	}
 	if !claims.AllowsSchema(schema) {
 		return ErrSchemaNotAllowed
+	}
+	if claims.MemberSite != "" {
+		listed, err := siteOpensType(ctx, claims, schema)
+		if err != nil {
+			return err
+		}
+		if !listed {
+			return ErrSchemaNotAllowed
+		}
 	}
 	if claims.IsAPIKey && !claims.HasRole(RoleAdmin) && !claims.HasRole(RoleSuperAdmin) &&
 		!ScopeGrants(claims.Scopes, "content."+schema, action) {

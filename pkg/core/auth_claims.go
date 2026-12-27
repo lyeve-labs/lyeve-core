@@ -94,6 +94,11 @@ type AuthClaims struct {
 	// tenant, and TenantID the tenant the token is bound to.
 	AdminTokenID string `json:"admin_token_id,omitempty"`
 
+	// MemberSite is the id of the built site a member signed in to. A value
+	// makes the caller a member: they reach only the routes that declare
+	// RouteDecl.Members and only the content types their site lists.
+	MemberSite string `json:"member_site,omitempty"`
+
 	// AuthTime is when the person behind a session signed in, in Unix
 	// seconds. A refresh keeps it. It is zero for an API key, an admin
 	// token, a trusted issuer's token and a session signed before the
