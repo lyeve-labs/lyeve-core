@@ -196,9 +196,11 @@ const (
 
 	// CapMemberSession grants MemberSessions: signing in, renewing and ending
 	// the sessions of the people who sign in to a built site, and setting
-	// their passwords. Only the plugin that serves a site's member routes
-	// holds it. Like CapSessionSign it comes from the policy entry alone.
-	CapMemberSession // sign a site's members in (MemberSessions)
+	// their passwords. It grants OrganizationSource too, whose Join gives a
+	// member the rows of an organization. Only the plugin that serves a site's
+	// member routes holds it. Like CapSessionSign it comes from the policy
+	// entry alone.
+	CapMemberSession // sign a site's members in (MemberSessions), add one to an organization (OrganizationSource)
 
 	// CapAll names every capability. PluginCaps reports it for a plugin that
 	// registered via RegisterPlugin, because a declaration of nothing narrows

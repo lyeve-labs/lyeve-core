@@ -147,6 +147,17 @@ func (a *Activator) PasskeyRevoker() core.PasskeyRevoker {
 	return nil
 }
 
+// OrganizationSource returns the organization source of the running plugin
+// that implements core.OrganizationSourceProvider, or nil. The runtime hands
+// the activator itself to the host, which asks this on every call, so a
+// request reaches the plugin that stores organizations now.
+func (a *Activator) OrganizationSource() core.OrganizationSource {
+	if p, ok := owner[core.OrganizationSourceProvider](a); ok {
+		return p.OrganizationSource()
+	}
+	return nil
+}
+
 // DSARAuditWriter returns the DSAR audit writer of the running plugin that
 // implements compliance.DSARAuditWriterProvider, or nil. The runtime wires it
 // into the WithDSARAudit router option, so the GDPR DSAR endpoints record

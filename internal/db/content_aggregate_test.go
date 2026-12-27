@@ -102,7 +102,7 @@ func TestContentStore_AggregateCountsEachValue(t *testing.T) {
 			assert.Equal(t, &db.ContentCount{Count: tc.count, Groups: tc.groups}, got, "%+v", tc)
 		}
 
-		for _, field := range []string{"name", "size", "id", "created_at", "_status", "_owner", "tenant_id", "nothing", "state; DROP"} {
+		for _, field := range []string{"name", "size", "id", "created_at", "_status", "_owner", "_org", "tenant_id", "nothing", "state; DROP"} {
 			_, err := store.Aggregate(ctx, "tally_items", db.ListQuery{Rows: allRows}, field)
 			assert.ErrorIs(t, err, db.ErrNotGroupable, field)
 		}

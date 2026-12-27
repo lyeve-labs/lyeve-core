@@ -680,6 +680,21 @@ func (h *ScopedHost) MemberSessions() (MemberSessions, error) {
 	return nil, fmt.Errorf("member sessions are not available on this host: %w", ErrServiceUnavailable)
 }
 
+// OrganizationSource forwards to inner if it implements
+// OrganizationSourceProvider. Nil without CapMemberSession, because Join gives
+// an account the rows of an organization. Nil too, with no log line, when no
+// plugin stores organizations.
+func (h *ScopedHost) OrganizationSource() OrganizationSource {
+	if !h.has(CapMemberSession) {
+		h.warnDenied("OrganizationSource", "", CapMemberSession)
+		return nil
+	}
+	if p, ok := h.inner.(OrganizationSourceProvider); ok {
+		return p.OrganizationSource()
+	}
+	return nil
+}
+
 // RevokePasskeys forwards to inner if it implements PasskeyRevoker. Denied
 // without CapPasskeyRevoke, because removing an account's passkeys locks
 // its owner out of a passkey sign-in.
@@ -1161,6 +1176,7 @@ var (
 	_ EmailSenderRegistrar             = (*ScopedHost)(nil)
 	_ StepUpChecker                    = (*ScopedHost)(nil)
 	_ MemberSessionsProvider           = (*ScopedHost)(nil)
+	_ OrganizationSourceProvider       = (*ScopedHost)(nil)
 	_ StorageSetter                    = (*ScopedHost)(nil)
 	_ UserProvisionerSetter            = (*ScopedHost)(nil)
 	_ MetricsGathererProvider          = (*ScopedHost)(nil)

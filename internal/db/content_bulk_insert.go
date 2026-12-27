@@ -14,7 +14,6 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db/dialect"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
-	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // bulkBatch is a bulk create's rows ready to bind: an id minted for each, and
@@ -46,10 +45,7 @@ func newBulkBatch(ctx context.Context, engine string, sc *domain.Schema, items [
 		if err != nil {
 			return nil, fmt.Errorf("bulk insert row: %w", err)
 		}
-		if owner, ok := ownerColumn(ctx, sc); ok {
-			cols = append(cols, d.QuoteIdentifier(core.ContentOwnerKey))
-			args = append(args, owner)
-		}
+		cols, args = appendStamps(ctx, sc, d, cols, args)
 		b.ids[i] = uuid.New()
 		key := strings.Join(cols, ",")
 		g, ok := byCols[key]

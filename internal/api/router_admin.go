@@ -76,6 +76,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		r.Use(mw)
 	}
 	r.Use(refuseMemberTokens)
+	r.Use(carryOrganizations(o.organizations))
 	r.Use(jwtAuth(cfg.JWTSecrets, cfg.SecureCookie))
 	// Admin tokens. Read right after the session, so a token request carries
 	// its owner's claims before any key, tenant or plugin middleware looks.

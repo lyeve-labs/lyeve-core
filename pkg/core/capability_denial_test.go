@@ -420,6 +420,33 @@ func TestScopedHost_MemberSessionsNeedTheirGrant(t *testing.T) {
 	}
 }
 
+// organizationHost offers an organization source the way the engine does.
+type organizationHost struct {
+	*capturingHost
+	src OrganizationSource
+}
+
+func (h *organizationHost) OrganizationSource() OrganizationSource { return h.src }
+
+// Join gives an account the rows of an organization, so a plugin without the
+// members' grant is handed no source.
+func TestScopedHost_OrganizationSourceNeedsTheMemberGrant(t *testing.T) {
+	h := &organizationHost{capturingHost: newCapturingHost(), src: &organizationBook{}}
+	if src := NewScopedHost(h, "webhook", CapAll&^CapMemberSession).OrganizationSource(); src != nil {
+		t.Fatalf("OrganizationSource = %v, want none without the grant", src)
+	}
+	rec := requireOneDenial(t, h.capturingHost)
+	assertField(t, rec, "op", "OrganizationSource")
+	assertField(t, rec, "capability", "CapMemberSession")
+
+	if src := NewScopedHost(h, "site", CapMemberSession).OrganizationSource(); src != h.src {
+		t.Fatalf("OrganizationSource = %v, want the engine's", src)
+	}
+	if src := NewScopedHost(newCapturingHost(), "site", CapMemberSession).OrganizationSource(); src != nil {
+		t.Fatalf("OrganizationSource on a host with none = %v, want nil", src)
+	}
+}
+
 // rolesReadingHost answers every account as an editor in every tenant.
 type rolesReadingHost struct {
 	*capturingHost

@@ -679,6 +679,13 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	}); ok {
 		setter.WithPasskeyRevokers(activator)
 	}
+	// The rows of an organization are reached through whichever running plugin
+	// stores organizations, asking the activator on each request.
+	if setter, ok := hostBase.(interface {
+		WithOrganizationSources(core.OrganizationSourceProvider)
+	}); ok {
+		setter.WithOrganizationSources(activator)
+	}
 	// cfg.Plugins comes from LYEVE_PLUGINS.
 	activator.Resolve(mgr, strings.Join(cfg.Plugins, ","))
 	if err := activator.Start(ctx); err != nil {
@@ -1273,6 +1280,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 			api.WithDefaultTenant(defaultTenant),
 			api.WithMembershipStore(memberships),
+			api.WithOrganizations(hostBase.(core.OrganizationSourceProvider)),
 			api.WithAdminTokenStore(adminTokens),
 			// The request path sees TRUSTED_PROXIES only through this option.
 			// See the API router.
@@ -1385,6 +1393,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 			api.WithMembershipStore(memberships),
 			api.WithMemberTypes(memberTypes),
+			api.WithOrganizations(hostBase.(core.OrganizationSourceProvider)),
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithPreAuthMiddleware(preAuthMW()...),

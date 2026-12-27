@@ -26,6 +26,11 @@ type Schema struct {
 	// caller below admin then reaches only the rows a RowScoper answers.
 	WithOwner bool `json:"with_owner,omitempty"`
 
+	// WithOrganization keeps the organization of the account that created each
+	// row in ContentOrgKey, a nullable column of the dialect's UUID type,
+	// indexed after tenant_id. It is allowed only beside WithOwner.
+	WithOrganization bool `json:"with_organization,omitempty"`
+
 	// Transports says which transports serve this schema and whether they may
 	// write through it. Absent, or an absent key inside it, is read-write, so
 	// a definition that never mentions transports is served read-write
@@ -56,6 +61,11 @@ type Schema struct {
 	// was written for. Absent means the current one. It generates no DDL.
 	FormatVersion int `json:"format_version,omitempty"`
 }
+
+// KeepsPrivateRows reports whether each row of the type belongs to someone: an
+// account, an organization or both. Rules that cannot say which rows a caller
+// reaches open none of such a type, and public delivery never serves it.
+func (s *Schema) KeepsPrivateRows() bool { return s.WithOwner || s.WithOrganization }
 
 // SchemaIndex is an index a Schema declares over two or more of its fields,
 // in the order they are given.
