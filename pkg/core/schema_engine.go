@@ -68,7 +68,8 @@ var ErrSchemaExists = fmt.Errorf("the tenant already holds a content type of tha
 
 // SchemaRenames is implemented by a schema engine that can say which of the
 // calling tenant's types were once named origin. A caller finds it by
-// asserting it on the engine Schema returns, as it finds SchemaCreator.
+// asserting it on the engine Schema returns. It is a read, so a plugin
+// without CapSchema finds it too.
 //
 // Code that knows a type by a fixed name, such as an erasure that reads the
 // comments a person left, misses its rows once the tenant renames the type.
