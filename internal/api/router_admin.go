@@ -222,6 +222,14 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	}); ok {
 		reg.SetTenantRolesReader(authHandler)
 	}
+	// A plugin that serves a built site's member routes signs people in
+	// through this handler, so both doors share the lockouts, the second
+	// factor and the refresh tokens.
+	if reg, ok := o.scalingHost.(interface {
+		SetMemberSessions(core.MemberSessions)
+	}); ok {
+		reg.SetMemberSessions(&memberSessions{h: authHandler, accounts: userStore})
+	}
 	// The document describes what this router mounts, so it is built from the
 	// same values the mounts are.
 	specOptions := openAPIOptions{

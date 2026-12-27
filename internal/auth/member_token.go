@@ -15,6 +15,10 @@ import (
 // memberTokenType is the "typ" claim of a member token.
 const memberTokenType = "member"
 
+// memberChallengeType is the "typ" claim of a member's second-factor
+// challenge.
+const memberChallengeType = "member_challenge"
+
 // memberParser is defaultParser for the member audience.
 var memberParser = jwt.NewParser(
 	jwt.WithIssuer(security.JWTIssuer),
@@ -53,6 +57,47 @@ func SignMember(secret string, expirySecs int64, userID uuid.UUID, tenantID, sit
 			Audience:  jwt.ClaimStrings{security.MemberAudience},
 		},
 	})
+}
+
+// SignMemberChallenge is SignChallenge for a member's sign-in at one site. Its
+// audience is security.MemberAudience, so no staff route completes it, and its
+// type keeps it from passing for a member token. tokenVersion lets the
+// completion refuse a challenge from before the account's sessions were ended.
+func SignMemberChallenge(secret string, userID uuid.UUID, tenantID, site string, tokenVersion int) (string, error) {
+	if site == "" {
+		return "", errors.New("member challenge: no site")
+	}
+	now := time.Now()
+	return signClaims(secret, Claims{
+		UserID:       userID.String(),
+		Roles:        []string{core.RoleSiteMember},
+		TenantID:     tenantID,
+		TokenVersion: tokenVersion,
+		MFAPending:   true,
+		TokenType:    memberChallengeType,
+		Site:         site,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.New().String(),
+			Subject:   userID.String(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(challengeTTL)),
+			Issuer:    security.JWTIssuer,
+			Audience:  jwt.ClaimStrings{security.MemberAudience},
+		},
+	})
+}
+
+// ParseMemberChallenge validates a challenge SignMemberChallenge signed. It
+// refuses a staff challenge and a member token.
+func ParseMemberChallenge(secrets []string, tokenStr string) (*Claims, error) {
+	claims, err := parseMultiWith(memberParser, secrets, tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	if claims.TokenType != memberChallengeType || !claims.MFAPending || claims.Site == "" || claims.ID == "" {
+		return nil, errors.New("not a member challenge")
+	}
+	return claims, nil
 }
 
 // ParseMember validates a member token against each secret in order, as

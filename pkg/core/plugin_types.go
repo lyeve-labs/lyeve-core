@@ -76,8 +76,8 @@ type MigrationTree struct {
 // granted caps before delegating to the real engine host. The grant is the
 // host capability policy's entry for the plugin narrowed by its declaration,
 // or the declaration alone when the policy has no entry. A declaration does
-// not narrow the role capabilities in CapRoles, nor CapSessionSign and
-// CapSessionKey.
+// not narrow the role capabilities in CapRoles, nor CapSessionSign,
+// CapSessionKey and CapMemberSession.
 //
 // CapDBWrite implies CapDBRead.
 // A plugin that registers via RegisterPlugin declares nothing, so it gets the
@@ -194,12 +194,19 @@ const (
 	// with no grant.
 	CapPasskeyRevoke // remove an account's passkeys (RevokePasskeys)
 
+	// CapMemberSession grants MemberSessions: signing in, renewing and ending
+	// the sessions of the people who sign in to a built site, and setting
+	// their passwords. Only the plugin that serves a site's member routes
+	// holds it. Like CapSessionSign it comes from the policy entry alone.
+	CapMemberSession // sign a site's members in (MemberSessions)
+
 	// CapAll names every capability. PluginCaps reports it for a plugin that
 	// registered via RegisterPlugin, because a declaration of nothing narrows
 	// no policy ceiling. It is not that plugin's grant (see plugin.CapPolicy).
 	CapAll Capability = CapDBRead | CapDBWrite | CapRawDB | CapConfigSecret |
 		CapHooks | CapRoutes | CapAdmin | CapSchema | CapFlowRegistry | CapMetrics |
-		CapConfigSectionsRead | CapRoles | CapSessionSign | CapSessionKey | CapStepUp | CapTenantRoles | CapPasskeyRevoke
+		CapConfigSectionsRead | CapRoles | CapSessionSign | CapSessionKey | CapStepUp | CapTenantRoles | CapPasskeyRevoke |
+		CapMemberSession
 
 	// CapRoles is every capability that does nothing but appoint a plugin to
 	// a host role. A declaration narrows what a plugin reaches and never

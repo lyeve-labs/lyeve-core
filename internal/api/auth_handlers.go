@@ -19,6 +19,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 	"github.com/lyeve-labs/lyeve-core/pkg/security/encryption"
 )
@@ -260,9 +261,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// NUL in a text parameter outright, so the lookup is skipped and the
 	// request gets the dummy compare and the answer any unknown email gets.
 	if hasControlChars(body.Email) {
-		if h.decoyCompare(w, r, body.Password) {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		}
+		respondPasswordRefusal(w, r, h.refuseUnproven(r.Context(), body.Password))
 		return
 	}
 
@@ -273,9 +272,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			// the configured algorithm against a decoy hash so the timing is
 			// identical to a known-email+wrong-password path. The error
 			// message is the same generic text.
-			if h.decoyCompare(w, r, body.Password) {
-				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-			}
+			respondPasswordRefusal(w, r, h.refuseUnproven(r.Context(), body.Password))
 			return
 		}
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
@@ -283,85 +280,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt.account, attempt.tenant = user.ID, user.TenantID
 
-	// Account lockout check (before password verification)
-	//
-	// Refusing here has to look exactly like a wrong password, or the lockout
-	// becomes the enumeration oracle the rest of this handler is built to
-	// avoid: six failed attempts against an address, and a distinct code, a
-	// distinct status, or a fast answer all confirm the address is real. Only
-	// an account that exists can be locked, so any difference is a direct
-	// existence signal.
-	//
-	// The dummy compare is what closes the timing half. Without it this path
-	// answers in under two milliseconds against roughly fifty for every other
-	// rejection, which is measurable across a network.
-	//
-	// The attempt is counted here, before the password is checked, in the
-	// same step that reads the count, so concurrent wrong passwords cannot all
-	// read a count under the limit and all be checked. A correct password
-	// gives back its own attempt below.
-	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
-	if lerr != nil {
-		slog.Warn("lockout check failed, failing closed", "err", lerr, "user_id", user.ID)
-		if h.decoyCompare(w, r, body.Password) {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		}
+	fp := collectFingerprint(r)
+	if err := h.provePassword(r.Context(), "login", user, body.Password, fp, reqparse.RemoteIP(r)); err != nil {
+		respondPasswordRefusal(w, r, err)
 		return
 	}
-	if !reserved {
-		// The response above is deliberately indistinguishable from a wrong
-		// password, so a locked account is invisible to the caller. It must
-		// not be invisible to the operator as well: the lock lives in memory
-		// or a cache backend, nothing in the database reflects it, and the
-		// only outward sign is a 401 that reads as a bad credential. One
-		// line names it for the operator and changes no response.
-		slog.WarnContext(failedAttemptContext(r.Context(), user), "login refused: account is locked out",
-			"user_id", user.ID,
-			"failures", lock.failures,
-			"max_attempts", lock.limit,
-			"window", h.LockoutWindow,
-			"note", h.lockoutScopeNote())
-		if h.decoyCompare(w, r, body.Password) {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		}
-		return
-	}
-
-	if err := h.checkPassword(r.Context(), user.PasswordHash, body.Password); err != nil {
-		if errors.Is(err, errComparesBusy) {
-			// The password was not checked, so the attempt does not count.
-			h.releasePasswordAttempt(r.Context(), user.ID, lock)
-			respondComparesBusy(w, r)
-			return
-		}
-		// A failed password check has to reach the operator. Five of them in the
-		// window lock their network out of the account, and the refusal after that is
-		// indistinguishable from this one, so without this line a lockout
-		// investigation could see neither what locked the account nor what spent
-		// its attempts.
-		//
-		// Info, not Warn: a mistyped password is ordinary traffic and a WARN per
-		// typo buries the lines that matter. No email and no credential, only
-		// the id the lockout counts against, whether a credential arrived at all
-		// (an empty one means a truncated or malformed body rather than a wrong
-		// password) and whether the stored hash was present.
-		attemptCtx := failedAttemptContext(r.Context(), user)
-		slog.InfoContext(attemptCtx, "login failed: password did not verify",
-			"user_id", user.ID,
-			"credential_supplied", body.Password != "",
-			"hash_present", user.PasswordHash != "",
-			"algo", h.passwordHashAlgo)
-		// Record failed attempt when risk assessor is available.
-		if h.deviceRiskAssessor != nil {
-			fp := collectFingerprint(r)
-			if recErr := h.deviceRiskAssessor.RecordLogin(attemptCtx, user.ID, fp, false); recErr != nil {
-				slog.Warn("failed to record login attempt", "err", recErr)
-			}
-		}
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		return
-	}
-	h.releasePasswordAttempt(r.Context(), user.ID, lock)
 
 	// Account state enforcement (after password, before session)
 	// Answer exactly as a wrong password does. Collapsing disabled into
@@ -389,7 +312,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt.tenant = actingTenant
 
-	fp := collectFingerprint(r)
 	risk, answered := h.respondIfSecondFactorRequired(w, r, user, fp, actingRoles, actingTenant)
 	if answered {
 		return
@@ -427,17 +349,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Record successful login.
-	if h.deviceRiskAssessor != nil {
-		// Pass existing risk assessment via context to avoid a duplicate Assess call.
-		recCtx := r.Context()
-		if risk != nil {
-			recCtx = context.WithValue(recCtx, security.RiskAssessmentCtxKey, risk)
-		}
-		if recErr := h.deviceRiskAssessor.RecordLogin(recCtx, user.ID, fp, true); recErr != nil {
-			slog.Warn("failed to record login attempt", "err", recErr)
-		}
-	}
+	h.recordDeviceLogin(withRisk(r.Context(), risk), user.ID, fp, true)
 
 	if risk != nil {
 		resp["risk"] = risk
@@ -448,20 +360,18 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, resp)
 }
 
-// respondIfSecondFactorRequired runs the second-factor decision every password
-// sign-in shares, after the password, the account state and the acting tenant
-// have passed. An account with a factor enrolled, or one that risk scoring
-// escalates, gets a challenge token in place of a session, and a factor store
-// that cannot be read refuses the sign-in. When it answers the request it
-// returns true, and the caller issues nothing. Otherwise it returns the risk
-// assessment, which the caller records with the login.
-func (h *AuthHandler) respondIfSecondFactorRequired(w http.ResponseWriter, r *http.Request, user *domain.User, fp security.DeviceFingerprint, actingRoles []string, actingTenant string) (*security.RiskAssessment, bool) {
+// secondFactorRequired is the second-factor decision every sign-in shares,
+// after the password, the account state and the acting tenant have passed. An
+// account with a factor enrolled, or one that risk scoring escalates, needs
+// it. A factor store that cannot be read is an error, and the caller refuses
+// the sign-in. The risk assessment comes back for the caller to record with
+// the login.
+func (h *AuthHandler) secondFactorRequired(ctx context.Context, user *domain.User, fp security.DeviceFingerprint) (risk *security.RiskAssessment, required bool, err error) {
 	// Device risk assessment (before MFA check: risk may escalate)
-	var risk *security.RiskAssessment
 	enforceMFA := false
 	if h.deviceRiskAssessor != nil {
 		var raErr error
-		risk, raErr = h.deviceRiskAssessor.Assess(r.Context(), user.ID, fp)
+		risk, raErr = h.deviceRiskAssessor.Assess(ctx, user.ID, fp)
 		if raErr != nil {
 			slog.Warn("risk assessment failed, failing closed: enforcing MFA", "err", raErr)
 			if !h.riskBasedMFADisabled {
@@ -484,13 +394,13 @@ func (h *AuthHandler) respondIfSecondFactorRequired(w http.ResponseWriter, r *ht
 	mfaEnabled := false
 	if h.mfaStore != nil {
 		var mfaErr error
-		mfaEnabled, mfaErr = h.mfaStore.IsEnabled(r.Context(), user.ID)
+		mfaEnabled, mfaErr = h.mfaStore.IsEnabled(ctx, user.ID)
 		if mfaErr != nil {
-			// MFA fail-closed: deny login instead of issuing a session. The
-			// store failed, not the credentials, so the answer is a 503 the
-			// client retries, as mfa-verify answers the same outage.
-			respondStoreErrCode(w, r, http.StatusServiceUnavailable, mfaErr, i18n.CodeMFAStoreError)
-			return risk, true
+			// MFA fail-closed: no session is issued on a factor that could not
+			// be read. The store failed, not the credentials, so the caller
+			// answers a 503 the client retries, as mfa-verify answers the same
+			// outage.
+			return risk, false, mfaErr
 		}
 	}
 
@@ -512,8 +422,29 @@ func (h *AuthHandler) respondIfSecondFactorRequired(w http.ResponseWriter, r *ht
 		enforceMFA = false
 	}
 
-	// Enforce MFA when risk assessment demands it OR user has MFA enabled
-	if enforceMFA || mfaEnabled {
+	return risk, enforceMFA || mfaEnabled, nil
+}
+
+// withRisk hands an assessment already made to RecordLogin through ctx, so it
+// does not assess the login a second time.
+func withRisk(ctx context.Context, risk *security.RiskAssessment) context.Context {
+	if risk == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, security.RiskAssessmentCtxKey, risk)
+}
+
+// respondIfSecondFactorRequired answers a password sign-in that needs a second
+// factor with a challenge token in place of a session, and refuses it when the
+// factor store cannot be read. When it answers the request it returns true,
+// and the caller issues nothing.
+func (h *AuthHandler) respondIfSecondFactorRequired(w http.ResponseWriter, r *http.Request, user *domain.User, fp security.DeviceFingerprint, actingRoles []string, actingTenant string) (*security.RiskAssessment, bool) {
+	risk, required, err := h.secondFactorRequired(r.Context(), user, fp)
+	if err != nil {
+		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeMFAStoreError)
+		return risk, true
+	}
+	if required {
 		// Issue challenge token: even if the user didn't opt into MFA, risk escalation forces it.
 		challengeToken, err := auth.SignChallenge(h.jwtSecret, user.ID, user.SignInEmail(), actingRoles, actingTenant)
 		if err != nil {
@@ -589,29 +520,11 @@ func (h *AuthHandler) MFAVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The lines below are about the account behind the challenge. On a host
-	// that names no tenant of its own, such as one mapped to the default
-	// tenant, the request's tenant can be another, so they go under the
-	// tenant the challenge was issued for.
-	logCtx := accountContext(r.Context(), claims.TenantID)
-
-	// Challenge single-use enforcement
-	// Reject replayed challenges: if this token's jti has already been
-	// consumed by a successful MFA verification, treat it as expired.
-	// A state that cannot be read counts as used: an outage of a shared
-	// lockout backend must not reopen a challenge another replica consumed.
-	if claims.ID != "" {
-		used, jerr := h.mfaLockoutChecker.IsJTIUsed(r.Context(), claims.ID)
-		if jerr != nil {
-			slog.WarnContext(logCtx, "mfa challenge replay state unreadable, refusing the challenge", "err", jerr)
-		}
-		if used || jerr != nil {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeChallengeExpired, nil)
-			return
-		}
+	if h.challengeSpent(r.Context(), claims) {
+		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeChallengeExpired, nil)
+		return
 	}
 
-	// Load encrypted TOTP secret via MFA store.
 	userID, err := uuid.Parse(claims.UserID)
 	if err != nil {
 		respondErrCode(w, r, http.StatusInternalServerError, i18n.CodeInternalError, nil)
@@ -619,148 +532,9 @@ func (h *AuthHandler) MFAVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt.account, attempt.tenant = userID, claims.TenantID
 
-	// MFA lockout checks
-	// Check per-user lockout first, then spend one of the challenge's
-	// attempts. Both must pass before TOTP verification proceeds, and the
-	// user's attempt is counted again, atomically, just before the code check.
-	challengeHash := sha256Hex(body.ChallengeToken)
-	// A limit that cannot be read fails closed with a retryable 503, the way
-	// the password path refuses when its counter is unreachable: letting codes
-	// through while the counters are down would lift the limit for as long as
-	// the outage lasts.
-	locked, lerr := h.mfaLockoutChecker.CheckMFALockout(r.Context(), userID)
-	if lerr != nil {
-		slog.WarnContext(logCtx, "mfa lockout check failed, failing closed", "err", lerr, "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable, nil)
-		return
-	}
-	if locked {
-		respondErrCode(w, r, http.StatusTooManyRequests, i18n.CodeMFALockedOut, nil)
-		return
-	}
-	// Even a valid code consumes one of the challenge's attempts. The attempt
-	// is spent in the same step that checks the cap, so concurrent requests on
-	// one challenge cannot all find it unspent.
-	spent, cerr := h.mfaLockoutChecker.ReserveChallengeAttempt(r.Context(), challengeHash)
-	if cerr != nil {
-		slog.WarnContext(logCtx, "mfa challenge limit check failed, failing closed", "err", cerr, "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable, nil)
-		return
-	}
-	if !spent {
-		respondErrCode(w, r, http.StatusTooManyRequests, i18n.CodeMFALockedOut, nil)
-		return
-	}
-
-	encSecret, _, err := h.mfaStore.GetEnabled(r.Context(), userID)
-	if errors.Is(err, core.ErrNotFound) {
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeMFANotConfigured, nil)
-		return
-	}
-	if err != nil {
-		slog.WarnContext(logCtx, "mfa secret read failed", "err", err, "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeMFAStoreError, nil)
-		return
-	}
-
-	plainSecret, err := h.totpSecret(r.Context(), userID, claims.TenantID, encSecret)
-	if err != nil {
-		respondErrCode(w, r, http.StatusInternalServerError, i18n.CodeInternalError, nil)
-		return
-	}
-
-	// The user's attempt is counted before the code is checked, in the same
-	// step that reads the count, so concurrent wrong codes cannot all read a
-	// count under the cap and all be checked. A code that verifies gives back
-	// its own attempt.
-	reservation, reserved, rerr := h.mfaLockoutChecker.ReserveMFAAttempt(r.Context(), userID)
-	if rerr != nil {
-		slog.WarnContext(logCtx, "mfa lockout check failed, failing closed", "err", rerr, "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable, nil)
-		return
-	}
-	if !reserved {
-		respondErrCode(w, r, http.StatusTooManyRequests, i18n.CodeMFALockedOut, nil)
-		return
-	}
-
-	outcome, terr := acceptTOTP(r.Context(), h.mfaStore, userID, plainSecret, body.Code)
-	if terr != nil {
-		h.releaseMFAAttempt(logCtx, userID, reservation)
-		slog.WarnContext(logCtx, "mfa code check failed, failing closed", "err", terr, "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable, nil)
-		return
-	}
-	// A replayed code falls through to the recovery code check like any other
-	// code that does not sign in, and fails there as an invalid code. A code
-	// shaped like an authenticator code is not sent there: it is already
-	// judged wrong, and a recovery code store outage must not give its
-	// attempt back.
-	if outcome != totpAccepted && totpShaped(body.Code) {
-		respondErrCode(w, r, http.StatusUnprocessableEntity, i18n.CodeMFAInvalidCode, nil)
-		return
-	}
-	if outcome != totpAccepted {
-		codeHash := func(c string) string {
-			h2 := sha256.Sum256([]byte(c))
-			return hex.EncodeToString(h2[:])
-		}(body.Code)
-		// A recovery code is spent before any session is signed, by the
-		// store's one-step consume, so two requests cannot both spend it. A
-		// spend that cannot be written refuses the sign-in.
-		found, spendErr := h.mfaStore.ConsumeBackupCode(r.Context(), userID, codeHash)
-		if spendErr != nil {
-			h.releaseMFAAttempt(logCtx, userID, reservation)
-			slog.WarnContext(logCtx, "mfa recovery code spend failed, failing closed", "err", spendErr, "user_id", userID)
-			respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable, nil)
-			return
-		}
-		if !found {
-			// The attempt reserved above stays counted, so repeated bad
-			// codes trigger per-user lockout.
-			respondErrCode(w, r, http.StatusUnprocessableEntity, i18n.CodeMFAInvalidCode, nil)
-			return
-		}
-	}
-	h.releaseMFAAttempt(logCtx, userID, reservation)
-
-	// The challenge is spent before anything is signed, by a write only one
-	// request wins. A completion that loses it, or cannot write it, is refused.
-	if claims.ID != "" {
-		won, merr := h.mfaLockoutChecker.MarkJTIUsed(r.Context(), claims.ID)
-		if merr != nil {
-			slog.WarnContext(logCtx, "mfa challenge spend failed, failing closed", "err", merr, "user_id", userID)
-			respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable, nil)
-			return
-		}
-		if !won {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeChallengeExpired, nil)
-			return
-		}
-	}
-
-	// The account is read again, because the challenge's claims may be stale:
-	// it can have been changed, disabled or deleted since the login. Without
-	// the live account nothing is signed, so a read that fails refuses rather
-	// than falling back to the claims.
-	if h.users == nil {
-		slog.ErrorContext(logCtx, "mfa verify has no account store, failing closed", "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeDatabaseError, nil)
-		return
-	}
-	liveUser, err := h.users.GetByID(r.Context(), userID)
-	if errors.Is(err, domain.ErrNotFound) {
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
-		return
-	}
-	if err != nil {
-		slog.WarnContext(logCtx, "mfa account read failed, failing closed", "err", err, "user_id", userID)
-		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeDatabaseError, nil)
-		return
-	}
-	// A generic Unauthorized, so the answer does not say which it is.
-	if liveUser.Disabled || (liveUser.ExpiresAt != nil && time.Now().After(*liveUser.ExpiresAt)) {
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
+	liveUser, refused := h.passSecondFactor(r.Context(), userID, claims, body.ChallengeToken, body.Code)
+	if refused != nil {
+		respondErrCode(w, r, refused.status, refused.code, nil)
 		return
 	}
 
@@ -815,6 +589,166 @@ func (h *AuthHandler) MFAVerify(w http.ResponseWriter, r *http.Request) {
 	h.setCSRFCookie(w, csrfToken)
 
 	respond(w, http.StatusOK, resp)
+}
+
+// challengeRefusal is why a second factor did not pass, as the status and code
+// the staff route answers.
+type challengeRefusal struct {
+	status int
+	code   i18n.Code
+}
+
+// challengeSpent reports whether a second factor already completed the
+// challenge. A state that cannot be read counts as spent: an outage of a
+// shared lockout backend must not reopen a challenge another replica consumed.
+func (h *AuthHandler) challengeSpent(ctx context.Context, claims *auth.Claims) bool {
+	if claims.ID == "" {
+		return false
+	}
+	used, err := h.mfaLockoutChecker.IsJTIUsed(ctx, claims.ID)
+	if err != nil {
+		slog.WarnContext(accountContext(ctx, claims.TenantID), "mfa challenge replay state unreadable, refusing the challenge", "err", err)
+	}
+	return used || err != nil
+}
+
+// passSecondFactor completes an unspent challenge with a code: it holds the
+// limits, checks the code, spends the challenge and returns the live, enabled
+// account. The caller has checked that its own door issued the challenge, and
+// that h.mfaStore is set.
+func (h *AuthHandler) passSecondFactor(ctx context.Context, userID uuid.UUID, claims *auth.Claims, challengeToken, code string) (*domain.User, *challengeRefusal) {
+	// The lines below are about the account behind the challenge. On a host
+	// that names no tenant of its own, such as one mapped to the default
+	// tenant, the request's tenant can be another, so they go under the
+	// tenant the challenge was issued for.
+	logCtx := accountContext(ctx, claims.TenantID)
+
+	// MFA lockout checks
+	// Check per-user lockout first, then spend one of the challenge's
+	// attempts. Both must pass before TOTP verification proceeds, and the
+	// user's attempt is counted again, atomically, just before the code check.
+	challengeHash := sha256Hex(challengeToken)
+	// A limit that cannot be read fails closed with a retryable 503, the way
+	// the password path refuses when its counter is unreachable: letting codes
+	// through while the counters are down would lift the limit for as long as
+	// the outage lasts.
+	locked, lerr := h.mfaLockoutChecker.CheckMFALockout(ctx, userID)
+	if lerr != nil {
+		slog.WarnContext(logCtx, "mfa lockout check failed, failing closed", "err", lerr, "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable}
+	}
+	if locked {
+		return nil, &challengeRefusal{http.StatusTooManyRequests, i18n.CodeMFALockedOut}
+	}
+	// Even a valid code consumes one of the challenge's attempts. The attempt
+	// is spent in the same step that checks the cap, so concurrent requests on
+	// one challenge cannot all find it unspent.
+	spent, cerr := h.mfaLockoutChecker.ReserveChallengeAttempt(ctx, challengeHash)
+	if cerr != nil {
+		slog.WarnContext(logCtx, "mfa challenge limit check failed, failing closed", "err", cerr, "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable}
+	}
+	if !spent {
+		return nil, &challengeRefusal{http.StatusTooManyRequests, i18n.CodeMFALockedOut}
+	}
+
+	encSecret, _, err := h.mfaStore.GetEnabled(ctx, userID)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, &challengeRefusal{http.StatusUnauthorized, i18n.CodeMFANotConfigured}
+	}
+	if err != nil {
+		slog.WarnContext(logCtx, "mfa secret read failed", "err", err, "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeMFAStoreError}
+	}
+
+	plainSecret, err := h.totpSecret(ctx, userID, claims.TenantID, encSecret)
+	if err != nil {
+		return nil, &challengeRefusal{http.StatusInternalServerError, i18n.CodeInternalError}
+	}
+
+	// The user's attempt is counted before the code is checked, in the same
+	// step that reads the count, so concurrent wrong codes cannot all read a
+	// count under the cap and all be checked. A code that verifies gives back
+	// its own attempt.
+	reservation, reserved, rerr := h.mfaLockoutChecker.ReserveMFAAttempt(ctx, userID)
+	if rerr != nil {
+		slog.WarnContext(logCtx, "mfa lockout check failed, failing closed", "err", rerr, "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable}
+	}
+	if !reserved {
+		return nil, &challengeRefusal{http.StatusTooManyRequests, i18n.CodeMFALockedOut}
+	}
+
+	outcome, terr := acceptTOTP(ctx, h.mfaStore, userID, plainSecret, code)
+	if terr != nil {
+		h.releaseMFAAttempt(logCtx, userID, reservation)
+		slog.WarnContext(logCtx, "mfa code check failed, failing closed", "err", terr, "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable}
+	}
+	// A replayed code falls through to the recovery code check like any other
+	// code that does not sign in, and fails there as an invalid code. A code
+	// shaped like an authenticator code is not sent there: it is already
+	// judged wrong, and a recovery code store outage must not give its
+	// attempt back.
+	if outcome != totpAccepted && totpShaped(code) {
+		return nil, &challengeRefusal{http.StatusUnprocessableEntity, i18n.CodeMFAInvalidCode}
+	}
+	if outcome != totpAccepted {
+		codeHash := func(c string) string {
+			h2 := sha256.Sum256([]byte(c))
+			return hex.EncodeToString(h2[:])
+		}(code)
+		// A recovery code is spent before any session is signed, by the
+		// store's one-step consume, so two requests cannot both spend it. A
+		// spend that cannot be written refuses the sign-in.
+		found, spendErr := h.mfaStore.ConsumeBackupCode(ctx, userID, codeHash)
+		if spendErr != nil {
+			h.releaseMFAAttempt(logCtx, userID, reservation)
+			slog.WarnContext(logCtx, "mfa recovery code spend failed, failing closed", "err", spendErr, "user_id", userID)
+			return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable}
+		}
+		if !found {
+			// The attempt reserved above stays counted, so repeated bad
+			// codes trigger per-user lockout.
+			return nil, &challengeRefusal{http.StatusUnprocessableEntity, i18n.CodeMFAInvalidCode}
+		}
+	}
+	h.releaseMFAAttempt(logCtx, userID, reservation)
+
+	// The challenge is spent before anything is signed, by a write only one
+	// request wins. A completion that loses it, or cannot write it, is refused.
+	if claims.ID != "" {
+		won, merr := h.mfaLockoutChecker.MarkJTIUsed(ctx, claims.ID)
+		if merr != nil {
+			slog.WarnContext(logCtx, "mfa challenge spend failed, failing closed", "err", merr, "user_id", userID)
+			return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeSessionStoreUnavailable}
+		}
+		if !won {
+			return nil, &challengeRefusal{http.StatusUnauthorized, i18n.CodeChallengeExpired}
+		}
+	}
+
+	// The account is read again, because the challenge's claims may be stale:
+	// it can have been changed, disabled or deleted since the login. Without
+	// the live account nothing is signed, so a read that fails refuses rather
+	// than falling back to the claims.
+	if h.users == nil {
+		slog.ErrorContext(logCtx, "mfa verify has no account store, failing closed", "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeDatabaseError}
+	}
+	liveUser, err := h.users.GetByID(ctx, userID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, &challengeRefusal{http.StatusUnauthorized, i18n.CodeUnauthorized}
+	}
+	if err != nil {
+		slog.WarnContext(logCtx, "mfa account read failed, failing closed", "err", err, "user_id", userID)
+		return nil, &challengeRefusal{http.StatusServiceUnavailable, i18n.CodeDatabaseError}
+	}
+	// A generic Unauthorized, so the answer does not say which it is.
+	if !accountActive(liveUser) {
+		return nil, &challengeRefusal{http.StatusUnauthorized, i18n.CodeUnauthorized}
+	}
+	return liveUser, nil
 }
 
 // totpSecret decrypts a user's stored TOTP secret.

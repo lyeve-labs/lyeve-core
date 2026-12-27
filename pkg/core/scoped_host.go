@@ -250,6 +250,8 @@ func capName(c Capability) string {
 		return "CapTenantRoles"
 	case CapPasskeyRevoke:
 		return "CapPasskeyRevoke"
+	case CapMemberSession:
+		return "CapMemberSession"
 	default:
 		return fmt.Sprintf("Capability(%d)", uint32(c))
 	}
@@ -662,6 +664,20 @@ func (h *ScopedHost) CheckStepUp(r *http.Request, factor, answer string) error {
 		return c.CheckStepUp(r, factor, answer)
 	}
 	return fmt.Errorf("step-up checks are not available on this host: %w", ErrServiceUnavailable)
+}
+
+// MemberSessions forwards to inner if it implements MemberSessionsProvider.
+// Denied without CapMemberSession, because it signs in any member of the
+// tenant and sets their passwords.
+func (h *ScopedHost) MemberSessions() (MemberSessions, error) {
+	if !h.has(CapMemberSession) {
+		h.warnDenied("MemberSessions", "", CapMemberSession)
+		return nil, ErrCapDenied
+	}
+	if p, ok := h.inner.(MemberSessionsProvider); ok {
+		return p.MemberSessions()
+	}
+	return nil, fmt.Errorf("member sessions are not available on this host: %w", ErrServiceUnavailable)
 }
 
 // RevokePasskeys forwards to inner if it implements PasskeyRevoker. Denied
@@ -1144,6 +1160,7 @@ var (
 	_ SchemaEngineRegistrar            = (*ScopedHost)(nil)
 	_ EmailSenderRegistrar             = (*ScopedHost)(nil)
 	_ StepUpChecker                    = (*ScopedHost)(nil)
+	_ MemberSessionsProvider           = (*ScopedHost)(nil)
 	_ StorageSetter                    = (*ScopedHost)(nil)
 	_ UserProvisionerSetter            = (*ScopedHost)(nil)
 	_ MetricsGathererProvider          = (*ScopedHost)(nil)

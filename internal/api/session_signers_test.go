@@ -40,6 +40,10 @@ var knownSigners = map[string]int{
 	"pkg/security/jwt_challenge.go SignChallenge": 2,
 	// A member token is no session: only the member routes accept it.
 	"internal/auth/member_token.go SignMember": 1,
+	// A member's challenge is no session, and only the member door completes it.
+	"internal/auth/member_token.go SignMemberChallenge": 1,
+	// Signs a member token alone, for an account the member door let in.
+	"internal/api/member_sessions.go sign": 1,
 	// Signs what the three in its package hand it.
 	"internal/auth/jwt.go signClaims": 2,
 	// Signs the claims it is given, and nothing in the engine calls it.

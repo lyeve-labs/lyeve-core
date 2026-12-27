@@ -258,7 +258,7 @@ type passwordAttempt struct {
 }
 
 // reservePasswordAttempt counts one password sign-in before the password is
-// checked, against the account from the requester's network and against the
+// checked, against the account from the network ip is in and against the
 // account from every network. Counting per account alone let anyone who knew
 // an address keep its owner out: five wrong passwords from anywhere refused
 // the correct one from everywhere. Wrong passwords now lock out only the
@@ -270,9 +270,9 @@ type passwordAttempt struct {
 //
 // Both counts belong to the account's current password (see
 // credentialAttemptKey), so a reset lifts them.
-func (h *AuthHandler) reservePasswordAttempt(r *http.Request, u *domain.User) (passwordAttempt, bool, error) {
+func (h *AuthHandler) reservePasswordAttempt(ctx context.Context, u *domain.User, ip string) (passwordAttempt, bool, error) {
 	account := credentialAttemptKey(u)
-	return h.reserveAttempt(r.Context(), u.ID, account, networkAttemptKey(account, requesterNet(reqparse.RemoteIP(r))))
+	return h.reserveAttempt(ctx, u.ID, account, networkAttemptKey(account, requesterNet(ip)))
 }
 
 // reserveStepUpAttempt counts one password step-up before the password is
