@@ -362,3 +362,42 @@ func TestRefreshTokenStore_UnrotateKeepsAuthTime(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, signedIn.Equal(again.AuthTime), "got %v, want %v", again.AuthTime, signedIn)
 }
+
+func TestRefreshTokenStore_MemberFamilyNamesOnlyALiveFamily(t *testing.T) {
+	ctx := context.Background()
+	const tenant, site = "acme", "site-1"
+	store := newTestStore(t)
+	issue := func(ttl time.Duration) *auth.IssueResult {
+		t.Helper()
+		res, err := store.IssueForMember(ctx, "user-1", tenant, site, 1, ttl, time.Now())
+		require.NoError(t, err)
+		return res
+	}
+	named := func(token string) (string, string) {
+		t.Helper()
+		family, user, version, err := store.MemberFamily(ctx, token, tenant, site)
+		require.NoError(t, err)
+		if family != "" {
+			assert.Equal(t, 1, version)
+		}
+		return family, user
+	}
+
+	first := issue(time.Hour)
+	rotated, err := store.RotateMember(ctx, first.RefreshToken, tenant, site, time.Hour)
+	require.NoError(t, err)
+	for _, token := range []string{first.RefreshToken, rotated.RefreshToken} {
+		family, user := named(token)
+		assert.Equal(t, rotated.FamilyID, family)
+		assert.Equal(t, "user-1", user)
+	}
+
+	require.NoError(t, store.RevokeFamily(ctx, rotated.FamilyID))
+	family, user := named(first.RefreshToken)
+	assert.Empty(t, family, "a revoked family")
+	assert.Empty(t, user, "a revoked family")
+
+	family, user = named(issue(-time.Second).RefreshToken)
+	assert.Empty(t, family, "an expired family")
+	assert.Empty(t, user, "an expired family")
+}

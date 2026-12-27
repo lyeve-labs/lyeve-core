@@ -625,6 +625,45 @@ func TestMemberSignOut_EndsTheSession(t *testing.T) {
 	})
 }
 
+// A sign-out ends every session of the member, so a token whose own session is
+// over must not reach the sessions that came after it.
+func TestMemberSignOut_ADeadTokenLeavesNewerSessions(t *testing.T) {
+	signOut := func(t *testing.T, rg *memberDoorRig, s *core.MemberSession) {
+		t.Helper()
+		require.NoError(t, rg.members.SignOut(in(memberTenant), memberSite, s.RefreshToken))
+	}
+	for name, kill := range map[string]func(t *testing.T, rg *memberDoorRig) *core.MemberSession{
+		"its family was signed out": func(t *testing.T, rg *memberDoorRig) *core.MemberSession {
+			first := rg.session(memberAddress)
+			renewed, err := rg.members.Refresh(in(memberTenant), rg.door(memberSite), first.RefreshToken)
+			require.NoError(t, err)
+			signOut(t, rg, renewed)
+			return first
+		},
+		"another device signed out": func(t *testing.T, rg *memberDoorRig) *core.MemberSession {
+			first, other := rg.session(memberAddress), rg.session(memberAddress)
+			signOut(t, rg, other)
+			return first
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachMemberDialect(t, func(t *testing.T, rg *memberDoorRig) {
+				rg.member(memberAddress)
+				dead := kill(t, rg)
+				require.False(t, rg.alive(dead))
+
+				newer := rg.session(memberAddress)
+				signOut(t, rg, dead)
+				assert.True(t, rg.alive(newer), "a dead refresh token ended a newer session")
+				_, err := rg.members.Refresh(in(memberTenant), rg.door(memberSite), newer.RefreshToken)
+				assert.NoError(t, err)
+				_, err = rg.staff.refreshTokenStore.RotateMember(context.Background(), dead.RefreshToken, memberTenant, memberSite, time.Hour)
+				assert.ErrorIs(t, err, auth.ErrFamilyRevoked)
+			})
+		})
+	}
+}
+
 func TestMemberSetPassword_EndsEverySession(t *testing.T) {
 	eachMemberDialect(t, func(t *testing.T, rg *memberDoorRig) {
 		u := rg.member(memberAddress)

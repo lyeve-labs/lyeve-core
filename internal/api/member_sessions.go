@@ -186,7 +186,9 @@ func (m *memberSessions) renew(v *visit, rotated *auth.RotateResult) (*core.Memb
 
 // SignOut implements core.MemberSessions. The token version moves first,
 // because the family still proves the caller if that write fails and the
-// sign-out is tried again.
+// sign-out is tried again. It stays where it is for a family issued under an
+// older one: that session ended with a sign-out on another device or a new
+// password, and the sessions alive now are not its to end.
 func (m *memberSessions) SignOut(ctx context.Context, site, refreshToken string) error {
 	tenant := core.TenantIDFromCtx(ctx)
 	if tenant == "" {
@@ -195,7 +197,7 @@ func (m *memberSessions) SignOut(ctx context.Context, site, refreshToken string)
 	if m.h.refreshTokenStore == nil {
 		return fmt.Errorf("member sign-out: no refresh token store: %w", core.ErrServiceUnavailable)
 	}
-	familyID, owner, err := m.h.refreshTokenStore.MemberFamily(ctx, refreshToken, tenant, site)
+	familyID, owner, issuedUnder, err := m.h.refreshTokenStore.MemberFamily(ctx, refreshToken, tenant, site)
 	if err != nil {
 		return unavailable("member sign-out", err)
 	}
@@ -206,8 +208,14 @@ func (m *memberSessions) SignOut(ctx context.Context, site, refreshToken string)
 	if err != nil {
 		return unavailable("member sign-out: read the account id", err)
 	}
-	if err := m.h.users.BumpTokenVersion(ctx, userID); err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return unavailable("member sign-out: bump token version", err)
+	version, err := m.h.users.GetTokenVersion(ctx, userID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return unavailable("member sign-out: read token version", err)
+	}
+	if err == nil && issuedUnder >= version {
+		if err := m.h.users.BumpTokenVersion(ctx, userID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return unavailable("member sign-out: bump token version", err)
+		}
 	}
 	if err := m.h.refreshTokenStore.RevokeFamily(ctx, familyID); err != nil {
 		return unavailable("member sign-out: revoke refresh token", err)

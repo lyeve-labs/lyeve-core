@@ -164,6 +164,12 @@ type familyRecord struct {
 	Site string `json:"site,omitempty"`
 }
 
+// expired reports whether the family is past its expiry. Its record outlives
+// that by expiryGraceTTL.
+func (r *familyRecord) expired() bool {
+	return !r.ExpiresAt.IsZero() && time.Now().After(r.ExpiresAt)
+}
+
 // authTime is the family's sign-in time, or the zero time when it recorded
 // none.
 func (r *familyRecord) authTime() time.Time {
@@ -375,7 +381,7 @@ func (s *RefreshTokenStore) rotate(ctx context.Context, oldToken string, ttl tim
 	if rec.Revoked {
 		return nil, ErrFamilyRevoked
 	}
-	if !rec.ExpiresAt.IsZero() && time.Now().After(rec.ExpiresAt) {
+	if rec.expired() {
 		return nil, ErrTokenExpired
 	}
 
@@ -605,25 +611,27 @@ func (s *RefreshTokenStore) RevokeOwnFamily(ctx context.Context, token, userID s
 	return s.revokeFamilyLocked(ctx, familyID)
 }
 
-// MemberFamily names the family of a member's token at site in tenantID, and
-// the account it belongs to. Like RevokeOwnFamily it needs a token the family
-// holds or held, and any other token answers empty strings and no error.
-func (s *RefreshTokenStore) MemberFamily(ctx context.Context, token, tenantID, site string) (familyID, userID string, err error) {
+// MemberFamily names the family of a member's token at site in tenantID, the
+// account it belongs to and the account's token version when it was issued.
+// Like RevokeOwnFamily it needs a token the family holds or held. Any other
+// token, and one of a revoked or expired family, answers an empty family and
+// no error.
+func (s *RefreshTokenStore) MemberFamily(ctx context.Context, token, tenantID, site string) (familyID, userID string, tokenVersion int, err error) {
 	familyID, hash, err := parseRefreshToken(token)
 	if err != nil {
-		return "", "", nil
+		return "", "", 0, nil
 	}
 	rec, err := s.loadFamily(ctx, familyID)
 	if errors.Is(err, ErrTokenInvalid) {
-		return "", "", nil
+		return "", "", 0, nil
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
-	if !rec.isMemberOf(tenantID, site) || !rec.holds(hash) {
-		return "", "", nil
+	if rec.Revoked || rec.expired() || !rec.isMemberOf(tenantID, site) || !rec.holds(hash) {
+		return "", "", 0, nil
 	}
-	return familyID, rec.UserID, nil
+	return familyID, rec.UserID, rec.TokenVersion, nil
 }
 
 // RevokeAllForUser revokes every active refresh token family for the user
