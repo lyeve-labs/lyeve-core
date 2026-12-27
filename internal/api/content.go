@@ -386,7 +386,7 @@ func (h *ContentHandler) hiddenFieldsBy(r *http.Request, schemas core.SchemaSour
 	}
 	sc, err := schemas.GetByName(r.Context(), schema)
 	switch {
-	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
+	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
 		return hidden, nil
 	case err != nil:
 		return nil, fmt.Errorf("field mask %s: %w", schema, err)
@@ -438,7 +438,7 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 		if h.schemas != nil {
 			sc, err := h.schemas.GetByName(r.Context(), target)
 			switch {
-			case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
+			case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil):
 				decided[target] = d
 				return nil, nil, false, core.RowReach{}, false
 			case err != nil:

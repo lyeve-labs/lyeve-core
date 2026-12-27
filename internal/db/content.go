@@ -123,13 +123,14 @@ func (s *ContentStore) shape(ctx context.Context, sc *domain.Schema, data map[st
 }
 
 // schema answers a content type's definition. A supplied engine reports an
-// unknown content type with the public sentinel. Joining the kernel's own
-// keeps every caller's errors.Is(err, domain.ErrNotFound) working, so a name
-// nobody defined is a 404 rather than an outage.
+// unknown content type with a public sentinel, the schema one or the plain
+// not found. Joining the kernel's own keeps every caller's
+// errors.Is(err, domain.ErrNotFound) working, so a name nobody defined is a
+// 404 rather than an outage.
 func (s *ContentStore) schema(ctx context.Context, schemaName string) (*domain.Schema, error) {
 	sc, err := s.schemas.GetByName(ctx, schemaName)
 	if err != nil {
-		if errors.Is(err, core.ErrSchemaNotFound) {
+		if errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) {
 			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		}
 		return nil, err

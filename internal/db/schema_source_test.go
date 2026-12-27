@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
@@ -36,5 +39,16 @@ func TestContentStore_ResolvesSchemaThroughTheInjectedSource(t *testing.T) {
 	}
 	if stub.asked != "articles" {
 		t.Fatalf("source was asked for %q, want %q", stub.asked, "articles")
+	}
+}
+
+// A store call for a type the source does not hold is the kernel's own not
+// found, whichever public sentinel the source answers the miss with.
+func TestContentStore_UnknownTypeIsTheKernelNotFound(t *testing.T) {
+	for _, miss := range []error{core.ErrSchemaNotFound, core.ErrNotFound} {
+		_, err := NewContentStore(nil, &schemaSourceStub{err: miss}).GetByID(context.Background(), "nosuch", uuid.New())
+		if !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("source answering %v: GetByID error = %v, want domain.ErrNotFound", miss, err)
+		}
 	}
 }
