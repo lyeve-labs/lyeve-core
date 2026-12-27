@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,93 +15,139 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// sessionSigners are the functions that name a session signer, and how each
-// keeps an account holding only the site member role from getting a session.
-// A new one goes here only once it refuses that account too.
-var sessionSigners = map[string]string{
-	"internal/api/auth_handlers.go Setup":                           "the first super admin",
-	"internal/api/auth_handlers.go Login":                           "resolveSignInTenant",
-	"internal/api/auth_handlers.go MFAVerify":                       "resolveSessionTenant",
-	"internal/api/auth_session.go Token":                            "resolveSignInTenant",
-	"internal/api/auth_session.go Refresh":                          "resolveSessionTenant",
-	"internal/api/device_login.go exchange":                         "admits admins alone",
-	"internal/api/mfa_challenge_completion.go CompleteMFAChallenge": "resolveSessionTenant",
-	"pkg/core/enginehost/host_providers.go SignSessionToken":        "core.MemberOnly",
+const engineModule = "github.com/lyeve-labs/lyeve-core"
+
+// tokenSigners are the functions that sign a token, by import path, with the
+// name each package goes by when an import gives it none.
+var tokenSigners = map[string]struct {
+	name  string
+	funcs []string
+}{
+	engineModule + "/internal/auth": {"auth", []string{"Sign"}},
+	engineModule + "/pkg/security":  {"security", []string{"SignJWT", "SignMap"}},
+	"github.com/golang-jwt/jwt/v5":  {"jwt", []string{"New", "NewWithClaims"}},
 }
 
-// signerFuncs are the functions that sign a session, by import path.
-var signerFuncs = map[string]string{
-	"github.com/lyeve-labs/lyeve-core/internal/auth": "Sign",
-	"github.com/lyeve-labs/lyeve-core/pkg/security":  "SignJWT",
+// knownSigners counts the token signers each function names, with why an
+// account holding only the site member role gets no engine session from it. A
+// new line goes here only once that holds for it too.
+var knownSigners = map[string]int{
+	// The two that sign an engine session refuse such a list themselves.
+	"internal/auth/jwt.go Sign":   2,
+	"pkg/security/jwt.go SignJWT": 2,
+	// A challenge is no session, and completing one judges the live account.
+	"internal/auth/jwt.go SignChallenge":          2,
+	"pkg/security/jwt_challenge.go SignChallenge": 2,
+	// Signs the claims it is given, and nothing in the engine calls it.
+	"pkg/security/jwt_challenge.go SignMap": 1,
+	// The first super admin.
+	"internal/api/auth_handlers.go Setup": 1,
+	// These resolve the roles through resolveSessionTenant first.
+	"internal/api/auth_handlers.go Login":                           1,
+	"internal/api/auth_handlers.go MFAVerify":                       1,
+	"internal/api/auth_session.go Token":                            1,
+	"internal/api/auth_session.go Refresh":                          1,
+	"internal/api/mfa_challenge_completion.go CompleteMFAChallenge": 1,
+	// Admits admins alone.
+	"internal/api/device_login.go exchange": 1,
+	// Hands on the refusal of auth.Sign.
+	"pkg/core/enginehost/host_providers.go SignSessionToken": 1,
 }
 
-// Every use of a session signer outside a test is on the list above, so a new
+// Every use of a token signer outside a test is on the list above, so a new
 // way to get a session is a line somebody reviews.
 func TestSessionSigners_AreAllKnown(t *testing.T) {
 	const root = "../.."
-	found := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	found := map[string]int{}
+	err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || name == "testdata" || name == "node_modules") {
+			if name := d.Name(); file != root && (strings.HasPrefix(name, ".") || name == "testdata" || name == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
 			return nil
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(root, file)
 		if err != nil {
 			return err
 		}
-		for _, decl := range file.Decls {
-			if usesSessionSigner(file, decl) {
-				found[filepath.ToSlash(rel)+" "+declName(decl)] = true
+		rel = filepath.ToSlash(rel)
+		for _, decl := range parsed.Decls {
+			if n := signerUses(parsed, engineModule+"/"+path.Dir(rel), decl); n > 0 {
+				found[rel+" "+declName(decl)] += n
 			}
 		}
 		return nil
 	})
 	require.NoError(t, err)
-
-	known := map[string]bool{}
-	for name := range sessionSigners {
-		known[name] = true
-	}
-	assert.Equal(t, known, found)
+	assert.Equal(t, knownSigners, found)
 }
 
-// usesSessionSigner reports whether decl names a session signer of an
-// imported package, called or passed on as a value.
-func usesSessionSigner(file *ast.File, decl ast.Decl) bool {
-	signers := map[string]string{} // the package's name in this file, to its signer
+// signerUses counts the token signers decl names, called or passed on as a
+// value. A package's own signers and those of a dot import are named with no
+// qualifier.
+func signerUses(file *ast.File, pkg string, decl ast.Decl) int {
+	signers := map[string]bool{} // "Sign", or "auth.Sign" under the import's name in this file
+	add := func(prefix, importPath string) {
+		for _, fn := range tokenSigners[importPath].funcs {
+			signers[prefix+fn] = true
+		}
+	}
+	add("", pkg)
 	for _, imp := range file.Imports {
-		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || signerFuncs[path] == "" {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
 			continue
 		}
-		name := path[strings.LastIndex(path, "/")+1:]
-		if imp.Name != nil {
-			name = imp.Name.Name
+		switch {
+		case imp.Name == nil:
+			add(tokenSigners[importPath].name+".", importPath)
+		case imp.Name.Name == ".":
+			add("", importPath)
+		default:
+			add(imp.Name.Name+".", importPath)
 		}
-		signers[name] = signerFuncs[path]
 	}
-	used := false
-	ast.Inspect(decl, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok {
-			if pkg, ok := sel.X.(*ast.Ident); ok && signers[pkg.Name] != "" && signers[pkg.Name] == sel.Sel.Name {
-				used = true
+
+	uses := 0
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			// The function's own name is not a use of it.
+			if n.Body != nil {
+				ast.Inspect(n.Body, visit)
+			}
+			return false
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok {
+				if signers[x.Name+"."+n.Sel.Name] {
+					uses++
+				}
+				return false
+			}
+			// The selected name belongs to a value, so only what it is
+			// selected from is read.
+			ast.Inspect(n.X, visit)
+			return false
+		case *ast.Ident:
+			if signers[n.Name] {
+				uses++
 			}
 		}
 		return true
-	})
-	return used
+	}
+	ast.Inspect(decl, visit)
+	return uses
 }
 
 // declName is a function's name, or "a package variable" for any other
