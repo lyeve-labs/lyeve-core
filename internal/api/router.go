@@ -56,6 +56,7 @@ type routerOptions struct {
 	defaultTenant        core.DefaultTenantFunc                 // nil -> first-run setup registers no tenant
 	memberships          core.MembershipReader                  // nil -> every session acts in its home tenant only
 	memberTypes          core.MemberTypeSource                  // nil -> a site member reaches no content type
+	organizations        core.OrganizationSourceProvider        // nil -> nobody is in an organization
 	adminTokens          core.AdminTokenStore                   // nil -> every admin token is refused and no token route is served
 	requestCapture       observability.CaptureSink              // nil -> no request capture
 	capturePolicy        core.CapturePolicy                     // nil -> every request captured for core.DefaultCaptureTTL
@@ -405,6 +406,24 @@ func WithMembershipStore(m core.MembershipReader) RouterOption {
 func WithMemberTypes(src core.MemberTypeSource) RouterOption {
 	return func(o *routerOptions) {
 		o.memberTypes = src
+	}
+}
+
+// WithOrganizations injects what answers the caller's organization, which
+// decides the rows a rule opens to it. Without it nobody is in one.
+func WithOrganizations(from core.OrganizationSourceProvider) RouterOption {
+	return func(o *routerOptions) {
+		o.organizations = from
+	}
+}
+
+// carryOrganizations puts from on every request, so each reads the caller's
+// organization once and none keeps it for the next.
+func carryOrganizations(from core.OrganizationSourceProvider) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(core.WithOrganizations(r.Context(), from)))
+		})
 	}
 }
 

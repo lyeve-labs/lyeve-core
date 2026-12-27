@@ -108,6 +108,23 @@ func (h *engineHost) RevokePasskeys(ctx context.Context, userID uuid.UUID) (int,
 	return r.RevokePasskeys(ctx, userID)
 }
 
+// WithOrganizationSources wires the source of the organization role. The
+// runtime passes the activator, which answers from the running plugin that
+// stores organizations. Called once at boot, before any plugin starts.
+func (h *engineHost) WithOrganizationSources(src core.OrganizationSourceProvider) {
+	h.organizations = src
+}
+
+// OrganizationSource implements core.OrganizationSourceProvider. It asks the
+// source on every call and returns nil when nothing is wired or no running
+// plugin holds the role.
+func (h *engineHost) OrganizationSource() core.OrganizationSource {
+	if h.organizations == nil {
+		return nil
+	}
+	return h.organizations.OrganizationSource()
+}
+
 // EmailSender implements EmailSenderProvider. Returns the registered email
 // sender, or nil when no plugin has registered one.
 func (h *engineHost) EmailSender() core.EmailSender { return h.emailSender }

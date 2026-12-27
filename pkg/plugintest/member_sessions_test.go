@@ -7,6 +7,24 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
+type someOrganizations struct{ core.OrganizationSource }
+
+// A plugin that adds an account to an organization has to answer for an
+// engine on which nothing stores them.
+func TestNewHost_OrganizationSourceIsNilWhenUnset(t *testing.T) {
+	p, ok := NewHost(t, nil).(core.OrganizationSourceProvider)
+	if !ok {
+		t.Fatal("the test host offers no organization source")
+	}
+	if src := p.OrganizationSource(); src != nil {
+		t.Fatalf("OrganizationSource = %v, want nil", src)
+	}
+	want := &someOrganizations{}
+	if src := NewHost(t, nil, WithOrganizationSource(want)).(core.OrganizationSourceProvider).OrganizationSource(); src != want {
+		t.Fatalf("OrganizationSource = %v, want the registered one", src)
+	}
+}
+
 type someMemberSessions struct{ core.MemberSessions }
 
 // A plugin test that never registers the member sign-in sees an outage, so a

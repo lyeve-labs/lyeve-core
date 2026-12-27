@@ -111,6 +111,14 @@ func WithMemberSessions(s core.MemberSessions) HostOption {
 	}
 }
 
+// WithOrganizationSource registers s as what stores organizations. When not
+// set, OrganizationSource answers nil, as an engine with no such plugin does.
+func WithOrganizationSource(s core.OrganizationSource) HostOption {
+	return func(h *testHost) {
+		h.organizations = s
+	}
+}
+
 // WithPasskeyRevoker registers r as the engine's passkey removal, the way
 // the plugin that stores passkeys supplies it on the engine host. When not
 // set, RevokePasskeys answers as an engine that cannot reach that plugin: an
@@ -190,6 +198,8 @@ type testHost struct {
 
 	passkeys core.PasskeyRevoker
 
+	organizations core.OrganizationSource
+
 	// configSections is the registry a plugin's Start registers its
 	// configuration section in, as it does on the engine host.
 	configSections core.ConfigSectionRegistry
@@ -228,10 +238,11 @@ func (h *testHost) PermissionChecker() core.PermissionChecker {
 }
 
 var (
-	_ core.StepUpChecker          = (*testHost)(nil)
-	_ core.MemberSessionsProvider = (*testHost)(nil)
-	_ core.EmailSenderProvider    = (*testHost)(nil)
-	_ core.PasskeyRevoker         = (*testHost)(nil)
+	_ core.StepUpChecker              = (*testHost)(nil)
+	_ core.MemberSessionsProvider     = (*testHost)(nil)
+	_ core.OrganizationSourceProvider = (*testHost)(nil)
+	_ core.EmailSenderProvider        = (*testHost)(nil)
+	_ core.PasskeyRevoker             = (*testHost)(nil)
 )
 
 // RevokePasskeys answers through the revoker WithPasskeyRevoker registered.
@@ -257,6 +268,9 @@ func (h *testHost) MemberSessions() (core.MemberSessions, error) {
 	}
 	return h.members, nil
 }
+
+// OrganizationSource returns what WithOrganizationSource registered, or nil.
+func (h *testHost) OrganizationSource() core.OrganizationSource { return h.organizations }
 
 // EmailSender returns the sender WithEmailSender registered, or nil.
 func (h *testHost) EmailSender() core.EmailSender { return h.mail }

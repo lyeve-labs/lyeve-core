@@ -232,7 +232,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 		// A revision can predate the content type's current rules, so it is
 		// checked as an update of every field it holds before anything is
 		// written.
-		restored := keepReadOnly(sc, withoutOwner(withoutStatus(rev.Data)), current.Data)
+		restored := keepReadOnly(sc, withoutStamps(withoutStatus(rev.Data)), current.Data)
 		if err := coerceEveryNumber(sc, restored); err != nil {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "the revision holds a number out of range")
 			return nil, errAnswered
@@ -247,7 +247,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
 			return nil, errAnswered
 		}
-		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, restored))
+		stored, ok := h.asWriter(w, r, db.Writer{}, linkTargets(sc, restored))
 		if !ok {
 			return nil, errAnswered
 		}
@@ -526,7 +526,10 @@ func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[s
 	if h.schemas != nil {
 		schemas = def
 	}
-	reach, err := authorizeRows(r.Context(), h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
+	// The request has been open since before this event, and the caller may
+	// have left their organization since.
+	ctx := core.RereadOrganizations(r.Context())
+	reach, err := authorizeRows(ctx, h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
 	switch {
 	case err != nil && def.err != nil:
 		// The rules grant the read, and whether the type's rows have owners

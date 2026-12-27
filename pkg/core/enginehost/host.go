@@ -237,6 +237,11 @@ type engineHost struct {
 	// host asks it on every RevokePasskeys call, as it does for tenant
 	// regions. Nil: no plugin stores passkeys.
 	passkeyRevokers core.PasskeyRevokerProvider
+
+	// Wired by WithOrganizationSources (runtime boot, before plugins start).
+	// The host asks it on every OrganizationSource call, as it does for tenant
+	// regions. Nil: nobody is in an organization.
+	organizations core.OrganizationSourceProvider
 }
 
 // Compile-time assertions that engineHost satisfies all required interfaces
@@ -281,6 +286,7 @@ var (
 	_ core.APIRoutesRegistrar               = (*engineHost)(nil)
 	_ core.TenantRegionResolverProvider     = (*engineHost)(nil)
 	_ core.PasskeyRevoker                   = (*engineHost)(nil)
+	_ core.OrganizationSourceProvider       = (*engineHost)(nil)
 	_ core.PasswordPolicyValidator          = (*engineHost)(nil)
 )
 

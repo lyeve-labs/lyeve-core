@@ -42,11 +42,11 @@ type memberRig struct {
 	router http.Handler
 }
 
-func newMemberRig(t *testing.T, fx schemaContentFixture, rules ownerRules, types core.MemberTypeSource) memberRig {
+func newMemberRig(t *testing.T, fx schemaContentFixture, rules ownerRules, types core.MemberTypeSource, opts ...RouterOption) memberRig {
 	t.Helper()
-	router, err := NewAPIRouter(fx.pool, testConfig(), nil, WithLifetime(testLifetime(t)),
+	router, err := NewAPIRouter(fx.pool, testConfig(), nil, append(opts, WithLifetime(testLifetime(t)),
 		WithSchemaSource(fx.eng.SchemaSource()), WithContentRules(fx.rules), WithContentValueShaper(fx.rules),
-		WithPermissionChecker(fakeProvider{rules}), WithMemberTypes(types))
+		WithPermissionChecker(fakeProvider{rules}), WithMemberTypes(types))...)
 	require.NoError(t, err)
 	return memberRig{t: t, fx: fx, router: router}
 }

@@ -209,7 +209,7 @@ func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 		h += ":s=" + q.Sort.String()
 	}
 	if !q.Rows.All {
-		h += ":own=" + q.Rows.Owner.String()
+		h += ":own=" + q.Rows.Owner.String() + ":org=" + q.Rows.Org.String()
 	}
 	return h
 }
@@ -402,10 +402,7 @@ func (s *ContentStore) insertRow(ctx context.Context, sc *domain.Schema, schemaN
 	if err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
 	}
-	if owner, ok := ownerColumn(ctx, sc); ok {
-		cols = append(cols, d.QuoteIdentifier(core.ContentOwnerKey))
-		args = append(args, owner)
-	}
+	cols, args = appendStamps(ctx, sc, d, cols, args)
 	cols = append([]string{d.QuoteIdentifier(TenantColumnName)}, cols...)
 	args = append([]any{tenantID}, args...)
 
@@ -1930,6 +1927,9 @@ func normalizeContentData(engine string, sc *domain.Schema, data map[string]any)
 	if owner, isStr := data[core.ContentOwnerKey].(string); isStr && sc.WithOwner && engine == "mssql" {
 		data[core.ContentOwnerKey] = strings.ToLower(owner)
 	}
+	if org, isStr := data[core.ContentOrgKey].(string); isStr && sc.WithOrganization && engine == "mssql" {
+		data[core.ContentOrgKey] = strings.ToLower(org)
+	}
 }
 
 // writtenTimeLayouts are the forms a caller may send a datetime in. The
@@ -2032,6 +2032,9 @@ func dataColumnExpr(engine string, sc *domain.Schema, alias string) string {
 	}
 	if sc.WithOwner {
 		cols = append(cols, core.ContentOwnerKey)
+	}
+	if sc.WithOrganization {
+		cols = append(cols, core.ContentOrgKey)
 	}
 
 	if engine == "postgres" {

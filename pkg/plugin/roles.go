@@ -75,6 +75,7 @@ var wiredRoles = []Role{
 	// holder on each call.
 	singleRole[core.TenantRegionResolverProvider](),
 	singleRole[core.PasskeyRevokerProvider](),
+	singleRole[core.OrganizationSourceProvider](),
 
 	// Roles any number of running plugins contribute to.
 	sharedRole[core.PreAuthMiddlewareProvider](),

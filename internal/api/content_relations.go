@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -144,7 +145,7 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	stored, ok := h.asWriter(w, r, uuid.Nil, []string{f.RelationTo})
+	stored, ok := h.asWriter(w, r, db.Writer{}, []string{f.RelationTo})
 	if !ok {
 		return
 	}

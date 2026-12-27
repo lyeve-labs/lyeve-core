@@ -195,8 +195,8 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	owner, ok := h.ownerFor(w, r, sc, reach)
-	if !ok || refuseOwner(w, r, sc, input.Data) {
+	creator, ok := h.creatorOf(w, r, sc, reach)
+	if !ok || refuseStamps(w, r, sc, input.Data) {
 		return
 	}
 	data, ok := draftForMember(w, r, sc, input.Data)
@@ -216,7 +216,7 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, input.Data))
+	stored, ok := h.asWriter(w, r, creator, linkTargets(sc, input.Data))
 	if !ok {
 		return
 	}
@@ -282,10 +282,10 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The owner and a member's status are judged after the row, so a body that
+	// The stamps and a member's status are judged after the row, so a body that
 	// carries one says nothing about a row the caller does not reach.
 	readable := mask(existing.Data)
-	input.Data, ok = dropOwner(w, r, sc, input.Data, readable)
+	input.Data, ok = dropStamps(w, r, sc, input.Data, readable)
 	if !ok || refuseMemberStatus(w, r, sc, sent, readable) {
 		return
 	}
@@ -301,7 +301,7 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
 			return nil, errAnswered
 		}
-		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, input.Data))
+		stored, ok := h.asWriter(w, r, db.Writer{}, linkTargets(sc, input.Data))
 		if !ok {
 			return nil, errAnswered
 		}
@@ -447,12 +447,12 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	owner, ok := h.ownerFor(w, r, sc, reach)
+	creator, ok := h.creatorOf(w, r, sc, reach)
 	if !ok {
 		return
 	}
 	for _, item := range body.Items {
-		if refuseOwner(w, r, sc, item) {
+		if refuseStamps(w, r, sc, item) {
 			return
 		}
 	}
@@ -474,7 +474,7 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, body.Items...))
+	stored, ok := h.asWriter(w, r, creator, linkTargets(sc, body.Items...))
 	if !ok {
 		return
 	}
