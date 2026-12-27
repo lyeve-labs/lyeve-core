@@ -281,6 +281,15 @@ type RouteDecl struct {
 	// The field means nothing on a route of any other group.
 	Scope string
 
+	// Members says this route takes the token of a person signed in to a built
+	// site. The handler then meets claims with a MemberSite, and holds a
+	// member to what is theirs. Every other route answers such a token 401.
+	//
+	// Only a GroupAuth route under /api/v1 that the engine does not serve
+	// itself may set it. On any other route it stops the API router from
+	// building.
+	Members bool
+
 	// RateLimit is the per-address limit on this route, and an operator's
 	// PUBLIC_RATE_LIMITS entry for the route still overrides it. The engine
 	// keeps limits only for the public routes it serves itself, so nil leaves

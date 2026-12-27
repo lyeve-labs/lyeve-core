@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -76,6 +77,15 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// An admin token is for the admin API. Here it is refused outright,
 	// on every route, rather than read as no credential.
 	r.Use(refuseAdminTokens)
+	// A site member's token, admitted on the routes that declare they take
+	// one and refused on every other. It is read ahead of every credential
+	// reader and of the chain below, so nothing after this point meets a
+	// member anywhere else.
+	memberRoutes, err := memberRouteKeys(o.declaredRouteSets())
+	if err != nil {
+		return nil, fmt.Errorf("api router: %w", err)
+	}
+	r.Use(memberAuth(cfg.JWTSecrets, routeIn(root, memberRoutes), o.memberTypes))
 
 	// Kubernetes health probes
 	if o.healthProbes != nil {
@@ -287,11 +297,13 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/{id}/relations/{field}", contentHandler.ListRelations)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/{id}/revisions", contentHandler.ListRevisions)
 
-			// Content writes: editor, admin, super_admin only
-			r.With(requireRole("editor", "admin", "super_admin")).Post("/content/{schema}", contentHandler.Create)
+			// Content writes: editor, admin, super_admin only. A site member
+			// passes the role gate of the three that take a member token,
+			// and the type's rule, the row rule and the owner decide.
+			r.With(membersOr(requireRole("editor", "admin", "super_admin"))).Post("/content/{schema}", contentHandler.Create)
 			r.With(requireRole("editor", "admin", "super_admin")).Post("/content/{schema}/bulk", contentHandler.BulkCreate)
-			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}", contentHandler.Update)
-			r.With(requireRole("editor", "admin", "super_admin")).Delete("/content/{schema}/{id}", contentHandler.Delete)
+			r.With(membersOr(requireRole("editor", "admin", "super_admin"))).Put("/content/{schema}/{id}", contentHandler.Update)
+			r.With(membersOr(requireRole("editor", "admin", "super_admin"))).Delete("/content/{schema}/{id}", contentHandler.Delete)
 			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}/relations/{field}", contentHandler.SetRelations)
 			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}/publish", contentHandler.Publish)
 			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}/unpublish", contentHandler.Unpublish)
