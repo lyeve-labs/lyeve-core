@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A plugin that serves a built site's member routes can sign people in, and renew and end their sessions, through `core.MemberSessions`. The engine keeps the password check, the lockout, the second factor and the refresh tokens, and shares them with the staff sign-in, so failures on two replicas add up to one lockout. Only an enabled account of the request's tenant that holds the role `site_member` and no other role signs in there, and only when the plugin's own grant admits it to that site. Any other address, a staff account's included, is answered as an address nobody holds, and no attempt is counted against it. A challenge or a refresh token issued at a site is refused by the staff routes and by every other site, and a staff one is refused at a site. The same role sets a member's password and disables or enables a member, and either refuses an account that is not a member. It needs the new capability `core.CapMemberSession`, which the build's own table gives to one plugin. The sign-ins are in the audit log under the staff sign-in's action names, with the site. It is also how a plugin issues the token of a person signed in to a built site.
+
 ## [0.70.0] - 2026-12-28
 
 ### Fixed

@@ -102,6 +102,10 @@ type engineHost struct {
 	// checks). Until then a plugin's read answers as an outage.
 	tenantRoles atomic.Pointer[tenantRolesBox]
 
+	// Wired by SetMemberSessions (the admin router, beside the step-up
+	// checks). Until then a member's sign-in answers as an outage.
+	memberSessions atomic.Pointer[memberSessionsBox]
+
 	// Wired by RegisterEmailSender (the registering plugin's Start). Nil-safe:
 	// EmailSender() returns nil when no plugin registered one.
 	emailSender core.EmailSender
@@ -250,6 +254,7 @@ var (
 	_ core.FlowInvokerRegistrar             = (*engineHost)(nil)
 	_ core.PermissionCheckerProvider        = (*engineHost)(nil)
 	_ core.StepUpChecker                    = (*engineHost)(nil)
+	_ core.MemberSessionsProvider           = (*engineHost)(nil)
 	_ core.PermissionCheckerRegistrar       = (*engineHost)(nil)
 	_ core.ContentLocalizerProvider         = (*engineHost)(nil)
 	_ core.ContentLocalizerRegistrar        = (*engineHost)(nil)

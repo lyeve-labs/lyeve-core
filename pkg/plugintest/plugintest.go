@@ -102,6 +102,15 @@ func WithStepUpChecker(c core.StepUpChecker) HostOption {
 	}
 }
 
+// WithMemberSessions registers s as the engine's member sign-in. When not
+// set, MemberSessions answers as an engine that has not wired it yet: an
+// outage, never a session.
+func WithMemberSessions(s core.MemberSessions) HostOption {
+	return func(h *testHost) {
+		h.members = s
+	}
+}
+
 // WithPasskeyRevoker registers r as the engine's passkey removal, the way
 // the plugin that stores passkeys supplies it on the engine host. When not
 // set, RevokePasskeys answers as an engine that cannot reach that plugin: an
@@ -176,6 +185,7 @@ type testHost struct {
 	caps    *core.CapabilitySet
 	perms   core.PermissionChecker
 	stepUp  core.StepUpChecker
+	members core.MemberSessions
 	mail    core.EmailSender
 
 	passkeys core.PasskeyRevoker
@@ -218,9 +228,10 @@ func (h *testHost) PermissionChecker() core.PermissionChecker {
 }
 
 var (
-	_ core.StepUpChecker       = (*testHost)(nil)
-	_ core.EmailSenderProvider = (*testHost)(nil)
-	_ core.PasskeyRevoker      = (*testHost)(nil)
+	_ core.StepUpChecker          = (*testHost)(nil)
+	_ core.MemberSessionsProvider = (*testHost)(nil)
+	_ core.EmailSenderProvider    = (*testHost)(nil)
+	_ core.PasskeyRevoker         = (*testHost)(nil)
 )
 
 // RevokePasskeys answers through the revoker WithPasskeyRevoker registered.
@@ -237,6 +248,14 @@ func (h *testHost) CheckStepUp(r *http.Request, factor, answer string) error {
 		return fmt.Errorf("step-up checks are not wired: %w", core.ErrServiceUnavailable)
 	}
 	return h.stepUp.CheckStepUp(r, factor, answer)
+}
+
+// MemberSessions answers what WithMemberSessions registered.
+func (h *testHost) MemberSessions() (core.MemberSessions, error) {
+	if h.members == nil {
+		return nil, fmt.Errorf("member sessions are not wired: %w", core.ErrServiceUnavailable)
+	}
+	return h.members, nil
 }
 
 // EmailSender returns the sender WithEmailSender registered, or nil.

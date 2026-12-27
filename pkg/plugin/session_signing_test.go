@@ -40,6 +40,21 @@ func TestCapPolicy_ADeclarationCannotClaimSessionSigningTheTableWithholds(t *tes
 	assert.False(t, CapPolicy(p.name).Has(core.CapSessionSign), "a plugin granted itself session signing")
 }
 
+// The member sessions come from the table alone, as session signing does.
+func TestCapPolicy_OnlyTheTableGivesTheMemberSessions(t *testing.T) {
+	resetPluginRegistry()
+	t.Cleanup(resetPluginRegistry)
+	restoreCapTable(t)
+
+	SetCapPolicy(map[string]core.Capability{"site": core.CapRoutes | core.CapMemberSession, "webhook": core.CapRoutes})
+	for name, declared := range map[string]core.Capability{"site": core.CapRoutes, "webhook": core.CapRoutes | core.CapMemberSession} {
+		p := &hostKeeper{name: name}
+		RegisterPluginWithCaps(name, func() core.Plugin { return p }, declared)
+	}
+	assert.True(t, CapPolicy("site").Has(core.CapMemberSession), "the declaration took the members' sign-in from its plugin")
+	assert.False(t, CapPolicy("webhook").Has(core.CapMemberSession), "a plugin granted itself the members' sign-in")
+}
+
 func TestCapPolicy_APlainRegistrationGetsTheSessionSigningTheTableGives(t *testing.T) {
 	resetPluginRegistry()
 	t.Cleanup(resetPluginRegistry)

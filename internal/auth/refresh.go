@@ -157,6 +157,11 @@ type familyRecord struct {
 	// its tokens carry no sign-in time, so a family from before the field
 	// existed never counts as a recent sign-in.
 	AuthTime int64 `json:"auth_time,omitempty"`
+
+	// Site is the site a member's family is for, and empty for a staff one.
+	// Each kind renews only through its own call, so a member's refresh token
+	// never becomes an engine session.
+	Site string `json:"site,omitempty"`
 }
 
 // authTime is the family's sign-in time, or the zero time when it recorded
@@ -166,6 +171,17 @@ func (r *familyRecord) authTime() time.Time {
 		return time.Time{}
 	}
 	return time.Unix(r.AuthTime, 0)
+}
+
+// isMemberOf reports whether the family is a member's of site in tenantID.
+func (r *familyRecord) isMemberOf(tenantID, site string) bool {
+	return site != "" && r.Site == site && r.TenantID == tenantID
+}
+
+// holds reports whether hash is the family's current token or one rotated out
+// of it.
+func (r *familyRecord) holds(hash string) bool {
+	return r.CurrentHash == hash || slices.Contains(r.UsedHashes, hash)
 }
 
 // RefreshTokenStore manages refresh token families over a core.CacheBackend.
@@ -244,6 +260,19 @@ func (s *RefreshTokenStore) IssueForTenant(ctx context.Context, userID, tenantID
 // family once that version has moved on. authTime is when the person signed
 // in, which every rotation hands back unchanged. The zero time records none.
 func (s *RefreshTokenStore) IssueForSession(ctx context.Context, userID, tenantID string, tokenVersion int, ttl time.Duration, authTime time.Time) (*IssueResult, error) {
+	return s.issue(ctx, userID, tenantID, "", tokenVersion, ttl, authTime)
+}
+
+// IssueForMember is IssueForSession for a member of site. Only RotateMember
+// renews the family.
+func (s *RefreshTokenStore) IssueForMember(ctx context.Context, userID, tenantID, site string, tokenVersion int, ttl time.Duration, authTime time.Time) (*IssueResult, error) {
+	if site == "" {
+		return nil, errors.New("refresh token issue: a member's family names no site")
+	}
+	return s.issue(ctx, userID, tenantID, site, tokenVersion, ttl, authTime)
+}
+
+func (s *RefreshTokenStore) issue(ctx context.Context, userID, tenantID, site string, tokenVersion int, ttl time.Duration, authTime time.Time) (*IssueResult, error) {
 	familyID := uuid.New().String()
 	token, tokenHash, err := generateRefreshToken(familyID)
 	if err != nil {
@@ -264,6 +293,7 @@ func (s *RefreshTokenStore) IssueForSession(ctx context.Context, userID, tenantI
 		ExpiresAt:    expires,
 		Revoked:      false,
 		AuthTime:     unixOrZero(authTime),
+		Site:         site,
 	}
 
 	unlock := s.locks.lock(familyID)
@@ -307,8 +337,21 @@ type RotateResult struct {
 
 // Rotate validates oldToken and returns a new refresh token. If oldToken was
 // already rotated (reuse detection), the family is revoked and ErrTokenReuse is
-// returned, except within the window ErrTokenRotated answers.
+// returned, except within the window ErrTokenRotated answers. A member's token
+// is unknown here and stays as it is.
 func (s *RefreshTokenStore) Rotate(ctx context.Context, oldToken string, ttl time.Duration) (*RotateResult, error) {
+	return s.rotate(ctx, oldToken, ttl, func(rec *familyRecord) bool { return rec.Site == "" })
+}
+
+// RotateMember is Rotate for a member of site in tenantID. A token of the
+// staff routes, of another site or of another tenant is unknown here and stays
+// as it is.
+func (s *RefreshTokenStore) RotateMember(ctx context.Context, oldToken, tenantID, site string, ttl time.Duration) (*RotateResult, error) {
+	return s.rotate(ctx, oldToken, ttl, func(rec *familyRecord) bool { return rec.isMemberOf(tenantID, site) })
+}
+
+// rotate is Rotate for the families mine accepts.
+func (s *RefreshTokenStore) rotate(ctx context.Context, oldToken string, ttl time.Duration, mine func(*familyRecord) bool) (*RotateResult, error) {
 	familyID, oldHash, err := parseRefreshToken(oldToken)
 	if err != nil {
 		return nil, fmt.Errorf("refresh token rotate: %w", err)
@@ -325,6 +368,9 @@ func (s *RefreshTokenStore) Rotate(ctx context.Context, oldToken string, ttl tim
 	rec, err := s.loadFamily(ctx, familyID)
 	if err != nil {
 		return nil, err
+	}
+	if !mine(rec) {
+		return nil, ErrTokenInvalid
 	}
 	if rec.Revoked {
 		return nil, ErrFamilyRevoked
@@ -553,10 +599,31 @@ func (s *RefreshTokenStore) RevokeOwnFamily(ctx context.Context, token, userID s
 	if err != nil {
 		return err
 	}
-	if rec.UserID != userID || (rec.CurrentHash != hash && !slices.Contains(rec.UsedHashes, hash)) {
+	if rec.UserID != userID || !rec.holds(hash) {
 		return nil
 	}
 	return s.revokeFamilyLocked(ctx, familyID)
+}
+
+// MemberFamily names the family of a member's token at site in tenantID, and
+// the account it belongs to. Like RevokeOwnFamily it needs a token the family
+// holds or held, and any other token answers empty strings and no error.
+func (s *RefreshTokenStore) MemberFamily(ctx context.Context, token, tenantID, site string) (familyID, userID string, err error) {
+	familyID, hash, err := parseRefreshToken(token)
+	if err != nil {
+		return "", "", nil
+	}
+	rec, err := s.loadFamily(ctx, familyID)
+	if errors.Is(err, ErrTokenInvalid) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if !rec.isMemberOf(tenantID, site) || !rec.holds(hash) {
+		return "", "", nil
+	}
+	return familyID, rec.UserID, nil
 }
 
 // RevokeAllForUser revokes every active refresh token family for the user

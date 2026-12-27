@@ -53,6 +53,9 @@ import "github.com/lyeve-labs/lyeve-core/pkg/core"
 //     on every call: builder, for each call a connection signs, and
 //     data-export, for each scheduled export it runs as the account that
 //     saved it.
+//   - core.CapMemberSession, because the plugin serves the routes a built
+//     site's members sign in through: builder. It signs in accounts that hold
+//     the site member role alone, and no staff account.
 var capPolicy = map[string]core.Capability{
 	"ab-testing":           core.CapDBWrite | core.CapRawDB | core.CapRoutes,
 	"ai":                   core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionKey,
@@ -60,7 +63,7 @@ var capPolicy = map[string]core.Capability{
 	"apianalytics":         core.CapDBWrite | core.CapRawDB | core.CapRoutes,
 	"apikey":               core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapStepUp,
 	"audit":                core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret,
-	"builder":              core.CapDBWrite | core.CapRawDB | core.CapSchema | core.CapHooks | core.CapRoutes | core.CapConfigSecret | core.CapStepUp | core.CapTenantRoles,
+	"builder":              core.CapDBWrite | core.CapRawDB | core.CapSchema | core.CapHooks | core.CapRoutes | core.CapConfigSecret | core.CapStepUp | core.CapTenantRoles | core.CapMemberSession,
 	"bulk-import":          core.CapDBWrite | core.CapRawDB | core.CapSchema | core.CapHooks | core.CapRoutes,
 	"cache":                core.CapDBWrite | core.CapRawDB | core.CapHooks | core.CapRoutes | core.CapConfigSecret,
 	"captcha":              core.CapDBWrite | core.CapRawDB | core.CapRoutes | core.CapConfigSecret | core.CapSessionKey,

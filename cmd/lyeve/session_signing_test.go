@@ -53,6 +53,35 @@ func TestCapPolicy_OnlySignInPluginsSignSessions(t *testing.T) {
 	}
 }
 
+// memberHost offers member sessions to whoever asks, the way the engine's
+// host does behind the scoped host.
+type memberHost struct{ core.Host }
+
+func (memberHost) MemberSessions() (core.MemberSessions, error) { return nil, nil }
+
+// The member sessions sign in any member of a tenant and set their
+// passwords, so only the plugin that serves a built site's member routes
+// reaches them. Every other plugin of this build is refused.
+func TestCapPolicy_MemberSessionHolders(t *testing.T) {
+	plugin.SetCapPolicy(capPolicy)
+
+	const holder = "builder"
+	registered := core.RegisteredPlugins()
+	if !slices.Contains(registered, holder) {
+		t.Fatalf("%s signs a site's members in but this build does not register it", holder)
+	}
+	inner := memberHost{mockhost.New(t).Host()}
+	for _, name := range registered {
+		_, err := core.NewScopedHost(inner, name, plugin.CapPolicy(name)).MemberSessions()
+		switch {
+		case name == holder && err != nil:
+			t.Errorf("%s signs a site's members in, but its scoped host returned %v", name, err)
+		case name != holder && !errors.Is(err, core.ErrCapDenied):
+			t.Errorf("%s signs no member in, but its scoped host returned %v", name, err)
+		}
+	}
+}
+
 // keyHost serves the session signing secret to whoever asks, the way the
 // engine's host does behind the scoped host.
 type keyHost struct{ core.Host }
