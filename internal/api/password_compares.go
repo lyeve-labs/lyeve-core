@@ -135,17 +135,14 @@ func (h *AuthHandler) checkPassword(ctx context.Context, hash, password string) 
 	return h.compares.verify(ctx, h.passwordHashAlgo, hash, password)
 }
 
-// decoyCompare runs the compare a sign-in pays when it has no stored hash to
-// check, so the answer costs what a wrong password costs. It takes the same
-// bound as a real compare, so a refusal for capacity says nothing about the
-// account either. It reports false when the compare was refused, having
-// answered the request.
-func (h *AuthHandler) decoyCompare(w http.ResponseWriter, r *http.Request, password string) bool {
-	if errors.Is(h.checkPassword(r.Context(), auth.DecoyHash(h.passwordHashAlgo), password), errComparesBusy) {
+// respondPasswordRefusal answers a sign-in whose password did not pass: as a
+// failed credential, or as a busy engine when no compare ran.
+func respondPasswordRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errComparesBusy) {
 		respondComparesBusy(w, r)
-		return false
+		return
 	}
-	return true
+	respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
 }
 
 // respondComparesBusy answers a sign-in whose compare was refused for
