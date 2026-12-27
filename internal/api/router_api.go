@@ -85,7 +85,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	if err != nil {
 		return nil, fmt.Errorf("api router: %w", err)
 	}
-	r.Use(memberAuth(cfg.JWTSecrets, routeIn(root, memberRoutes), o.memberTypes))
+	r.Use(memberAuth(cfg.JWTSecrets, routeIn(root, memberRoutes), o.memberTypes, o.memberships))
 
 	// Kubernetes health probes
 	if o.healthProbes != nil {

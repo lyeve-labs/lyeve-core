@@ -343,8 +343,10 @@ func (m *memberSessions) mayEnter(v *visit, user *domain.User) (bool, error) {
 }
 
 // isMember reports whether the account is at home in tenant and holds the site
-// member role there and nothing else. A trusted issuer's account signs in
-// through its issuer alone, so it is no member.
+// member role there and nothing else, in that tenant or any other. A member
+// may delete the account, which would end a staff role held elsewhere. A
+// trusted issuer's account signs in through its issuer alone, so it is no
+// member.
 func (m *memberSessions) isMember(ctx context.Context, user *domain.User, tenant string) (bool, error) {
 	if user.TenantID != tenant {
 		return false, nil
@@ -353,7 +355,12 @@ func (m *memberSessions) isMember(ctx context.Context, user *domain.User, tenant
 	if err != nil {
 		return false, unavailable("read a member's roles", err)
 	}
-	return core.MemberOnly(roles) && user.PasswordHash != auth.ExternalIssuerMarker, nil
+	// Read whatever the roles are, so the reads do not depend on the account.
+	staff, err := holdsStaffMembership(ctx, m.h.memberships, user.ID)
+	if err != nil {
+		return false, unavailable("read a member's memberships", err)
+	}
+	return core.MemberOnly(roles) && !staff && user.PasswordHash != auth.ExternalIssuerMarker, nil
 }
 
 // requireMember answers core.ErrNotFound unless userID is a member of the

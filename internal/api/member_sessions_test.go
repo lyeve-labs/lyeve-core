@@ -410,6 +410,10 @@ func TestMemberVerifyMFA_RefusesAnAccountThatMovedOn(t *testing.T) {
 				_, err := rg.homes.Grant(context.Background(), u.ID, memberTenant, []string{"admin"})
 				return err
 			},
+			"staff in another tenant": func(u *domain.User) error {
+				_, err := rg.homes.Grant(context.Background(), u.ID, "globex", []string{"editor"})
+				return err
+			},
 		} {
 			address := uuid.NewString() + "@example.com"
 			u := rg.member(address)
@@ -575,6 +579,54 @@ func TestMemberRefresh_StopsWhenTheGrantIsGone(t *testing.T) {
 			assert.Equal(t, core.ErrMemberRefused, err, "%s: the family ended for good", name)
 			rg.session(address)
 		}
+	})
+}
+
+// A role in another tenant beside the member role makes the account staff
+// there, so no call at its home site treats it as a member. The member role
+// in another tenant changes nothing.
+func TestMemberSessions_RefuseARoleInAnotherTenant(t *testing.T) {
+	eachMemberDialect(t, func(t *testing.T, rg *memberDoorRig) {
+		ctx := context.Background()
+		u := rg.member(memberAddress)
+		_, err := rg.homes.Grant(ctx, u.ID, "globex", []string{core.RoleSiteMember})
+		require.NoError(t, err)
+		s := rg.session(memberAddress)
+		s, err = rg.members.Refresh(in(memberTenant), rg.door(memberSite), s.RefreshToken)
+		require.NoError(t, err, "a member of two tenants is still a member")
+
+		_, err = rg.homes.Grant(ctx, u.ID, "initech", []string{core.RoleSiteMember, "editor"})
+		require.NoError(t, err)
+		for name, call := range map[string]func() (*core.MemberSession, error){
+			"sign-in": func() (*core.MemberSession, error) { return rg.signIn(memberAddress, tokenTestPassword) },
+			"proven sign-in": func() (*core.MemberSession, error) {
+				return rg.members.SignInProven(in(memberTenant), rg.door(memberSite), memberAddress)
+			},
+			"refresh": func() (*core.MemberSession, error) {
+				return rg.members.Refresh(in(memberTenant), rg.door(memberSite), s.RefreshToken)
+			},
+		} {
+			got, err := call()
+			assert.Nil(t, got, name)
+			assert.Equal(t, core.ErrMemberRefused, err, name)
+		}
+		assert.ErrorIs(t, rg.members.SetPassword(in(memberTenant), u.ID, "Another-passw0rd!"), core.ErrNotFound)
+		assert.ErrorIs(t, rg.members.SetState(in(memberTenant), u.ID, true), core.ErrNotFound)
+
+		require.NoError(t, rg.homes.Revoke(ctx, u.ID, "initech"))
+		rg.session(memberAddress)
+	})
+}
+
+// Memberships that cannot be read are an outage, not a member with none.
+func TestMemberSignIn_UnreadableMembershipsAreAnOutage(t *testing.T) {
+	eachMemberDialect(t, func(t *testing.T, rg *memberDoorRig) {
+		rg.member(memberAddress)
+		rg.staff.WithMemberships(unlistedMemberships{rg.homes})
+		s, err := rg.signIn(memberAddress, tokenTestPassword)
+		assert.Nil(t, s)
+		assert.ErrorIs(t, err, core.ErrServiceUnavailable)
+		assert.NotErrorIs(t, err, core.ErrMemberRefused)
 	})
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
@@ -198,4 +199,56 @@ func TestMemberToken_EndsWithTheTokenVersion(t *testing.T) {
 	rec = call(nil)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	assert.Nil(t, seen, "a plugin middleware saw a member whose session had ended")
+}
+
+// A member token issued before the account was granted a staff role in any
+// tenant is refused from the grant on, ahead of every plugin middleware.
+func TestMemberToken_EndsWithAStaffRoleInAnyTenant(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test requires Docker (testcontainers)")
+	}
+	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
+		homes := newFakeMemberships()
+		var seen *core.AuthClaims
+		spy := func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = core.GetClaims(r.Context())
+				next.ServeHTTP(w, r)
+			})
+		}
+		router := func(members core.MembershipReader) http.Handler {
+			h, err := NewAPIRouter(pool, testConfig(), nil, WithLifetime(testLifetime(t)), WithPluginRoutes(memberTestRoutes()),
+				WithMembershipStore(members), WithMiddleware(spy))
+			require.NoError(t, err)
+			return h
+		}
+		content := router(homes)
+		u := newDoorRig(t, pool).account(core.RoleSiteMember)
+		token := signMember(t, u.ID, "acme", "site-1", u.TokenVersion)
+		call := func(h http.Handler) *httptest.ResponseRecorder {
+			rg := &tokenRig{t: t, pool: pool, cfg: testConfig(), api: h}
+			seen = nil
+			return rg.do(tokenCall{method: http.MethodPost, path: "/api/v1/test-plugin/members/1", bearer: token, body: map[string]any{}, router: h})
+		}
+		grant := func(tenant string, roles ...string) {
+			_, err := homes.Grant(context.Background(), u.ID, tenant, roles)
+			require.NoError(t, err)
+		}
+
+		grant("globex", core.RoleSiteMember)
+		rec := call(content)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		for _, tenant := range []string{"globex", "acme"} {
+			grant(tenant, "editor")
+			rec = call(content)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s: %s", tenant, rec.Body.String())
+			assert.Nil(t, seen, "%s: a plugin middleware saw the member", tenant)
+			require.NoError(t, homes.Revoke(context.Background(), u.ID, tenant))
+		}
+
+		rec = call(router(unlistedMemberships{homes}))
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "driver")
+	})
 }
