@@ -45,6 +45,12 @@ func writeTx(ctx context.Context) *sql.Tx {
 	return tx
 }
 
+// withoutWriteTx takes the transaction of a serialized write off ctx, so a
+// query made with the result commits on its own.
+func withoutWriteTx(ctx context.Context) context.Context {
+	return context.WithValue(ctx, writeTxKey{}, (*sql.Tx)(nil))
+}
+
 // afterCommit runs fn once the transaction a serialized write holds on ctx
 // commits, and not at all when it rolls back. Outside one it runs fn now.
 // fn gets the context the write was started with, which carries no

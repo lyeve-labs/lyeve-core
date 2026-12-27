@@ -753,7 +753,7 @@ func init() {
 	engine.SetSessionLender(func(ctx context.Context) (context.Context, func(), bool) {
 		// The work ends with the loan, so one that leaves a transaction or a
 		// result open does not keep the connection.
-		ctx, cancel := context.WithCancel(ctx)
+		ctx, cancel := context.WithCancel(withoutWriteTx(ctx))
 		lent, giveBack, ok := lend(ctx, core.TenantIDFromCtx(ctx), cancel)
 		if !ok {
 			cancel()
@@ -768,7 +768,11 @@ func init() {
 // that kept it would query a closed connection or get that refusal back.
 // With own set, ctx gets a fresh lazy session on the same pool and tenancy,
 // which release closes.
+//
+// The transaction of a serialized write goes too, session or not: the work
+// would roll back with that write, or query it after it ended.
 func detachSession(ctx context.Context, own bool) (context.Context, func()) {
+	ctx = withoutWriteTx(ctx)
 	lc := LazyTenantConnFromCtx(ctx)
 	if lc == nil {
 		return ctx, func() {}

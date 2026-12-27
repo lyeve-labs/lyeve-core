@@ -5,6 +5,7 @@ package enginehost
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -141,6 +142,61 @@ func TestDetachOnHeldConn_StaysOutOfAnOpenTransaction(t *testing.T) {
 			require.NoError(t, tx.Rollback())
 		})
 		assert.Equal(t, 1, rig.count(t, "event"))
+		rig.requirePoolFree(t)
+	})
+}
+
+// Work detached inside a serialized write commits on its own: it stays when
+// the write rolls back, whether or not a request's session is on the context.
+func TestDetachOnHeldConn_StaysOutOfASerializedWrite(t *testing.T) {
+	detachers := map[string]func(context.Context) (context.Context, func()){
+		"DetachOnHeldConn": engine.DetachOnHeldConn,
+		"DetachTask":       engine.DetachTask,
+		"Detach":           func(ctx context.Context) (context.Context, func()) { return engine.Detach(ctx), func() {} },
+	}
+	onEachDialect(t, func(t *testing.T, rig *reuseRig) {
+		rig.createProbe(t)
+		writes := map[string]func(context.Context, func(context.Context) error) error{
+			"transaction": func(ctx context.Context, fn func(context.Context) error) error {
+				return db.WriteInTransaction(ctx, rig.pool, fn)
+			},
+			"lock": func(ctx context.Context, fn func(context.Context) error) error {
+				return db.SerializeWrite(ctx, rig.pool, "detach-probe", fn)
+			},
+		}
+		callers := map[string]func(context.Context, func(context.Context)){
+			"request":    rig.serve,
+			"no session": func(ctx context.Context, fn func(context.Context)) { fn(ctx) },
+		}
+		undo := errors.New("undo the write")
+		want := 0
+		for detacher, detach := range detachers {
+			for kind, write := range writes {
+				for caller, run := range callers {
+					name := detacher + ", " + kind + ", " + caller
+					run(context.Background(), func(ctx context.Context) {
+						err := write(ctx, func(txCtx context.Context) error {
+							if _, err := rig.pool.Exec(txCtx, `INSERT INTO reuse_probe (v) VALUES ('write')`); err != nil {
+								return err
+							}
+							dctx, release := detach(txCtx)
+							defer release()
+							dctx, stop := context.WithTimeout(dctx, 5*time.Second)
+							defer stop()
+							if _, err := rig.pool.Exec(dctx, `INSERT INTO reuse_probe (v) VALUES ('event')`); err != nil {
+								return err
+							}
+							return undo
+						})
+						require.ErrorIs(t, err, undo, name)
+					})
+					want++
+					assert.Equal(t, want, rig.count(t, "event"), "%s: the event went with the write", name)
+					want = rig.count(t, "event")
+				}
+			}
+		}
+		assert.Zero(t, rig.count(t, "write"))
 		rig.requirePoolFree(t)
 	})
 }
