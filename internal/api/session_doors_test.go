@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -89,6 +91,17 @@ func newDoorRig(t *testing.T, pool db.DB) *doorRig {
 	}
 }
 
+// account creates a password account at home in the default tenant. Unlike
+// user it signs no session, which a member-only account could not have.
+func (rg *doorRig) account(roles ...string) *domain.User {
+	rg.t.Helper()
+	hash, err := auth.HashPassword("bcrypt", tokenTestPassword)
+	require.NoError(rg.t, err)
+	u, err := rg.users.Create(context.Background(), "person-"+uuid.NewString()[:8]+"@example.com", hash, roles, "default")
+	require.NoError(rg.t, err)
+	return u
+}
+
 // holdAtHome gives the account a membership at home, whose roles replace the
 // row's in every session signed after it. A change of the row's own roles
 // ends the account's sessions as well, so a door reached after one would
@@ -137,31 +150,31 @@ type door struct {
 func sessionDoors() []door {
 	return []door{
 		{"login", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
-			u, _ := rg.user(roles...)
+			u := rg.account(roles...)
 			rec := rg.login(u, tokenTestPassword, remote)
 			return rec.Code, field(rg.t, rec, "token")
 		}},
 		{"login with a second factor", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
 			// A challenge is not a session, but it tells the caller the
 			// password was right.
-			u, _ := rg.user(roles...)
+			u := rg.account(roles...)
 			rg.mfa.enroll(u.ID)
 			rec := rg.login(u, tokenTestPassword, remote)
 			return rec.Code, field(rg.t, rec, "challenge_token")
 		}},
 		{"login under a home membership", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
-			u, _ := rg.user("editor")
+			u := rg.account("editor")
 			rg.holdAtHome(u.ID, roles)
 			rec := rg.login(u, tokenTestPassword, remote)
 			return rec.Code, field(rg.t, rec, "token")
 		}},
 		{"content API token", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
-			u, _ := rg.user(roles...)
+			u := rg.account(roles...)
 			rec := rg.token(u, tokenTestPassword, remote)
 			return rec.Code, field(rg.t, rec, "token")
 		}},
 		{"refresh", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
-			u, _ := rg.user("editor")
+			u := rg.account("editor")
 			in := rg.login(u, tokenTestPassword, remote)
 			require.Equal(rg.t, http.StatusOK, in.Code, in.Body.String())
 			refresh := field(rg.t, in, "refresh_token")
@@ -171,7 +184,7 @@ func sessionDoors() []door {
 			return rec.Code, field(rg.t, rec, "token")
 		}},
 		{"second factor code", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
-			u, _ := rg.user("editor")
+			u := rg.account("editor")
 			challenge := rg.challenge(u, remote)
 			rg.holdAtHome(u.ID, roles)
 			code, err := totp.GenerateCode(rg.totp, time.Now())
@@ -180,7 +193,7 @@ func sessionDoors() []door {
 			return rec.Code, field(rg.t, rec, "token")
 		}},
 		{"second factor a plugin verified", "editor", func(rg *doorRig, remote string, roles []string) (int, string) {
-			u, _ := rg.user("editor")
+			u := rg.account("editor")
 			challenge := rg.challenge(u, remote)
 			rg.holdAtHome(u.ID, roles)
 			rg.host.mu.Lock()
@@ -313,7 +326,7 @@ func TestLogin_MemberOnlyAccountAnswersAsAWrongPassword(t *testing.T) {
 		rg := newDoorRig(t, pool)
 		doors := map[string]func(*domain.User, string, string) *httptest.ResponseRecorder{"login": rg.login, "token": rg.token}
 		for name, open := range doors {
-			member, _ := rg.user(core.RoleSiteMember)
+			member := rg.account(core.RoleSiteMember)
 			const rounds = 10
 			var right, wrong []time.Duration
 			for i := range rounds {
@@ -339,4 +352,63 @@ func withoutRequestID(t *testing.T, rec *httptest.ResponseRecorder) map[string]a
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out), rec.Body.String())
 	delete(out, "request_id")
 	return out
+}
+
+// lostAccounts is an account store that finds an account by email and then
+// answers every read by id with err.
+type lostAccounts struct {
+	*db.UserStore
+	err error
+}
+
+func (s lostAccounts) GetByID(context.Context, uuid.UUID) (*domain.User, error) { return nil, s.err }
+
+// A second factor signs a session only for an account it can read. The
+// challenge's own roles are never signed in its place: a plugin signs one from
+// the account's row, so it can hold the site member role alone, and an account
+// may have been demoted, disabled or deleted since.
+func TestSessionDoors_ASecondFactorNeedsTheLiveAccount(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test requires Docker (testcontainers)")
+	}
+	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
+		rg := newDoorRig(t, pool)
+		for _, tc := range []struct {
+			name   string
+			roles  []string
+			err    error
+			status int
+		}{
+			{"a member while the store is down", []string{core.RoleSiteMember}, errors.New("driver: connection refused"), http.StatusServiceUnavailable},
+			{"an editor while the store is down", []string{"editor"}, errors.New("driver: connection refused"), http.StatusServiceUnavailable},
+			{"a deleted editor", []string{"editor"}, nil, http.StatusUnauthorized},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rg.t = t
+				u := rg.account(tc.roles...)
+				rg.mfa.enroll(u.ID)
+				users := userStore(rg.users)
+				if tc.err != nil {
+					users = lostAccounts{UserStore: rg.users, err: tc.err}
+				} else {
+					require.NoError(t, rg.users.Delete(context.Background(), u.ID))
+				}
+				h := NewAuthHandler(users, rg.mfa, pool, rg.cfg.JWTSecret, 3600, false)
+
+				challenge, err := auth.SignChallenge(rg.cfg.JWTSecret, u.ID, u.Email, u.Roles, "default")
+				require.NoError(t, err)
+				code, err := totp.GenerateCode(rg.totp, time.Now())
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, "/api/admin/auth/mfa-verify", strings.NewReader(makeMFAVerifyBody(challenge, code)))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.MFAVerify(rec, req)
+
+				assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+				assert.Empty(t, field(t, rec, "token"))
+				assert.Empty(t, rec.Result().Cookies())
+				assert.NotContains(t, rec.Body.String(), "driver:")
+			})
+		}
+	})
 }
