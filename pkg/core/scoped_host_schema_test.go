@@ -121,6 +121,42 @@ func TestScopedHostSchema_CreateFollowsCapSchema(t *testing.T) {
 	}
 }
 
+// renamingSchemaEngine is an engine that also answers which types were renamed.
+type renamingSchemaEngine struct {
+	stubSchemaEngine
+	renamed map[string][]RenamedType
+}
+
+func (e *renamingSchemaEngine) RenamedFrom(_ context.Context, origin string) ([]RenamedType, error) {
+	return e.renamed[origin], nil
+}
+
+// A plugin holding CapSchema can ask the engine which types were renamed,
+// through its scoped host. An engine that cannot say does not offer the
+// question, and neither does the refusing engine a plugin without CapSchema
+// gets.
+func TestScopedHostSchema_RenamesFollowCapSchema(t *testing.T) {
+	want := RenamedType{Name: "feedback", Table: "_feedback"}
+	inner := &schemaHost{schema: &renamingSchemaEngine{renamed: map[string][]RenamedType{"comments": {want}}}}
+
+	r, ok := NewScopedHost(inner, "owner", CapSchema).Schema().(SchemaRenames)
+	if !ok {
+		t.Fatal("Schema() with CapSchema is not a SchemaRenames, want the engine's answer passed through")
+	}
+	got, err := r.RenamedFrom(context.Background(), "comments")
+	if err != nil || len(got) != 1 || got[0] != want {
+		t.Fatalf("RenamedFrom = (%v, %v), want [%v]", got, err, want)
+	}
+
+	if se, ok := NewScopedHost(inner, "reader", CapDBRead).Schema().(SchemaRenames); ok {
+		t.Fatalf("Schema() without CapSchema = %T, a SchemaRenames, want the question not offered", se)
+	}
+	plain := &schemaHost{schema: &stubSchemaEngine{}}
+	if se, ok := NewScopedHost(plain, "owner", CapSchema).Schema().(SchemaRenames); ok {
+		t.Fatalf("Schema() of an engine without the method = %T, a SchemaRenames, want it not offered", se)
+	}
+}
+
 // A create of a name the tenant holds answers ErrSchemaExists. It is a
 // conflict, so a route that maps only the sentinels answers 409, and a
 // caller tells it apart from another tenant storing the table another way,

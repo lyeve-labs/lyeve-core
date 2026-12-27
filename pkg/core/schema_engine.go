@@ -66,6 +66,29 @@ type SchemaCreator interface {
 // is a conflict too, and a caller acts on the two differently.
 var ErrSchemaExists = fmt.Errorf("the tenant already holds a content type of that name: %w", ErrConflict)
 
+// SchemaRenames is implemented by a schema engine that can say which of the
+// calling tenant's types were once named origin. A caller finds it by
+// asserting it on the engine Schema returns, as it finds SchemaCreator.
+//
+// Code that knows a type by a fixed name, such as an erasure that reads the
+// comments a person left, misses its rows once the tenant renames the type.
+// Only the engine that ran the rename knows where they went.
+type SchemaRenames interface {
+	// RenamedFrom lists the types of the tenant on ctx that were named origin
+	// before and have another name or table now. A type renamed back to
+	// origin is not listed. A ctx with no tenant is an error, never every
+	// tenant.
+	RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error)
+}
+
+// RenamedType is one type SchemaRenames answers. A caller reads rows from
+// Table and never derives it from Name, because a rename that stopped partway
+// leaves the old name on a table that has already moved.
+type RenamedType struct {
+	Name  string // the type's name now
+	Table string // its table now
+}
+
 // SchemaValidationError is a single schema validation failure returned by
 // SchemaEngine.ValidateContent.
 type SchemaValidationError struct {
