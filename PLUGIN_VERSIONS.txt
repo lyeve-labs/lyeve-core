@@ -17,14 +17,14 @@
 #
 # Generated 2026-11-28T01:53:07Z from origin default branches.
 
-lyeve-libs = 9565bf710ee3f3e1f0833d6e130b604b2d21c97d
+lyeve-libs = e725434614a2ff1fc613c43f2b40662488f3a920
 lyeve-plugin-ab-testing = 710d711f3fc61ce8d3f4da155ad1caab9dcaad64
-lyeve-plugin-ai = 7b1b3afade74a00b5d898219405327df49628699
+lyeve-plugin-ai = 67d3c4e346a2addc93db4907c964481af8d4318e
 lyeve-plugin-analytics = 3e1d3b2ea758d071f0b3e18a2e6bf6ef73b53933
 lyeve-plugin-apianalytics = 66df6a869484cb9fb8e59c8e4825d7a6c75625dd
 lyeve-plugin-apikey = 4202bf9801e0268ffc4062c4764d473263e27d96
 lyeve-plugin-audit = 527f9cd4da901bb3b2fc620142adaa4d68354b12
-lyeve-plugin-builder = 82b148e414a5676b060510ade2913371e0dedb32
+lyeve-plugin-builder = 6949535b8cd7af117a30963428b97b2a44d83856
 lyeve-plugin-bulk-import = 6bbb02332d4cbe22cb7f22e8e34b6e540ef835a7
 lyeve-plugin-cache = 6da8307665ad21ab9a51f82c4880ff978ba0558a
 lyeve-plugin-captcha = 0f54e86d1620a07b012be2989fa359d7eb1f9020
@@ -53,7 +53,7 @@ lyeve-plugin-multitenant = d439d35abf5a7553028f0bf33210380aeffc4639
 lyeve-plugin-oauth = 0a82f96e8e76f9f8a3a494acd1d5688b638ec6b0
 lyeve-plugin-password-reset = e37fb493ff38d5553a5f4ac10cca8b7f84a4680c
 lyeve-plugin-permissions = 419a463c067cdad98896148f1d52da99ce8bc36d
-lyeve-plugin-pii-mask = 6b56c36ddc96d46efb9fb3489da5df38a32ba46e
+lyeve-plugin-pii-mask = 930b118d37c74af2678d9cd8f74b347e280931b9
 lyeve-plugin-profiler = b029954846ecb7ee2d01d4124d8322531eb6cbc3
 lyeve-plugin-query-monitor = a6656ca14a4f0a0835aaf2ebb0b320ab3f5b9884
 lyeve-plugin-rate-limit = d7333ee9d0928058181172d6aafcbeb38a7994a1
