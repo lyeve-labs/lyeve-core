@@ -10,29 +10,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// organizationBook answers one organization for each person of tenant acme,
-// and counts how often it was asked.
+// organizationBook keeps one organization for each person of a tenant, and
+// counts how often it was asked.
 type organizationBook struct {
-	of    map[uuid.UUID]uuid.UUID
+	of    map[organizationMember]uuid.UUID
 	err   error
 	asked int
 }
 
+// bookOf is a book with one person of tenant acme in org.
+func bookOf(person, org uuid.UUID) *organizationBook {
+	return &organizationBook{of: map[organizationMember]uuid.UUID{{tenant: "acme", person: person}: org}}
+}
+
 func (b *organizationBook) OrganizationSource() OrganizationSource { return b }
 
-func (b *organizationBook) OrganizationOf(_ context.Context, tenant string, user uuid.UUID) (uuid.UUID, error) {
+func (b *organizationBook) OrganizationOf(ctx context.Context, user uuid.UUID) (uuid.UUID, error) {
 	b.asked++
 	if b.err != nil {
 		return uuid.Nil, b.err
 	}
-	if tenant != "acme" {
-		return uuid.Nil, nil
+	tenant := TenantIDFromCtx(ctx)
+	if tenant == "" {
+		return uuid.Nil, ErrTenantRequired
 	}
-	return b.of[user], nil
+	return b.of[organizationMember{tenant: tenant, person: user}], nil
 }
 
-func (b *organizationBook) Join(_ context.Context, _ string, org, user, _ uuid.UUID) error {
-	b.of[user] = org
+func (b *organizationBook) Join(ctx context.Context, org, user, _ uuid.UUID) error {
+	tenant := TenantIDFromCtx(ctx)
+	if tenant == "" {
+		return ErrTenantRequired
+	}
+	b.of[organizationMember{tenant: tenant, person: user}] = org
 	return nil
 }
 
@@ -44,6 +54,7 @@ func (noOrganizations) OrganizationSource() OrganizationSource { return nil }
 var sharedTypes = rowSchemas{
 	"cases": {Name: "cases", WithOwner: true, WithOrganization: true},
 	"notes": {Name: "notes", WithOwner: true},
+	"files": {Name: "files", WithOrganization: true},
 	"replies": {Name: "replies", Fields: []SchemaField{
 		{Name: "case", FieldType: "relation", RelationTo: "cases"},
 	}},
@@ -56,7 +67,7 @@ func TestContentRowScope_ReachesTheCallersOrganization(t *testing.T) {
 	scopes := map[string]RowScope{"cases": {Org: true}, "notes": {Org: true}, "replies": {Parent: "case"}}
 	resolve := func(rules rowRules, schema, action string) RowReach {
 		t.Helper()
-		ctx := WithOrganizations(acme, &organizationBook{of: map[uuid.UUID]uuid.UUID{person: org}})
+		ctx := WithOrganizations(acme, bookOf(person, org))
 		reach, err := ContentRowScope(ctx, rules, sharedTypes, caller, schema, action)
 		require.NoError(t, err)
 		return reach
@@ -77,7 +88,7 @@ func TestContentRowScope_OrganizationFailsClosed(t *testing.T) {
 	caller := &AuthClaims{UserID: person.String(), Roles: []string{"editor"}}
 	key := &AuthClaims{UserID: person.String(), Roles: []string{"editor"}, IsAPIKey: true, Scopes: []string{"content:read"}}
 	acme := WithTenantID(context.Background(), "acme")
-	book := func() *organizationBook { return &organizationBook{of: map[uuid.UUID]uuid.UUID{person: org}} }
+	book := func() *organizationBook { return bookOf(person, org) }
 	rules := rowRules{scopes: map[string]RowScope{"cases": {Org: true}, "replies": {Parent: "case"}}}
 
 	for name, tc := range map[string]struct {
@@ -112,13 +123,63 @@ func TestContentRowScope_OrganizationFailsClosed(t *testing.T) {
 	}
 }
 
+// A plugin that adds an account to an organization acts in the tenant of its
+// request and has no way to name another.
+func TestOrganizationSource_JoinStaysInTheTenantOfTheRequest(t *testing.T) {
+	person, org := uuid.New(), uuid.New()
+	caller := &AuthClaims{UserID: person.String(), Roles: []string{"editor"}}
+	rules := rowRules{scopes: map[string]RowScope{"cases": {Org: true}}}
+	book := &organizationBook{of: map[organizationMember]uuid.UUID{}}
+	host := NewScopedHost(&organizationHost{capturingHost: newCapturingHost(), src: book}, "site", CapMemberSession)
+	acme, globex := WithTenantID(context.Background(), "acme"), WithTenantID(context.Background(), "globex")
+	reach := func(ctx context.Context) RowReach {
+		t.Helper()
+		got, err := ContentRowScope(WithOrganizations(ctx, host), rules, sharedTypes, caller, "cases", ActionRead)
+		require.NoError(t, err)
+		return got
+	}
+
+	require.NoError(t, host.OrganizationSource().Join(acme, org, person, uuid.New()))
+	assert.Equal(t, RowReach{Org: org}, reach(acme))
+	assert.Zero(t, reach(globex), "a join in one tenant opened rows of another")
+
+	// Nor does the answer kept for the request, when it turns to another one.
+	request := WithOrganizations(acme, host)
+	for ctx, want := range map[context.Context]uuid.UUID{request: org, WithTenantID(request, "globex"): uuid.Nil} {
+		for range 2 {
+			got, err := OrganizationOf(ctx, caller)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}
+	}
+
+	// A session whose tenant the request never resolved is in none.
+	unresolved := context.WithValue(context.Background(), ClaimsKey, &AuthClaims{UserID: person.String(), TenantID: "acme"})
+	assert.Zero(t, reach(unresolved))
+	require.ErrorIs(t, host.OrganizationSource().Join(unresolved, org, person, uuid.New()), ErrTenantRequired)
+}
+
+// A definition may name the organization and leave the owner out. Its rows are
+// as private, so rules that know nothing of rows are refused it too.
+func TestAuthorizeContent_AnOrganizationAloneKeepsATypePrivate(t *testing.T) {
+	caller := &AuthClaims{UserID: uuid.NewString(), Roles: []string{"editor"}}
+	acme := WithTenantID(context.Background(), "acme")
+	t.Cleanup(RegisterContentDefinitions(sharedTypes))
+
+	require.ErrorIs(t, AuthorizeContent(acme, allowAll{}, caller, "files", ActionRead), ErrPermissionDenied)
+	reach, err := ContentRowScope(acme, allowAll{}, sharedTypes, caller, "files", ActionRead)
+	require.NoError(t, err)
+	assert.Zero(t, reach)
+	require.NoError(t, AuthorizeContent(acme, allowAll{}, caller, "replies", ActionRead), "a type with neither stays open")
+}
+
 // The lookup is a read of a membership, so a request pays for one at most and
 // only when a rule asks. An answer never outlives the request it was given on.
 func TestContentRowScope_AsksForTheOrganizationOnceARequest(t *testing.T) {
 	person, org := uuid.New(), uuid.New()
 	caller := &AuthClaims{UserID: person.String(), Roles: []string{"editor"}}
 	acme := WithTenantID(context.Background(), "acme")
-	book := &organizationBook{of: map[uuid.UUID]uuid.UUID{person: org}}
+	book := bookOf(person, org)
 	read := func(ctx context.Context, scope RowScope) RowReach {
 		t.Helper()
 		reach, err := ContentRowScope(ctx, rowRules{scopes: map[string]RowScope{"cases": scope}}, sharedTypes, caller, "cases", ActionRead)
@@ -135,7 +196,7 @@ func TestContentRowScope_AsksForTheOrganizationOnceARequest(t *testing.T) {
 	}
 	assert.Equal(t, 1, book.asked)
 
-	delete(book.of, person)
+	delete(book.of, organizationMember{tenant: "acme", person: person})
 	assert.Zero(t, read(RereadOrganizations(request), RowScope{Org: true}), "a stream keeps the organization it opened with")
 	assert.Zero(t, read(WithOrganizations(acme, book), RowScope{Org: true}), "the next request keeps the last one's answer")
 }

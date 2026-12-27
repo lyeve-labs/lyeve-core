@@ -19,16 +19,20 @@ const ContentOrgKey = "_org"
 // organization groups accounts inside one tenant, and an account is in one at
 // most. The access rules open an organization's rows to every account in it,
 // so writing a membership grants access.
+//
+// Both calls act in the tenant on ctx, read with TenantIDFromCtx, and answer
+// ErrTenantRequired when it names none. The tenant is never an argument, so a
+// caller cannot reach an organization of another one.
 type OrganizationSource interface {
-	// OrganizationOf returns the organization of user in tenant, or uuid.Nil
-	// and no error when they are in none. The engine asks at most once a
+	// OrganizationOf returns the organization of user, or uuid.Nil and no
+	// error when they are in none. The engine asks at most once a
 	// request and keeps no answer past it, so an account taken out of its
 	// organization loses the rows on the next request. An error is a store
 	// that could not answer, and the request that met it is answered 503.
-	OrganizationOf(ctx context.Context, tenant string, user uuid.UUID) (uuid.UUID, error)
+	OrganizationOf(ctx context.Context, user uuid.UUID) (uuid.UUID, error)
 
 	// Join puts user in org, for actor, the account that granted it.
-	Join(ctx context.Context, tenant string, org, user, actor uuid.UUID) error
+	Join(ctx context.Context, org, user, actor uuid.UUID) error
 }
 
 // OrganizationSourceProvider is implemented by the plugin that stores
@@ -84,8 +88,8 @@ func RereadOrganizations(ctx context.Context) context.Context {
 func OrganizationOf(ctx context.Context, claims *AuthClaims) (uuid.UUID, error) {
 	person, known := claims.PersonID()
 	orgs, _ := ctx.Value(organizationsKey{}).(*organizations)
-	tenant, ok := ResolveTenantScope(ctx)
-	if !known || orgs == nil || !ok || tenant == "" {
+	tenant := TenantIDFromCtx(ctx)
+	if !known || orgs == nil || tenant == "" {
 		return uuid.Nil, nil
 	}
 	orgs.mu.Lock()
@@ -98,7 +102,7 @@ func OrganizationOf(ctx context.Context, claims *AuthClaims) (uuid.UUID, error) 
 	if src == nil {
 		return uuid.Nil, nil
 	}
-	org, err := src.OrganizationOf(ctx, tenant, person)
+	org, err := src.OrganizationOf(ctx, person)
 	if err != nil {
 		// The source's own error is not wrapped. One that reads as not found
 		// would be answered as a type with no rows.

@@ -532,7 +532,7 @@ func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[s
 	reach, err := authorizeRows(ctx, h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
 	switch {
 	case err != nil && def.err != nil:
-		// The rules grant the read, and whether the type's rows have owners
+		// The rules grant the read, and whether the type's rows are private
 		// is not known.
 		return nil, false, nil
 	case err != nil:

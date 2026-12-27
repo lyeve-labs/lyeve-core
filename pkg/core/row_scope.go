@@ -121,7 +121,7 @@ func AuthorizeContentRows(ctx context.Context, checker PermissionChecker, schema
 // AuthorizeContentRows does first.
 //
 // It fails closed. A checker that does not implement RowScoper reaches every
-// row of a type with no owner, and none of a type with one, because rules
+// row of a type with no private rows, and none of any other, because rules
 // that cannot be asked about rows cannot vouch for them. A definition or a
 // rule that cannot be read is an error, and a type the source does not know
 // reaches nothing.
@@ -193,7 +193,7 @@ func rowScopeOf(ctx context.Context, checker PermissionChecker, schemas SchemaSo
 	}
 	scoper, ok := checker.(RowScoper)
 	if !ok {
-		return sc, RowScope{All: !sc.WithOwner}, nil
+		return sc, RowScope{All: !sc.KeepsPrivateRows()}, nil
 	}
 	scope, err := scoper.RowScope(ctx, claims, schema, action)
 	if err != nil {

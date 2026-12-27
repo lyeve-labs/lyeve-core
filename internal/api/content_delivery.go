@@ -348,13 +348,13 @@ func (d *deliveryReader) schema(name string) (*core.Schema, error) {
 }
 
 // servesEveryRow reports whether a caller nobody knows reaches every row of
-// sc. A type with an owner is never served, whatever the rules answer. For a
-// type without one, rules that know about rows are asked, because a checker may
+// sc. A type that keeps private rows is never served, whatever the rules
+// answer. For any other, rules that know about rows are asked, because a checker may
 // narrow even a caller nobody knows. The rules that ship with the product give
 // a caller with no role and no person every row, so under them this narrows
 // nothing.
 func (d *deliveryReader) servesEveryRow(sc *core.Schema) (bool, error) {
-	if sc.WithOwner {
+	if sc.KeepsPrivateRows() {
 		return false, nil
 	}
 	scoper, ok := d.h.checker().(core.RowScoper)

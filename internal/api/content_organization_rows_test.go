@@ -16,6 +16,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
+	"github.com/lyeve-labs/lyeve-core/internal/tenant"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
@@ -44,6 +45,20 @@ func init() {
 			{"name": "cover", "field_type": "relation", "relation_to": "org_cases", "relation_type": "belongs_to"},
 			{"name": "cases", "field_type": "relation", "relation_to": "org_cases", "relation_type": "many_to_many"}
 		]
+	}`, `{
+		"name": "org_files",
+		"display_name": "Files",
+		"with_organization": true,
+		"public_delivery": true,
+		"fields": [{"name": "title", "field_type": "text", "required": true}]
+	}`, `{
+		"name": "org_notices",
+		"display_name": "Notices",
+		"public_delivery": true,
+		"fields": [
+			{"name": "title", "field_type": "text", "required": true},
+			{"name": "file", "field_type": "relation", "relation_to": "org_files", "relation_type": "belongs_to"}
+		]
 	}`}
 }
 
@@ -56,16 +71,26 @@ type organizationBook struct {
 
 func (b *organizationBook) OrganizationSource() core.OrganizationSource { return b }
 
-func (b *organizationBook) OrganizationOf(_ context.Context, tenant string, user uuid.UUID) (uuid.UUID, error) {
+func (b *organizationBook) OrganizationOf(ctx context.Context, user uuid.UUID) (uuid.UUID, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.err != nil || tenant != "t1" {
+	if b.err != nil {
 		return uuid.Nil, b.err
+	}
+	switch core.TenantIDFromCtx(ctx) {
+	case "":
+		return uuid.Nil, core.ErrTenantRequired
+	case "t1":
+	default:
+		return uuid.Nil, nil
 	}
 	return b.of[user.String()], nil
 }
 
-func (b *organizationBook) Join(_ context.Context, _ string, org, user, _ uuid.UUID) error {
+func (b *organizationBook) Join(ctx context.Context, org, user, _ uuid.UUID) error {
+	if core.TenantIDFromCtx(ctx) == "" {
+		return core.ErrTenantRequired
+	}
 	b.put(user.String(), org)
 	return nil
 }
@@ -200,6 +225,27 @@ func TestContentRows_ColleaguesReadOneOrganizationsRows(t *testing.T) {
 		assert.Equal(t, http.StatusUnprocessableEntity, link(rg.dan, loose))
 		assert.Equal(t, http.StatusNotFound, rg.call(rg.cid.token, http.MethodDelete, "org_cases/"+annes, "").Code)
 		assert.Equal(t, http.StatusNoContent, rg.call(rg.ben.token, http.MethodDelete, "org_cases/"+annes, "").Code)
+	})
+}
+
+// A type that keeps an organization and no owner is as private as one that
+// keeps both, so an anonymous reader is served neither.
+func TestContentRows_DeliveryServesNoOrganizationsType(t *testing.T) {
+	forOrganizations(t, func(t *testing.T, rg organizationRig) {
+		fx := rg.fx
+		fx.content.perms = fakeProvider{ownerRules{}}
+		file := createdID(t, fx.send(t, rg.as(rg.ann), http.MethodPost, "/api/v1/content/org_files", map[string]string{"schema": "org_files"},
+			map[string]any{"data": map[string]any{"title": "ours"}}, fx.content.Create))
+		notice := createdID(t, fx.create(t, "org_notices", map[string]any{"title": "n", "file": file}))
+		get := func(schema, id string, serve func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
+			return fx.send(t, tenant.WithID(context.Background(), "t1"), http.MethodGet, "/api/v1/delivery/"+schema,
+				map[string]string{"schema": schema, "id": id}, nil, serve)
+		}
+		assert.Equal(t, http.StatusNotFound, get("org_files", "", fx.content.DeliveryList).Code)
+		assert.Equal(t, http.StatusNotFound, get("org_files", file, fx.content.DeliveryGet).Code)
+		rr := get("org_notices", notice, fx.content.DeliveryGet)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.NotContains(t, rr.Body.String(), file, "the link names an organization's row")
 	})
 }
 

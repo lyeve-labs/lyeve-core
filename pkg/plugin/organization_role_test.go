@@ -20,11 +20,11 @@ type organizationKeeper struct {
 
 func (p *organizationKeeper) OrganizationSource() core.OrganizationSource { return p }
 
-func (p *organizationKeeper) OrganizationOf(context.Context, string, uuid.UUID) (uuid.UUID, error) {
+func (p *organizationKeeper) OrganizationOf(context.Context, uuid.UUID) (uuid.UUID, error) {
 	return p.org, nil
 }
 
-func (p *organizationKeeper) Join(context.Context, string, uuid.UUID, uuid.UUID, uuid.UUID) error {
+func (p *organizationKeeper) Join(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	return nil
 }
 
@@ -35,7 +35,7 @@ func TestOrganizationSource_ComesFromTheRunningPluginThatImplementsIt(t *testing
 	a := startRolePlugins(t, newFakePlugin("bystander"), keeper)
 	src := a.OrganizationSource()
 	require.NotNil(t, src)
-	org, err := src.OrganizationOf(context.Background(), "acme", uuid.New())
+	org, err := src.OrganizationOf(context.Background(), uuid.New())
 	require.NoError(t, err)
 	assert.Equal(t, keeper.org, org)
 
