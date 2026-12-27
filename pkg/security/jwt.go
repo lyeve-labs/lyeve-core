@@ -111,7 +111,13 @@ func ParseJWT(secret, tokenStr string) (*core.AuthClaims, error) {
 //
 // Both come from the signed-in account's own sys_users row. Prefer the host's
 // SignSessionToken, which reads them for you.
+//
+// A list holding only the site member role is refused with
+// core.ErrAccountInactive, because the session's audience is the engine's.
 func SignJWT(secret string, expirySecs int64, userID uuid.UUID, email string, roles []string, tenantID string, tokenVersion int) (string, error) {
+	if core.MemberOnly(roles) {
+		return "", core.ErrAccountInactive
+	}
 	now := time.Now()
 	claims := struct {
 		UserID       string   `json:"sub"`

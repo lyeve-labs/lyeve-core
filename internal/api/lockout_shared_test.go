@@ -308,11 +308,12 @@ func mfaFixture(t *testing.T) (security.MFAStore, string) {
 func TestSharedMFALockout_ChallengeUsedOnOneReplicaRefusedOnAnother(t *testing.T) {
 	t.Parallel()
 	mfa, totpSecret := mfaFixture(t)
-	h1, h2 := replicaPair(nil, mfa, auth.NewFlushProtectedBackend(auth.NewMemoryBackend()))
+	uid := uuid.New()
+	h1, h2 := replicaPair(oneAccount(uid, "test@example.com", "admin"), mfa, auth.NewFlushProtectedBackend(auth.NewMemoryBackend()))
 
 	code, err := totp.GenerateCode(totpSecret, time.Now())
 	require.NoError(t, err)
-	challenge, err := auth.SignChallenge(lockoutTestSecret, uuid.New(), "test@example.com", []string{"admin"}, "")
+	challenge, err := auth.SignChallenge(lockoutTestSecret, uid, "test@example.com", []string{"admin"}, "")
 	require.NoError(t, err)
 
 	require.Equal(t, http.StatusOK, mfaVerify(h1, challenge, code))

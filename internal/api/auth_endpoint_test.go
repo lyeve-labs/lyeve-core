@@ -610,6 +610,11 @@ type fakeUserStore struct {
 	mu      sync.RWMutex
 }
 
+// oneAccount is a user store holding one account with no home tenant.
+func oneAccount(id uuid.UUID, email string, roles ...string) *fakeUserStore {
+	return &fakeUserStore{byEmail: map[string]*domain.User{email: {ID: id, Email: email, Roles: roles}}}
+}
+
 func (s *fakeUserStore) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -953,7 +958,7 @@ func TestAuthEndpoint_MFAVerify_TenantlessSecretDecryptsUnderDefaultDEK(t *testi
 		t.Fatalf("encrypt totp secret: %v", err)
 	}
 
-	h := NewAuthHandler(nil, &dekMFAStore{encSecret: encSecret}, nil, jwtSecret, 3600, false)
+	h := NewAuthHandler(oneAccount(userID, "tenantless@test.com", "super_admin"), &dekMFAStore{encSecret: encSecret}, nil, jwtSecret, 3600, false)
 	h.WithKeyStore(ks)
 
 	challenge, err := auth.SignChallenge(jwtSecret, userID, "tenantless@test.com", []string{"super_admin"}, "")

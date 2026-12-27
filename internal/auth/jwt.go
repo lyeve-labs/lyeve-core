@@ -136,7 +136,14 @@ func SignChallenge(secret string, userID uuid.UUID, email string, roles []string
 // passes the time of the sign-in, and a refresh passes the time its family
 // recorded. The zero time omits the claim, and such a session never counts
 // as a recent sign-in.
+//
+// A list holding only the site member role is refused with
+// core.ErrAccountInactive. The session's audience is the engine's, and any
+// such session reaches every route open to a signed-in caller.
 func Sign(secret string, expirySecs int64, userID uuid.UUID, email string, roles []string, tenantID string, tokenVersion int, authTime time.Time) (string, error) {
+	if core.MemberOnly(roles) {
+		return "", core.ErrAccountInactive
+	}
 	now := time.Now()
 	claims := Claims{
 		UserID:       userID.String(),

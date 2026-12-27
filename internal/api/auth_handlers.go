@@ -739,75 +739,51 @@ func (h *AuthHandler) MFAVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Re-fetch the live user to get current roles, disabled, and expiry state.
-	// The challenge token's claims may be stale if the user was modified after
-	// the challenge was issued (it's only 5-minute TTL, but still possible).
-	var (
-		liveEmail    string
-		liveRoles    []string
-		liveTenantID string
-		liveUser     *domain.User
-	)
-	if h.users != nil {
-		if u, err := h.users.GetByID(r.Context(), userID); err == nil {
-			liveUser = u
-			liveEmail = u.SignInEmail()
-			liveRoles = u.Roles
-			liveTenantID = u.TenantID
-
-			// Account state enforcement
-			// Use generic Unauthorized to prevent state enumeration.
-			if u.Disabled {
-				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
-				return
-			}
-			if u.ExpiresAt != nil && time.Now().After(*u.ExpiresAt) {
-				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
-				return
-			}
-		}
+	// The account is read again, because the challenge's claims may be stale:
+	// it can have been changed, disabled or deleted since the login. Without
+	// the live account nothing is signed, so a read that fails refuses rather
+	// than falling back to the claims.
+	if h.users == nil {
+		slog.ErrorContext(logCtx, "mfa verify has no account store, failing closed", "user_id", userID)
+		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeDatabaseError, nil)
+		return
 	}
-	if liveEmail == "" {
-		liveEmail = claims.Email
+	liveUser, err := h.users.GetByID(r.Context(), userID)
+	if errors.Is(err, domain.ErrNotFound) {
+		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
+		return
 	}
-	if len(liveRoles) == 0 {
-		liveRoles = claims.Roles
+	if err != nil {
+		slog.WarnContext(logCtx, "mfa account read failed, failing closed", "err", err, "user_id", userID)
+		respondErrCode(w, r, http.StatusServiceUnavailable, i18n.CodeDatabaseError, nil)
+		return
 	}
-	if liveTenantID == "" {
-		liveTenantID = claims.TenantID
+	// A generic Unauthorized, so the answer does not say which it is.
+	if liveUser.Disabled || (liveUser.ExpiresAt != nil && time.Now().After(*liveUser.ExpiresAt)) {
+		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
+		return
 	}
 
 	// Re-resolve the acting tenant
 	// The challenge token carries the tenant the login chose. Reading it back
-	// from the user row instead, as the block above does, would drop a caller
-	// who logged into their second tenant back to their home one the moment
-	// they passed MFA: a silent tenant switch, with the roles to match.
+	// from the user row instead would drop a caller who logged into their
+	// second tenant back to their home one the moment they passed MFA: a
+	// silent tenant switch, with the roles to match.
 	//
 	// Re-resolving rather than trusting the claim is what makes this a check.
 	// A membership revoked between the challenge and this call is caught here,
 	// and a forged tenant in a challenge token has to survive the same
 	// membership lookup the login did.
-	if liveUser != nil {
-		tenantID, roles, rerr := h.resolveActingTenant(r.Context(), liveUser, claims.TenantID)
-		if rerr != nil {
-			respondTenantResolution(w, r, rerr)
-			return
-		}
-		liveTenantID, liveRoles = tenantID, roles
-	}
-
-	// Re-fetch token_version. Fall back to 0 (safe for 5-min challenge TTL).
-	liveTokenVersion := 0
-	if h.users != nil {
-		if u, err := h.users.GetByID(r.Context(), userID); err == nil {
-			liveTokenVersion = u.TokenVersion
-		}
+	liveTenantID, liveRoles, err := h.resolveSessionTenant(r.Context(), liveUser, claims.TenantID)
+	if err != nil {
+		respondTenantResolution(w, r, err)
+		return
 	}
 
 	// Issue a full session JWT with current user data. The session begins
 	// now, when the second factor passed, not at the password step.
 	signedIn := time.Now()
-	token, err := auth.Sign(h.jwtSecret, h.expirySecs, userID, liveEmail, liveRoles, liveTenantID, liveTokenVersion, signedIn)
+	token, err := auth.Sign(h.jwtSecret, h.expirySecs, userID, liveUser.SignInEmail(), liveRoles, liveTenantID, liveUser.TokenVersion, signedIn)
 	if err != nil {
 		respondErrCode(w, r, http.StatusInternalServerError, i18n.CodeTokenSignFailed, nil)
 		return
@@ -826,7 +802,7 @@ func (h *AuthHandler) MFAVerify(w http.ResponseWriter, r *http.Request) {
 
 	// Issue refresh token if store is configured.
 	if h.refreshTokenStore != nil {
-		rt, err := h.refreshTokenStore.IssueForSession(r.Context(), userID.String(), liveTenantID, liveTokenVersion, h.refreshTokenTTL, signedIn)
+		rt, err := h.refreshTokenStore.IssueForSession(r.Context(), userID.String(), liveTenantID, liveUser.TokenVersion, h.refreshTokenTTL, signedIn)
 		if err != nil {
 			slog.Error("failed to issue refresh token in mfa-verify, continuing without", "err", err)
 		} else {

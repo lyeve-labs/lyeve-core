@@ -392,7 +392,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// Re-resolving rather than replaying the stored value re-checks the
 	// membership, so revoking someone's access to a tenant ends their session
 	// there at the next refresh instead of at token expiry.
-	actingTenant, actingRoles, err := h.resolveActingTenant(r.Context(), user, rotated.TenantID)
+	actingTenant, actingRoles, err := h.resolveSessionTenant(r.Context(), user, rotated.TenantID)
 	if err != nil {
 		if !errors.Is(err, errNotAMember) {
 			restore()
