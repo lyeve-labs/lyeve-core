@@ -156,7 +156,7 @@ func (h *schemaCatalog) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	sc, err := h.source.GetByName(r.Context(), name)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
+		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, core.ErrNotFound) {
 			httpx.ErrorReq(w, r, http.StatusNotFound, "content type not found")
 			return
 		}

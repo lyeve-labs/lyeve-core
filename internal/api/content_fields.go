@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -107,8 +108,9 @@ func (h *ContentHandler) readFields(w http.ResponseWriter, r *http.Request, sche
 		return nil, false
 	}
 	sc, err := h.schemas.GetByName(r.Context(), schema)
-	if err == nil && sc == nil {
-		err = domain.ErrNotFound
+	if errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) || errors.Is(err, domain.ErrNotFound) || (err == nil && sc == nil) {
+		httpx.ErrorReq(w, r, http.StatusNotFound, "content type not found")
+		return nil, false
 	}
 	if err != nil {
 		storeError(w, r, err, "failed to load content type")

@@ -327,7 +327,7 @@ func (d *deliveryReader) schema(name string) (*core.Schema, error) {
 	}
 	sc, err := d.h.schemas.GetByName(d.ctx, name)
 	switch {
-	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound):
+	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) || errors.Is(err, domain.ErrNotFound):
 		sc = nil
 	case err != nil:
 		return nil, fmt.Errorf("delivery schema %s: %w", name, err)
