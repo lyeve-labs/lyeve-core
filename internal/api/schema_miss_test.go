@@ -39,15 +39,20 @@ func errorText(t *testing.T, rr *httptest.ResponseRecorder) string {
 	return body.Error
 }
 
-// A name the source answers with core.ErrNotFound is a content type that
-// does not exist, not a definition that failed to load.
+// A name the source answers with either public not-found sentinel is a
+// content type that does not exist, not a definition that failed to load.
 func TestSchemaCatalog_GetAnswersAMissAsNotFound(t *testing.T) {
-	catalog := &schemaCatalog{source: newFakeSchemaSource(&core.Schema{Name: "blog"})}
-	req := contentReq(httptest.NewRequest(http.MethodGet, "/api/v1/schemas/nosuch", nil), map[string]string{"name": "nosuch"})
-	rr := httptest.NewRecorder()
-	catalog.Get(rr, req)
-	require.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
-	assert.Equal(t, "content type not found", errorText(t, rr))
+	for name, src := range map[string]core.SchemaSource{
+		"public not found": newFakeSchemaSource(&core.Schema{Name: "blog"}),
+		"schema not found": &fakeSchemaSource{err: core.ErrSchemaNotFound},
+	} {
+		catalog := &schemaCatalog{source: src}
+		req := contentReq(httptest.NewRequest(http.MethodGet, "/api/v1/schemas/nosuch", nil), map[string]string{"name": "nosuch"})
+		rr := httptest.NewRecorder()
+		catalog.Get(rr, req)
+		require.Equal(t, http.StatusNotFound, rr.Code, "%s: %s", name, rr.Body.String())
+		assert.Equal(t, "content type not found", errorText(t, rr), name)
+	}
 }
 
 // A ?fields= read of a type the source does not hold answers that the type
