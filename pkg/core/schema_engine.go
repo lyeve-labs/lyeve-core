@@ -76,18 +76,21 @@ var ErrSchemaExists = fmt.Errorf("the tenant already holds a content type of tha
 // Only the engine that ran the rename knows where they went.
 type SchemaRenames interface {
 	// RenamedFrom lists the types of the tenant on ctx that were named origin
-	// before and have another name or table now. A type renamed back to
-	// origin is not listed. A ctx with no tenant is an error, never every
-	// tenant.
+	// before and have another name or table now, and those the tenant deleted
+	// under another name. A type renamed back to origin is not listed, nor is
+	// a deleted name the tenant has given to another type since. A ctx with no
+	// tenant is an error, never every tenant.
 	RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error)
 }
 
 // RenamedType is one type SchemaRenames answers. A caller reads rows from
 // Table and never derives it from Name, because a rename that stopped partway
-// leaves the old name on a table that has already moved.
+// leaves the old name on a table that has already moved. An empty Table names
+// a type that was deleted under Name: it has no rows, and only the copies a
+// plugin keeps under that name are left.
 type RenamedType struct {
-	Name  string // the type's name now
-	Table string // its table now
+	Name  string // the type's name now, or the name it was deleted under
+	Table string // its table now, or empty for a deleted type
 }
 
 // SchemaValidationError is a single schema validation failure returned by
