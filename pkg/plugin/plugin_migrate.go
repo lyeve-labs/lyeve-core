@@ -237,6 +237,10 @@ func applyScript(ctx context.Context, db *sql.DB, dialect, tableName string, sc 
 	if err != nil {
 		return fmt.Errorf("plugin migrate: begin tx for %s: %w", sc.version, err)
 	}
+	if err := liftStatementTimeout(ctx, tx, dialect); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("plugin migrate: set timeouts for %s: %w", sc.version, err)
+	}
 	// Try to claim this version
 	// The INSERT dedup (per dialect) silently skips if another boot
 	// already recorded this version.
@@ -273,6 +277,31 @@ func applyScript(ctx context.Context, db *sql.DB, dialect, tableName string, sc 
 		return fmt.Errorf("plugin migrate: commit %s: %w", sc.version, err)
 	}
 	return nil
+}
+
+// liftStatementTimeout lets the statements of one migration transaction run as
+// long as they need on PostgreSQL. The pool cancels a statement after its
+// statement_timeout, which suits a request and stops an index build on a large
+// table, and the boot with it.
+//
+// A wait for a lock keeps that bound, so a boot behind a long transaction still
+// fails instead of hanging. A lock_timeout the database or role already sets
+// stays as it is. Both settings end with the transaction, so the connection
+// returns to the pool with its own limits.
+//
+// The other engines need nothing here. MySQL's max_execution_time stops only a
+// read-only SELECT, and SQL Server's LOCK_TIMEOUT bounds only a lock wait.
+func liftStatementTimeout(ctx context.Context, tx *sql.Tx, dialect string) error {
+	if dialectDir(dialect) != "psql" {
+		return nil
+	}
+	// The lock bound is read from statement_timeout, so it is set first.
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', current_setting('statement_timeout'), true)
+		WHERE current_setting('lock_timeout') = '0'`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "SET LOCAL statement_timeout = 0")
+	return err
 }
 
 // lostRecordHint explains a migration that failed because the schema already
