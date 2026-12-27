@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -97,6 +98,17 @@ type mssqlCancelConn struct {
 	// open is the transaction in progress, whose caller's context decides
 	// whether a new statement may run.
 	open atomic.Pointer[mssqlCancelTx]
+	use  connUse // the results open on it
+	// isolated is set once a transaction ran at a level of its own. The
+	// server keeps that level on the session after the commit, until the pool
+	// resets it.
+	isolated atomic.Bool
+}
+
+// idle is false for a session at another isolation level as well, so neither
+// a request nor a plugin inherits the level the other chose.
+func (c *mssqlCancelConn) idle() bool {
+	return c.open.Load() == nil && c.use.open.Load() == 0 && !c.isolated.Load() && c.IsValid()
 }
 
 // refuse answers ErrCanceledTxOpen while the open transaction's caller
@@ -113,7 +125,8 @@ func (c *mssqlCancelConn) PrepareContext(ctx context.Context, query string) (dri
 	if err := c.refuse(); err != nil {
 		return nil, err
 	}
-	return c.Conn.PrepareContext(ctx, query)
+	stmt, err := c.Conn.PrepareContext(ctx, query)
+	return c.counted(stmt), err
 }
 
 // Prepare is how the DML guard's connection runs a statement.
@@ -121,7 +134,30 @@ func (c *mssqlCancelConn) Prepare(query string) (driver.Stmt, error) {
 	if err := c.refuse(); err != nil {
 		return nil, err
 	}
-	return c.Conn.Prepare(query)
+	stmt, err := c.Conn.Prepare(query)
+	return c.counted(stmt), err
+}
+
+// counted makes stmt's results count as open on c. Every query on SQL Server
+// goes through a statement, because the driver's connection runs none itself.
+func (c *mssqlCancelConn) counted(stmt driver.Stmt) driver.Stmt {
+	if s, ok := stmt.(*mssql.Stmt); ok && s != nil {
+		return &mssqlCountedStmt{Stmt: s, use: &c.use}
+	}
+	return stmt
+}
+
+type mssqlCountedStmt struct {
+	*mssql.Stmt
+	use *connUse
+}
+
+func (s *mssqlCountedStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	return s.use.result(s.Stmt.QueryContext(ctx, args))
+}
+
+func (s *mssqlCountedStmt) Query(args []driver.Value) (driver.Rows, error) {
+	return s.use.result(s.Stmt.Query(args))
 }
 
 // ResetSession drops a discarded connection at the next checkout, for the
@@ -130,6 +166,7 @@ func (c *mssqlCancelConn) ResetSession(ctx context.Context) error {
 	if c.discarded.Load() {
 		return driver.ErrBadConn
 	}
+	c.isolated.Store(false)
 	return c.Conn.ResetSession(ctx)
 }
 
@@ -140,6 +177,10 @@ func (c *mssqlCancelConn) ResetSession(ctx context.Context) error {
 func (c *mssqlCancelConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	if err := c.refuse(); err != nil {
 		return nil, err
+	}
+	// READ COMMITTED is what a session starts at.
+	if l := sql.IsolationLevel(opts.Isolation); l != sql.LevelDefault && l != sql.LevelReadCommitted {
+		c.isolated.Store(true)
 	}
 	txCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	t := &mssqlCancelTx{conn: c, ctx: txCtx, caller: ctx}

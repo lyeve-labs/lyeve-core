@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -42,6 +43,12 @@ type writeTxKey struct{}
 func writeTx(ctx context.Context) *sql.Tx {
 	tx, _ := ctx.Value(writeTxKey{}).(*sql.Tx)
 	return tx
+}
+
+// withoutWriteTx takes the transaction of a serialized write off ctx, so a
+// query made with the result commits on its own.
+func withoutWriteTx(ctx context.Context) context.Context {
+	return context.WithValue(ctx, writeTxKey{}, (*sql.Tx)(nil))
 }
 
 // afterCommit runs fn once the transaction a serialized write holds on ctx
@@ -110,10 +117,12 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 	if key != "" {
 		label = fmt.Sprintf("write lock %q", key)
 	}
-	conn, err := tenantConn(ctx)
+	conn, pin, err := tenantConn(ctx)
 	if err != nil {
 		return fmt.Errorf("%s: tenant conn: %w", label, err)
 	}
+	sent := sync.OnceFunc(pin.sent)
+	defer sent()
 	if conn == nil {
 		conn, err = pool.Conn(ctx)
 		if err != nil {
@@ -172,6 +181,11 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 		return fmt.Errorf("%s: commit: %w", label, err)
 	}
 	committed = true
+	// What runs after the commit may borrow the connection, except on MySQL
+	// while its session still holds the lock.
+	if !locked || engine != "mysql" {
+		sent()
+	}
 	runCommitted(ctx)
 	return nil
 }

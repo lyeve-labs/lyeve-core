@@ -63,6 +63,12 @@ func ConnectWithOptions(ctx context.Context, dsn string, opts ConnectOptions) (D
 			return nil, fmt.Errorf("mssql connector: %w", err)
 		}
 		db = sql.OpenDB(mssqlCancelConnector{connector})
+	case "mysql":
+		connector, err := connectorForDSN(engine, driverDSN(engine, dsn))
+		if err != nil {
+			return nil, fmt.Errorf("open database: %w", err)
+		}
+		db = sql.OpenDB(mysqlConnector{connector})
 	default:
 		db, err = sql.Open(driverNameFor(engine), driverDSN(engine, dsn))
 		if err != nil {

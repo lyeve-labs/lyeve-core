@@ -26,6 +26,8 @@ func (f failingResetTenancy) Apply(ctx context.Context, conn *sql.Conn) error {
 	return f.inner.Apply(ctx, conn)
 }
 
+func (f failingResetTenancy) Tenant(ctx context.Context) string { return f.inner.Tenant(ctx) }
+
 func (f failingResetTenancy) Reset(context.Context, *sql.Conn) error {
 	return errors.New("reset failed")
 }

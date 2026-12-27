@@ -285,6 +285,8 @@ type recordingTenancy struct{ reset chan struct{} }
 
 func (recordingTenancy) Apply(context.Context, *sql.Conn) error { return nil }
 
+func (recordingTenancy) Tenant(context.Context) string { return "" }
+
 func (r recordingTenancy) Reset(context.Context, *sql.Conn) error {
 	select {
 	case r.reset <- struct{}{}:

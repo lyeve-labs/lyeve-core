@@ -6,8 +6,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"log/slog"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -75,6 +73,10 @@ func (h *engineHost) AdminQuerier(ctx context.Context) core.Querier {
 // empty, this is a transparent pass-through: returns (ctx, noop, nil)
 // with no connection acquisition.
 //
+// On a request that already holds a connection to the same tenant, that
+// connection is lent to the caller until cleanup, where db.BorrowTenantConn
+// can prove it idle. Otherwise the caller gets one of its own.
+//
 // The acquire waits as the context's acquire scope says: at most its bound
 // when the caller set one with engine.WithAcquireScope, as a request does,
 // and otherwise as long as ctx allows. This method sets none, because it
@@ -92,6 +94,13 @@ func (h *engineHost) AcquireTenantConn(ctx context.Context, tenantID string) (co
 	// construction, and makes the returned context agree with the connection
 	// it carries.
 	ctx = core.WithTenantID(ctx, tenantID)
+
+	// A request that holds its own connection to this tenant lends it. Asking
+	// the pool for a second one while holding the first is how a burst of
+	// requests ends up each waiting on the others.
+	if bctx, giveBack, ok := db.BorrowTenantConn(ctx, tenantID); ok {
+		return bctx, giveBack, nil
+	}
 
 	// Acquire a fresh *sql.Conn from the pool.
 	conn, err := h.pool.Conn(ctx)
@@ -115,25 +124,8 @@ func (h *engineHost) AcquireTenantConn(ctx context.Context, tenantID string) (co
 		return ctx, noop, fmt.Errorf("apply tenant isolation: %w", err)
 	}
 
-	cleanup := func() {
-		// Reset on a fresh bounded context so cleanup runs even when the
-		// request context was canceled mid-handler.
-		resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := tenancy.Reset(resetCtx, conn); err != nil {
-			// Close does not close anything: it returns the connection to the
-			// pool with its session state intact. A reset that failed leaves
-			// search_path (or the selected database) still naming this tenant,
-			// so the next caller to borrow it reads that tenant's rows under
-			// its own credential and nothing notices.
-			slog.ErrorContext(resetCtx, "tenant isolation reset failed - discarding the connection rather than returning it to the pool",
-				"err", err, "tenant", tenantID)
-			discardConn(conn)
-		}
-		_ = conn.Close() // best-effort
-	}
-
-	return db.WithTenantConn(ctx, conn), cleanup, nil
+	hctx, release := db.HoldTenantConn(ctx, h.pool.SQLDB(), tenancy, tenantID, conn)
+	return hctx, release, nil
 }
 
 // tenancy lazily creates the dialect-appropriate Tenancy strategy from the
