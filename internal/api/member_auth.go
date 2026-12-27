@@ -88,13 +88,19 @@ func refuseMemberTokens(next http.Handler) http.Handler {
 	return memberAuth(nil, func(*http.Request) bool { return false }, nil)(next)
 }
 
+// isMember reports whether the caller is a person signed in to a built site.
+func isMember(r *http.Request) bool {
+	c := requestClaims(r)
+	return c != nil && c.MemberSite != ""
+}
+
 // membersOr is a role gate a site member passes. It belongs only on a route
 // that takes a member's token, where the access rules judge the member.
 func membersOr(gate func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		staff := gate(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if c := requestClaims(r); c != nil && c.MemberSite != "" {
+			if isMember(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

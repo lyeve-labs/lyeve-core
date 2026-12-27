@@ -120,6 +120,9 @@ const (
 	// CodeValidationOwnerNotWritable refuses an owner in an entry's body. The
 	// engine records the account that created the entry.
 	CodeValidationOwnerNotWritable Code = "VALIDATION_OWNER_NOT_WRITABLE"
+	// CodeValidationStatusNotWritable refuses a publication status in the body
+	// of a person signed in to a built site. Only staff publish.
+	CodeValidationStatusNotWritable Code = "VALIDATION_STATUS_NOT_WRITABLE"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"
