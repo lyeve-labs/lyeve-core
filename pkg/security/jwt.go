@@ -17,6 +17,10 @@ const (
 	JWTIssuer = "lyeve-cms"
 	// JWTAudience is the expected "aud" claim value for all CMS-issued tokens.
 	JWTAudience = "lyeve-api"
+	// MemberAudience is the "aud" claim value of a token for a person signed
+	// in to a built site. ParseJWT refuses it, and so does every other
+	// verifier of an engine session.
+	MemberAudience = "lyeve-member"
 )
 
 // eddsaPubKey is the EdDSA public key for external token validation.

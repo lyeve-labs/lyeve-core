@@ -23,7 +23,7 @@ var tokenSigners = map[string]struct {
 	name  string
 	funcs []string
 }{
-	engineModule + "/internal/auth": {"auth", []string{"Sign"}},
+	engineModule + "/internal/auth": {"auth", []string{"Sign", "SignMember", "signClaims"}},
 	engineModule + "/pkg/security":  {"security", []string{"SignJWT", "SignMap"}},
 	"github.com/golang-jwt/jwt/v5":  {"jwt", []string{"New", "NewWithClaims"}},
 }
@@ -33,11 +33,15 @@ var tokenSigners = map[string]struct {
 // new line goes here only once that holds for it too.
 var knownSigners = map[string]int{
 	// The two that sign an engine session refuse such a list themselves.
-	"internal/auth/jwt.go Sign":   2,
+	"internal/auth/jwt.go Sign":   1,
 	"pkg/security/jwt.go SignJWT": 2,
 	// A challenge is no session, and completing one judges the live account.
-	"internal/auth/jwt.go SignChallenge":          2,
+	"internal/auth/jwt.go SignChallenge":          1,
 	"pkg/security/jwt_challenge.go SignChallenge": 2,
+	// A member token is no session: only the member routes accept it.
+	"internal/auth/member_token.go SignMember": 1,
+	// Signs what the three in its package hand it.
+	"internal/auth/jwt.go signClaims": 2,
 	// Signs the claims it is given, and nothing in the engine calls it.
 	"pkg/security/jwt_challenge.go SignMap": 1,
 	// The first super admin.

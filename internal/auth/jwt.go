@@ -49,6 +49,9 @@ type Claims struct {
 	// tells a recent sign-in from a session kept alive for days. Zero means
 	// the token does not say.
 	AuthTime int64 `json:"auth_time,omitempty"`
+	// Site is the id of the site a member token is for. Only a token of type
+	// "member" carries one.
+	Site string `json:"site,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -68,7 +71,7 @@ func (c *Claims) AuthClaims() *core.AuthClaims {
 	if c == nil {
 		return nil
 	}
-	return &core.AuthClaims{
+	ac := &core.AuthClaims{
 		UserID:     c.UserID,
 		Email:      c.Email,
 		Roles:      c.Roles,
@@ -76,6 +79,10 @@ func (c *Claims) AuthClaims() *core.AuthClaims {
 		MFAPending: c.MFAPending,
 		AuthTime:   c.AuthTime,
 	}
+	if c.TokenType == memberTokenType {
+		ac.MemberSite = c.Site
+	}
+	return ac
 }
 
 // SignChallenge creates a short-lived MFA challenge token (5 minutes).
@@ -101,22 +108,7 @@ func SignChallenge(secret string, userID uuid.UUID, email string, roles []string
 		},
 	}
 
-	if IsEdDSAActive() {
-		signingKeyMu.RLock()
-		key := signingKey
-		kid := signingKid
-		signingKeyMu.RUnlock()
-		if key != nil {
-			tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
-			if kid != "" {
-				tok.Header["kid"] = kid
-			}
-			return tok.SignedString(key)
-		}
-	}
-
-	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return tok.SignedString([]byte(secret))
+	return signClaims(secret, claims)
 }
 
 // Sign creates a signed JWT string.
@@ -163,6 +155,12 @@ func Sign(secret string, expirySecs int64, userID uuid.UUID, email string, roles
 		},
 	}
 
+	return signClaims(secret, claims)
+}
+
+// signClaims signs claims with the algorithm the install is configured for:
+// EdDSA while a key is active, and HMAC-SHA256 with secret otherwise.
+func signClaims(secret string, claims Claims) (string, error) {
 	if IsEdDSAActive() {
 		signingKeyMu.RLock()
 		key := signingKey
@@ -197,7 +195,13 @@ func unixOrZero(t time.Time) int64 {
 // Ed25519 public key. Otherwise it is HMAC-SHA256 against the provided
 // secret.
 func Parse(secret, tokenStr string) (*Claims, error) {
-	tok, err := defaultParser.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (any, error) {
+	return parseWith(defaultParser, secret, tokenStr)
+}
+
+// parseWith is Parse with the parser that checks the registered claims, the
+// audience among them.
+func parseWith(parser *jwt.Parser, secret, tokenStr string) (*Claims, error) {
+	tok, err := parser.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (any, error) {
 		if IsEdDSAActive() {
 			if t.Header["alg"] != "EdDSA" {
 				// The configured algorithm decides what verifies. The
@@ -235,9 +239,13 @@ func Parse(secret, tokenStr string) (*Claims, error) {
 // successful validation. Use for zero-downtime key rotation: list the new
 // secret first, old secret(s) last.
 func ParseMulti(secrets []string, tokenStr string) (*Claims, error) {
+	return parseMultiWith(defaultParser, secrets, tokenStr)
+}
+
+func parseMultiWith(parser *jwt.Parser, secrets []string, tokenStr string) (*Claims, error) {
 	var lastErr error
 	for _, s := range secrets {
-		claims, err := Parse(s, tokenStr)
+		claims, err := parseWith(parser, s, tokenStr)
 		if err == nil {
 			return claims, nil
 		}
