@@ -81,6 +81,40 @@ func (o ListSort) orderBy(d dialect.Dialect) string {
 	return terms
 }
 
+// freshPlan answers the hint a statement that reads a list sorted by o ends
+// with, empty for any other sort. SQL Server keeps one plan for a statement
+// text, compiled for the values it first ran with. For a tenant or a filter
+// value with many rows that plan walks the sort column's index until the page
+// fills, and one with few rows then walked the whole index: at 400,000 rows a
+// page took 1.1 s where its own plan takes 1 ms. So each run compiles its own
+// plan, which costs about 4 ms. Only a sort on an indexed field gets
+// the hint. The default order, the two timestamps and a sort with no index can
+// still reuse another value's plan. more is any further hint, each led by a
+// comma.
+func (o ListSort) freshPlan(d dialect.Dialect, sc *domain.Schema, more string) string {
+	if d.Name() != "mssql" || !indexedField(sc, o.Column) {
+		return ""
+	}
+	return " OPTION (RECOMPILE" + more + ")"
+}
+
+// onOneCore keeps a page's plan off the other cores. SQL Server prices each
+// row an index walk looks up as a read from disk, so a page of 1,500 rows
+// already ran on every core and 16 clients got 5 pages a second, not 545. A
+// sort with no index does read every row, and one core made it 6 times slower.
+const onOneCore = ", MAXDOP 1"
+
+// planOffset is the largest offset a page's plan is compiled for on SQL
+// Server. Compiled for its true offset, a page at 10,000 sorted the whole
+// table in 1.2 s, where the walk takes 50 ms. Compiled for offset 0, a value
+// with few rows was still walked at a deep offset.
+const planOffset = 200
+
+// pagePlan is freshPlan for a page at offset, which the statement binds as $3.
+func (o ListSort) pagePlan(d dialect.Dialect, sc *domain.Schema, offset int) string {
+	return o.freshPlan(d, sc, fmt.Sprintf("%s, OPTIMIZE FOR ($3 = %d)", onOneCore, min(offset, planOffset)))
+}
+
 // firstRows answers a derived table to read in place of table: of the rows
 // that match where, the first n with a value in o's order and the first n
 // with none in id order, n being a placeholder. valued and null narrow each
@@ -320,7 +354,7 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 		FROM %s r
 		%s
 		ORDER BY %s
-		%s`, dataColumnExpr(engine, sc, "r"), from, where, sort.orderBy(d), limitClause), args...)
+		%s%s`, dataColumnExpr(engine, sc, "r"), from, where, sort.orderBy(d), limitClause, sort.freshPlan(d, sc, onOneCore)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list cursor %s: %w", table, err)
 	}

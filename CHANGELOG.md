@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - A plugin route with a path parameter can declare a request body limit up to `MAX_BODY_BYTES`, 10 MiB by default. The engine already honored it, but logged an error at boot that it was ignored, and `plugintest.AssertRouteContract` refused it. Both now object only to a limit past that figure.
+- On SQL Server, a content list sorted by an indexed field takes the time its own rows need, whichever tenant or filter value was listed before it. Before, SQL Server kept the plan of the first list it ran, so a filter value or a tenant with few entries could read every entry in the table. On 400,000 entries such a page took 1.2 s, and now takes about 13 ms. A page whose kept plan already suited it takes 5 to 10 ms longer when the list cache does not hold it.
 
 ## [0.70.0] - 2026-12-28
 
