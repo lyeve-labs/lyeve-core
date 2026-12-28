@@ -163,7 +163,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	// extra middleware and before the routes, the position that interface
 	// documents.
 	if o.idempotency != nil {
-		r.Use(o.idempotency)
+		r.Use(markSensitive(o.idempotency, sensitiveRoutes(finder, o.declaredRouteSets())))
 	}
 	r.Use(restoreEnded)
 

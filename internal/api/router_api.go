@@ -212,7 +212,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// middleware and before the routes, the position that interface
 		// documents.
 		if o.idempotency != nil {
-			chain.mws = append(chain.mws, o.idempotency)
+			chain.mws = append(chain.mws, markSensitive(o.idempotency, sensitiveRoutes(root, o.declaredRouteSets())))
 		}
 		chain.mws = append(chain.mws, restoreEnded)
 		r.Use(chain.mws...)

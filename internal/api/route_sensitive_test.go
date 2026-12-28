@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/observability"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
@@ -132,4 +133,69 @@ func TestSensitiveRoutes_NilWhenNothingIsDeclared(t *testing.T) {
 	}
 	require.Nil(t, sensitiveRoutes(nil, routes))
 	require.Nil(t, sensitiveRoutes(nil, nil))
+}
+
+// The idempotency slot meets a request for a credential route marked, on every
+// router: a route that declares it, and the engine's own. A route beside it
+// that declares nothing arrives unmarked, and so does a path no route serves.
+func TestSensitiveRoute_ReachesTheIdempotencySlotMarked(t *testing.T) {
+	type probe struct {
+		path   string
+		marked bool
+	}
+	declared := func(prefix string) []probe {
+		return []probe{
+			{prefix + "/widgets/7/secret", true},
+			{prefix + "/open-widgets/secret", true},
+			{prefix + "/widgets/7", false},
+			{prefix + "/no-such-route", false},
+		}
+	}
+	routers := []struct {
+		name   string
+		prefix string
+		build  func(t *testing.T, opts ...RouterOption) http.Handler
+		probes []probe
+	}{
+		{"admin", "/api/admin", func(t *testing.T, opts ...RouterOption) http.Handler {
+			h, err := NewAdminRouter(&fakeDB{engine: "postgres"}, testConfig(), opts...)
+			require.NoError(t, err)
+			return h
+		}, append(declared("/api/admin"), probe{"/api/admin/admin-tokens", true}, probe{"/api/admin/users", false})},
+		{"api", "/api/v1", func(t *testing.T, opts ...RouterOption) http.Handler {
+			h, err := NewAPIRouter(&fakeDB{engine: "postgres"}, testConfig(), nil, opts...)
+			require.NoError(t, err)
+			return h
+		}, append(declared("/api/v1"), probe{"/api/v1/auth/token", true}, probe{"/api/v1/content/posts", false})},
+		{"stateless api", "/api/v1", func(_ *testing.T, opts ...RouterOption) http.Handler {
+			return NewStatelessRouter(testConfig(), NewStatelessMode(nil), opts...)
+		}, declared("/api/v1")},
+		{"stateless admin", "/api/admin", func(_ *testing.T, opts ...RouterOption) http.Handler {
+			return NewStatelessRouter(testConfig(), NewStatelessMode(nil), opts...)
+		}, declared("/api/admin")},
+	}
+	for _, rt := range routers {
+		t.Run(rt.name, func(t *testing.T) {
+			seen := map[string]bool{}
+			slot := func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					seen[r.URL.Path] = core.IsSensitiveRoute(r.Context())
+					w.WriteHeader(http.StatusNoContent)
+				})
+			}
+			h := rt.build(t,
+				WithLifetime(testLifetime(t)),
+				WithPluginRoutes(sensitiveProbeRoutes(rt.prefix)),
+				WithIdempotencyMiddleware(slot),
+			)
+			for _, p := range rt.probes {
+				req := httptest.NewRequest(http.MethodPost, p.path, strings.NewReader(`{}`))
+				req.Header.Set("Content-Type", "application/json")
+				h.ServeHTTP(httptest.NewRecorder(), req)
+				marked, reached := seen[p.path]
+				require.True(t, reached, "%s never reached the slot", p.path)
+				require.Equal(t, p.marked, marked, p.path)
+			}
+		})
+	}
 }

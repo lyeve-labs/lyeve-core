@@ -94,7 +94,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 		mws = append(mws, o.admission...)
 		mws = append(mws, o.extra...)
 		if o.idempotency != nil {
-			mws = append(mws, o.idempotency)
+			mws = append(mws, markSensitive(o.idempotency, sensitiveRoutes(r, o.declaredRouteSets())))
 		}
 		return mws
 	}

@@ -305,7 +305,8 @@ type RouteDecl struct {
 	// one. Request capture then records the method, URL, headers and status
 	// of a call and never its bodies. A capture sink redacts by field name,
 	// and a field it does not know is stored where any tenant admin can
-	// read it.
+	// read it. The middleware in the idempotency slot is told as well, through
+	// IsSensitiveRoute, so it stores no copy of the response to replay.
 	Sensitive bool
 
 	// SessionOnly says no admin token may ever reach this route, whoever owns
