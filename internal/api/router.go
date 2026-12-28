@@ -1223,11 +1223,11 @@ func declaredMediaTypes(mux routeFinder, sets []plugin.PluginRoutes) apimw.Conte
 // the "METHOD /path" form the global body guard matches on.
 //
 // That guard runs ahead of routing, so it can only recognize a literal path. A
-// declaration on a pattern holding a path parameter is reported and dropped
-// rather than half-applied: the route would pass its own group guard and then
-// be refused by the global one at the smaller limit, which is the fiction this
-// mechanism exists to remove.
-func pluginBodyOverrides(pluginRoutes []plugin.PluginRoutes) map[string]int64 {
+// declaration on a pattern holding a path parameter is left out, and its group
+// guard, which runs after routing, honors it up to globalLimit. One past that
+// is reported, because the global guard refuses the rest. A globalLimit of
+// zero or less is no limit.
+func pluginBodyOverrides(pluginRoutes []plugin.PluginRoutes, globalLimit int64) map[string]int64 {
 	out := map[string]int64{}
 	for _, pr := range pluginRoutes {
 		for _, rd := range pr.Routes {
@@ -1235,8 +1235,10 @@ func pluginBodyOverrides(pluginRoutes []plugin.PluginRoutes) map[string]int64 {
 				continue
 			}
 			if strings.ContainsRune(rd.Pattern, '{') {
-				slog.Error("plugin route declares MaxBodyBytes on a pattern with a path parameter: the global body guard matches literal paths only, so the declaration is ignored and the route keeps the group limit",
-					"plugin", pr.Name, "method", rd.Method, "pattern", rd.Pattern)
+				if globalLimit > 0 && rd.MaxBodyBytes > globalLimit {
+					slog.Error("plugin route declares a MaxBodyBytes over MAX_BODY_BYTES on a pattern with a path parameter: the global body guard matches literal paths only, so the route takes no more than MAX_BODY_BYTES",
+						"plugin", pr.Name, "method", rd.Method, "pattern", rd.Pattern, "declared", rd.MaxBodyBytes, "limit", globalLimit)
+				}
 				continue
 			}
 			key := apimw.BodyLimitKey(rd.Method, rd.Pattern)

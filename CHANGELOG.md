@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An access rule can open to a caller the entries of their organization, beside the ones they own and the ones read through a parent entry. A content type with `with_organization`, which needs `with_owner`, records in `_org` the organization the creator was in. The engine sets it, a body that carries another value answers 422, and an entry whose creator was in none keeps null, which nobody reaches through an organization. A plugin that stores organizations supplies them through `core.OrganizationSourceProvider`. The engine asks it at most once a request and keeps no answer, so an account taken out of its organization loses the entries on the next request, and an open change stream asks again before each event. A source that cannot answer is a 503. Without such a plugin no entry is reached this way. A type with either flag is never served on the public delivery routes, and a permission plugin that cannot limit entries opens none of it. A plugin that adds an account to an organization needs the capability `CapMemberSession`. The schema engine in use has to create the column, so the flag needs one that supports it.
 - A schema engine can tell a plugin which of the request's tenant's content types were renamed from a given name, and which table each one's entries are in now, through the optional `core.SchemaRenames`. A plugin that knows a type by its first name, such as an erasure that reads a person's comments, can use it to find the entries after a rename. It is a read, so a plugin can ask without `CapSchema`, and so can the erasure a plugin declares. A type the tenant renamed and then deleted is listed too, with no table, so a plugin can still clear the copies it keeps under the name the type was deleted under.
 
+### Fixed
+
+- A plugin route with a path parameter can declare a request body limit up to `MAX_BODY_BYTES`, 10 MiB by default. The engine already honored it, but logged an error at boot that it was ignored, and `plugintest.AssertRouteContract` refused it. Both now object only to a limit past that figure.
+
 ## [0.70.0] - 2026-12-28
 
 ### Added

@@ -23,6 +23,9 @@ var knownGroups = map[core.RouteGroup]bool{
 	core.GroupAdmin: true, core.GroupSuperAdmin: true,
 }
 
+// defaultMaxBodyBytes is what MAX_BODY_BYTES is when an operator sets nothing.
+const defaultMaxBodyBytes = 10 << 20
+
 // AssertRouteContract checks every invariant a plugin's route declarations must
 // hold for the engine to mount them as the plugin intends.
 //
@@ -57,11 +60,11 @@ func AssertRouteContract(t T, pluginName string, routes []core.RouteDecl) {
 			t.Errorf("%s: %s", where, msg)
 		}
 
-		// The outermost body guard runs before routing and matches paths, so a
-		// limit on a pattern holding a parameter is logged and ignored. A
-		// plugin declaring one is publishing a size it cannot receive.
-		if r.MaxBodyBytes > 0 && strings.Contains(r.Pattern, "{") {
-			t.Errorf("%s declares MaxBodyBytes on a pattern with a parameter; the guard matches paths, so the limit is ignored", where)
+		// The outermost body guard runs before routing and matches paths, so
+		// it holds a pattern with a parameter to the global limit. A plugin
+		// declaring more is publishing a size it cannot receive.
+		if r.MaxBodyBytes > defaultMaxBodyBytes && strings.Contains(r.Pattern, "{") {
+			t.Errorf("%s declares a MaxBodyBytes over the engine's global limit of %d on a pattern with a parameter, so the engine refuses the rest", where, defaultMaxBodyBytes)
 		}
 
 		// SelfScoping exempts a route from the rule that a public request names
