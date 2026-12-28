@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 )
 
@@ -27,7 +28,10 @@ type StepUpChecker interface {
 	// carries no signed-in session, or the session's account is not one of
 	// the request's tenant. A super admin's account is checked in the tenant
 	// its session names, so the tenant override does not refuse it. It is
-	// answered before the answer is read.
+	// answered before the answer is read. ErrStepUpPasskeyOnly wraps it for a
+	// code asked of an account whose only second factor is a passkey, so a
+	// caller that offers the password in place of a code can tell that account
+	// from one with no second factor.
 	// ErrStepUpRequired means the answer is empty, and is never counted.
 	// ErrStepUpRefused is a wrong answer, which was counted, or a code
 	// already accepted within its window, which is refused without being
@@ -51,4 +55,5 @@ var (
 	ErrStepUpRequired    = errors.New("step-up: no answer was given")
 	ErrStepUpRefused     = errors.New("step-up: the answer is not valid")
 	ErrStepUpLocked      = errors.New("step-up: too many wrong answers")
+	ErrStepUpPasskeyOnly = fmt.Errorf("step-up: the only second factor is a passkey: %w", ErrStepUpUnavailable)
 )

@@ -111,7 +111,9 @@ func TestCheckStepUp_Code(t *testing.T) {
 		host := &stepUpHost{}
 		rg := newTokenRig(t, WithScalingHost(host), WithMFAStore(store))
 		u, _ := rg.user("user")
-		assert.ErrorIs(t, host.wired(t).CheckStepUp(stepUpRequest(u), core.StepUpCode, "123456"), core.ErrStepUpUnavailable, name)
+		err := host.wired(t).CheckStepUp(stepUpRequest(u), core.StepUpCode, "123456")
+		assert.ErrorIs(t, err, core.ErrStepUpUnavailable, name)
+		assert.Equal(t, name == "passkey only", errors.Is(err, core.ErrStepUpPasskeyOnly), name)
 	}
 }
 
