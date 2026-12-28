@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -233,5 +234,112 @@ func TestDetachOnHeldConn_UnreleasedEndsWithTheRequest(t *testing.T) {
 			}
 			rig.requirePoolFree(t)
 		}
+	})
+}
+
+// Writes that commit together, as many as the pool has connections, each
+// record something once committed. The write has given up its connection by
+// then, or lends it when a request holds it. A locked write on MySQL keeps
+// its session until that work is over, because the session holds the lock. No
+// connection comes free there until a record has met its own deadline, and
+// every write stands.
+func TestDetachOnHeldConn_AfterAPoolOfWritesCommits(t *testing.T) {
+	onEachDialect(t, func(t *testing.T, rig *reuseRig) {
+		rig.createProbe(t)
+		writes := map[string]func(context.Context, int, func(context.Context) error) error{
+			"transaction": func(ctx context.Context, _ int, fn func(context.Context) error) error {
+				return db.WriteInTransaction(ctx, rig.pool, fn)
+			},
+			"lock": func(ctx context.Context, i int, fn func(context.Context) error) error {
+				return db.SerializeWrite(ctx, rig.pool, fmt.Sprintf("pool-of-writes-%d", i), fn)
+			},
+		}
+		callers := map[string]func(context.Context, func(context.Context)){
+			"request":    rig.serve,
+			"no session": func(ctx context.Context, fn func(context.Context)) { fn(ctx) },
+		}
+		for kind, write := range writes {
+			for caller, run := range callers {
+				t.Run(kind+", "+caller, func(t *testing.T) {
+					_, err := rig.pool.Exec(context.Background(), `DELETE FROM reuse_probe`)
+					require.NoError(t, err)
+					var committed atomic.Int64
+					all := make(chan struct{})
+					recorded := make([]error, reusePoolSize)
+					var wg sync.WaitGroup
+					for i := range reusePoolSize {
+						wg.Go(func() {
+							run(context.Background(), func(ctx context.Context) {
+								err := write(ctx, i, func(txCtx context.Context) error {
+									core.AfterCommit(txCtx, func(ctx context.Context) {
+										if committed.Add(1) == reusePoolSize {
+											close(all)
+										}
+										select {
+										case <-all:
+										case <-time.After(10 * time.Second):
+											t.Errorf("write %d: the others never committed", i)
+											return
+										}
+										dctx, release := engine.DetachOnHeldConn(ctx)
+										defer release()
+										dctx, stop := context.WithTimeout(dctx, 2*time.Second)
+										defer stop()
+										_, recorded[i] = rig.pool.Exec(dctx, `INSERT INTO reuse_probe (v) VALUES ('event')`)
+									})
+									_, err := rig.pool.Exec(txCtx, `INSERT INTO reuse_probe (v) VALUES ('write')`)
+									return err
+								})
+								if err != nil {
+									t.Errorf("write %d: %v", i, err)
+								}
+							})
+						})
+					}
+					wg.Wait()
+					assert.Equal(t, reusePoolSize, rig.count(t, "write"))
+					rig.requirePoolFree(t)
+					if kind == "lock" && rig.pool.Engine() == "mysql" {
+						waitedOut := 0
+						for _, err := range recorded {
+							if err != nil {
+								require.ErrorIs(t, err, context.DeadlineExceeded)
+								waitedOut++
+							}
+						}
+						assert.Positive(t, waitedOut, "a locked write gave up its session before its queued work was over")
+						return
+					}
+					for _, err := range recorded {
+						require.NoError(t, err)
+					}
+					assert.Equal(t, reusePoolSize, rig.count(t, "event"))
+				})
+			}
+		}
+	})
+}
+
+// Work queued for after the commit that panics leaves the committed write in
+// place, its connection back in the pool and its lock free.
+func TestSerializeWrite_APanicAfterTheCommitReturnsTheConnection(t *testing.T) {
+	onEachDialect(t, func(t *testing.T, rig *reuseRig) {
+		rig.createProbe(t)
+		write := func(after func(context.Context)) error {
+			return db.SerializeWrite(context.Background(), rig.pool, "panic-after-commit", func(ctx context.Context) error {
+				core.AfterCommit(ctx, after)
+				_, err := rig.pool.Exec(ctx, `INSERT INTO reuse_probe (v) VALUES ('write')`)
+				return err
+			})
+		}
+		for range reusePoolSize + 1 {
+			assert.PanicsWithValue(t, "after commit", func() {
+				_ = write(func(context.Context) { panic("after commit") })
+			})
+		}
+		rig.requirePoolFree(t)
+		require.NoError(t, write(func(context.Context) {}))
+		assert.Equal(t, reusePoolSize+2, rig.count(t, "write"))
+		rig.requirePoolFree(t)
 	})
 }

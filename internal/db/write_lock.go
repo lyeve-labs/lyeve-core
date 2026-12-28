@@ -85,6 +85,14 @@ func afterCommit(ctx context.Context, fn func(context.Context)) {
 //     release that fails discards the connection, because a pooled session
 //     keeps its locks.
 //
+// What fn queues with core.AfterCommit runs once the write has let go of its
+// connection, so a query there does not hold one connection while it waits
+// for another. MySQL is the exception, because the session is what holds the
+// lock: it keeps both until that work is over. A query of that work outside a
+// request, or on a detached context, then takes a second connection. As many
+// such writes at once as the pool has connections wait for each other there,
+// so that query needs a deadline of its own.
+//
 // fn's error rolls the transaction back and is returned as it is. fn must not
 // open a transaction of its own: Begin answers ErrNestedWriteLock.
 func SerializeWrite(ctx context.Context, pool DB, key string, fn func(context.Context) error) error {
@@ -121,14 +129,20 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 	if err != nil {
 		return fmt.Errorf("%s: tenant conn: %w", label, err)
 	}
-	sent := sync.OnceFunc(pin.sent)
-	defer sent()
+	var own *sql.Conn
+	letGo := sync.OnceFunc(func() {
+		pin.sent()
+		if own != nil {
+			_ = own.Close()
+		}
+	})
+	defer letGo()
 	if conn == nil {
-		conn, err = pool.Conn(ctx)
+		own, err = pool.Conn(ctx)
 		if err != nil {
 			return fmt.Errorf("%s: conn: %w", label, err)
 		}
-		defer func() { _ = conn.Close() }()
+		conn = own
 	}
 	engine := pool.Engine()
 	dbName := ""
@@ -181,10 +195,12 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 		return fmt.Errorf("%s: commit: %w", label, err)
 	}
 	committed = true
-	// What runs after the commit may borrow the connection, except on MySQL
-	// while its session still holds the lock.
+	// What runs after the commit may query, so the write lets go of its
+	// connection first: a pooled one goes back, and the request's can be
+	// borrowed. On MySQL the session still holds the lock, so a locked write
+	// keeps it until that work is over.
 	if !locked || engine != "mysql" {
-		sent()
+		letGo()
 	}
 	runCommitted(ctx)
 	return nil
