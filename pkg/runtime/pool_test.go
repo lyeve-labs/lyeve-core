@@ -15,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // The pool the engine boots with traces its queries and reads QuerierRO from
@@ -86,17 +87,26 @@ func TestOpenPool_TracesQueriesAndReadsTheReplica(t *testing.T) {
 			// A request pinned to a tenant connection reads that connection
 			// through QuerierRO, so it sees its own write whatever the
 			// replica lags.
-			conn, err := pool.Conn(ctx)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = conn.Close() })
-			pinned := db.WithTenantConn(ctx, conn)
+			const tenant = "acme"
+			var tenancy db.Tenancy
+			switch tc.dialect {
+			case "postgres":
+				tenancy = db.NewPostgresSchemaTenancy(core.TenantIDFromCtx)
+			case "mysql":
+				tenancy = db.NewMySQLDatabaseTenancy(core.TenantIDFromCtx, db.DatabaseNameOf(pool))
+			case "mssql":
+				tenancy = db.NewMSSQLDatabaseTenancy(core.TenantIDFromCtx, db.DatabaseNameOf(pool))
+			}
+			lc := db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+			t.Cleanup(func() { lc.Release(tenant) })
+			pinned := db.WithLazyTenantConn(core.WithTenantID(ctx, tenant), lc)
 			ro, err = pool.QuerierRO(pinned)
 			require.NoError(t, err)
 			require.Equal(t, 1, count(pinned, ro), "a pinned request read the replica")
 
 			// Close shuts the replica pool with the primary's. QuerierRO
 			// pings the replica, so it answers until that pool is closed.
-			require.NoError(t, conn.Close())
+			lc.Release(tenant)
 			require.NoError(t, pool.Close())
 			_, err = pool.QuerierRO(ctx)
 			require.Error(t, err, "the replica pool outlived Close")

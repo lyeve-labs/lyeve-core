@@ -26,9 +26,9 @@ import (
 // database-per-tenant (USE tenant_<slug>).
 //
 // With *sql.DB there is no per-acquire hook, so middleware acquires a
-// *sql.Conn once per request, calls Apply, stows it in ctx via WithTenantConn,
-// and queries through the DB wrapper transparently use that conn (see
-// sqlDB.QueryRow et al.).
+// *sql.Conn at most once per request, calls Apply, holds it on ctx in a
+// LazyTenantConn, and queries through the DB wrapper transparently use that
+// conn (see sqlDB.QueryRow et al.).
 type Tenancy interface {
 	// Apply isolates conn to the tenant identified by ctx, and where no tenant
 	// is identified puts conn back on the engine's own scope. Either way conn
@@ -566,17 +566,11 @@ func (m *MSSQLDatabaseTenancy) useDefaultDB(ctx context.Context, conn *sql.Conn,
 
 // Per-request connection plumbing.
 
-// WithTenantConn returns ctx carrying conn as the per-request tenant-isolated
-// connection. The DB wrapper's QueryRow/Query/Exec/Begin will use this conn
-// instead of pulling fresh ones from the pool, preserving the SET search_path
-// applied by the Tenancy strategy.
-func WithTenantConn(ctx context.Context, conn *sql.Conn) context.Context {
-	return WithLazyTenantConn(ctx, &LazyTenantConn{conn: conn, once: true})
-}
-
-// HoldTenantConn is WithTenantConn for a connection taken from pool that
-// tenancy has scoped to tenant. The context can lend it, as a request's own
-// can, and release resets it and gives it back to the pool.
+// HoldTenantConn returns ctx carrying conn, a connection taken from pool that
+// tenancy has scoped to tenant. The DB wrapper's QueryRow, Query, Exec and
+// Begin run on conn under the returned context rather than on a fresh one from
+// the pool, so they keep the scope tenancy applied. The context can lend conn,
+// as a request's own can, and release resets it and gives it back to the pool.
 func HoldTenantConn(ctx context.Context, pool *sql.DB, tenancy Tenancy, tenant string, conn *sql.Conn) (held context.Context, release func()) {
 	lc := &LazyTenantConn{db: pool, tenancy: tenancy, tenant: tenant, scoped: true, conn: conn, once: true}
 	return WithLazyTenantConn(ctx, lc), func() { lc.Release(tenant) }

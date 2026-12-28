@@ -51,8 +51,8 @@ func TestSysTableReachability_FromTenantScopedConn(t *testing.T) {
 			createTenant(t, ctx, pool, slug)
 			t.Cleanup(func() { dropTenant(t, pool, slug) })
 
-			tctx, conn := acquireTenant(t, ctx, pool, slug)
-			defer conn.Close()
+			tctx, release := acquireTenant(t, ctx, pool, slug)
+			defer release()
 
 			// Plain table position.
 			var n int

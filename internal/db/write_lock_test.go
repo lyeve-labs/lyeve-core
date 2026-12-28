@@ -275,14 +275,14 @@ func TestSerializeWrite_WriteOnTheRequestsConnectionAfterACancelLandsOrIsRefused
 		return c
 	}
 
-	const rounds = 50
+	const rounds, tenant = 50, "acme"
+	tenancy := db.NewMSSQLDatabaseTenancy(core.TenantIDFromCtx, db.DatabaseNameOf(pool))
 	var failed []string
 	refused := 0
 	for i := range rounds {
-		conn, err := pool.Conn(ctx)
-		require.NoError(t, err)
-		wctx, cancel := context.WithCancel(db.WithTenantConn(ctx, conn))
-		err = db.SerializeWrite(wctx, pool, "test.rollback_probe", func(ctx context.Context) error {
+		lc := db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+		wctx, cancel := context.WithCancel(db.WithLazyTenantConn(core.WithTenantID(ctx, tenant), lc))
+		err := db.SerializeWrite(wctx, pool, "test.rollback_probe", func(ctx context.Context) error {
 			if _, err := pool.Exec(ctx, fill); err != nil {
 				return err
 			}
@@ -292,7 +292,7 @@ func TestSerializeWrite_WriteOnTheRequestsConnectionAfterACancelLandsOrIsRefused
 		cancel()
 		require.ErrorIs(t, err, context.Canceled)
 
-		after := db.WithTenantConn(ctx, conn)
+		after := context.WithoutCancel(wctx)
 		followUp, later := -1-i, -1001-i
 		followErr := func() error {
 			_, err := pool.Exec(after, `INSERT INTO rollback_probe (n) VALUES ($1)`, followUp)
@@ -300,7 +300,7 @@ func TestSerializeWrite_WriteOnTheRequestsConnectionAfterACancelLandsOrIsRefused
 		}()
 		// The pool has one connection, so the next write and every read
 		// wait until the request gives it back.
-		_ = conn.Close()
+		lc.Release(tenant)
 		laterErr := db.SerializeWrite(ctx, pool, "test.rollback_probe", func(ctx context.Context) error {
 			_, err := pool.Exec(ctx, `INSERT INTO rollback_probe (n) VALUES ($1)`, later)
 			return err

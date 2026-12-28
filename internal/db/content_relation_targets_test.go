@@ -42,10 +42,10 @@ func newRelationStoreFixture(t *testing.T, pool db.DB) relationStoreFixture {
 		dropTenant(t, pool, slugA)
 		dropTenant(t, pool, slugB)
 	})
-	baseA, connA := acquireTenant(t, ctx, pool, slugA)
-	t.Cleanup(func() { _ = connA.Close() })
-	baseB, connB := acquireTenant(t, ctx, pool, slugB)
-	t.Cleanup(func() { _ = connB.Close() })
+	baseA, releaseA := acquireTenant(t, ctx, pool, slugA)
+	t.Cleanup(releaseA)
+	baseB, releaseB := acquireTenant(t, ctx, pool, slugB)
+	t.Cleanup(releaseB)
 
 	reg := newTestRegistry(t, pool)
 	for _, sc := range []*domain.Schema{

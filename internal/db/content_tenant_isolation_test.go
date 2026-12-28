@@ -53,10 +53,10 @@ func TestContentTenantIsolation_SharedSchemaNameIsolatedRows(t *testing.T) {
 				dropTenant(t, pool, slugB)
 			})
 
-			baseA, connA := acquireTenant(t, ctx, pool, slugA)
-			defer connA.Close()
-			baseB, connB := acquireTenant(t, ctx, pool, slugB)
-			defer connB.Close()
+			baseA, releaseA := acquireTenant(t, ctx, pool, slugA)
+			defer releaseA()
+			baseB, releaseB := acquireTenant(t, ctx, pool, slugB)
+			defer releaseB()
 			ctxA := tenant.WithID(baseA, slugA)
 			ctxB := tenant.WithID(baseB, slugB)
 
@@ -245,10 +245,10 @@ func TestContentTenantIsolation_PivotRowsScopedToTenant(t *testing.T) {
 				dropTenant(t, pool, slugB)
 			})
 
-			baseA, connA := acquireTenant(t, ctx, pool, slugA)
-			defer connA.Close()
-			baseB, connB := acquireTenant(t, ctx, pool, slugB)
-			defer connB.Close()
+			baseA, releaseA := acquireTenant(t, ctx, pool, slugA)
+			defer releaseA()
+			baseB, releaseB := acquireTenant(t, ctx, pool, slugB)
+			defer releaseB()
 			ctxA := tenant.WithID(baseA, slugA)
 			ctxB := tenant.WithID(baseB, slugB)
 

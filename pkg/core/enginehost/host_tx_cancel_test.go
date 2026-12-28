@@ -4,7 +4,6 @@ package enginehost
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // canceledTxRounds is how many transactions each case cancels. Whether the
@@ -75,6 +75,8 @@ func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T
 		return tx.Commit(ctx)
 	}
 
+	const tenant = "acme"
+	tenancy := db.NewMSSQLDatabaseTenancy(core.TenantIDFromCtx, db.DatabaseNameOf(pool))
 	for c, pinned := range []bool{false, true} {
 		name := "pool"
 		if pinned {
@@ -88,12 +90,10 @@ func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T
 			refused := 0
 			for i := range canceledTxRounds {
 				wctx, cancel := context.WithCancel(ctx)
-				var conn *sql.Conn
+				var lc *db.LazyTenantConn
 				if pinned {
-					var err error
-					conn, err = base.Conn(ctx)
-					require.NoError(t, err)
-					wctx = db.WithTenantConn(wctx, conn)
+					lc = db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+					wctx = db.WithLazyTenantConn(core.WithTenantID(wctx, tenant), lc)
 				}
 				tx, err := h.Querier(wctx).Begin(wctx)
 				require.NoError(t, err)
@@ -102,16 +102,16 @@ func TestHostQuerier_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T
 				cancel()
 				_ = tx.Rollback(wctx)
 
-				if conn != nil {
+				if lc != nil {
 					// A write the request makes after its context ended,
 					// on context.WithoutCancel, still runs on its own
 					// connection.
-					after := db.WithTenantConn(ctx, conn)
+					after := context.WithoutCancel(wctx)
 					followUp := -offset - 1 - i
 					_, err := h.Querier(after).Exec(after, `INSERT INTO cancel_probe (n) VALUES ($1)`, followUp)
 					// The pool has one connection, so the row is read after
 					// the request gives it back.
-					_ = conn.Close()
+					lc.Release(tenant)
 					// It may be refused while the rollback is pending,
 					// and must never report success and vanish.
 					switch {
