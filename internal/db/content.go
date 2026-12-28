@@ -721,7 +721,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 			%s
 		) k
 		JOIN %s r ON r.id = k.id AND r.%s
-		ORDER BY %s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder),
+		ORDER BY %s%s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder, q.Sort.pagePlan(d, sc, offset)),
 			args...,
 		)
 		if err != nil {
@@ -743,7 +743,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// closes with an order and a window that keep its one row.
 	count := func(where string) (int, error) {
 		args[1], args[2] = 1, 0
-		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination, args...)
+		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination+q.Sort.freshPlan(d, sc, ""), args...)
 		if err != nil {
 			return 0, fmt.Errorf("content list %s: %w", table, err)
 		}
