@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -21,15 +22,19 @@ func TestRateLimiter_ExactlyAtLimit(t *testing.T) {
 	mustStatus(t, h, ip, http.StatusTooManyRequests, "burst+1 must block")
 }
 
+// The bubble's clock moves only while the test sleeps, so a slow machine cannot
+// let a token refill between two requests that are meant to share a window.
 func TestRateLimiter_BurstWindowRollover(t *testing.T) {
-	rl := RateLimiter(500, 1)
-	h := rl(http.HandlerFunc(okHandler))
-	ip := "10.0.0.2:1234"
-	mustStatus(t, h, ip, http.StatusOK)
-	mustStatus(t, h, ip, http.StatusTooManyRequests)
-	time.Sleep(5 * time.Millisecond) // 500 rps -> 1 token refills in 2 ms
-	mustStatus(t, h, ip, http.StatusOK, "refilled token")
-	mustStatus(t, h, ip, http.StatusTooManyRequests, "token consumed, blocked again")
+	synctest.Test(t, func(t *testing.T) {
+		rl := RateLimiter(500, 1)
+		h := rl(http.HandlerFunc(okHandler))
+		ip := "10.0.0.2:1234"
+		mustStatus(t, h, ip, http.StatusOK)
+		mustStatus(t, h, ip, http.StatusTooManyRequests)
+		time.Sleep(5 * time.Millisecond) // 500 rps -> 1 token refills in 2 ms
+		mustStatus(t, h, ip, http.StatusOK, "refilled token")
+		mustStatus(t, h, ip, http.StatusTooManyRequests, "token consumed, blocked again")
+	})
 }
 
 func TestPublicEndpointRateLimiter_PerEndpointVsGlobal(t *testing.T) {
