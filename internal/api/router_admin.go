@@ -38,7 +38,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	// Built-in middleware (rate limiter, response time, etc.). The caller's
 	// address is resolved ahead of it, so the per-address limiter and the IP
 	// allowlist see the client rather than the proxy in front of the engine.
-	applyBuiltinMiddleware(r, cfg, withBodyLimits(pluginBodyOverrides(o.declaredRouteSets()), engineBodyLimits),
+	applyBuiltinMiddleware(r, cfg, withBodyLimits(pluginBodyOverrides(o.declaredRouteSets(), cfg.MaxBodyBytes), engineBodyLimits),
 		apimw.CSPNonce(), apimw.SecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))

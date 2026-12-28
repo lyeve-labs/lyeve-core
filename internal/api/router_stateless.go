@@ -79,7 +79,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 
 	r := chi.NewRouter()
 	applyAccessLogging(r, "cms-api")
-	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets()),
+	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets(), cfg.MaxBodyBytes),
 		apimw.APISecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))

@@ -164,10 +164,11 @@ type RouteDecl struct {
 	// A route that carries a file rather than a document has to say so: the
 	// engine's body guards are mounted ahead of the handler, so a limit the
 	// handler enforces on its own is only ever the smaller of the two, and a
-	// plugin publishing a size it cannot receive is publishing a fiction. Only
-	// a literal pattern may declare one: the outermost guard runs before
-	// routing and matches paths, so a limit on a pattern holding {id} is
-	// logged and ignored rather than half-applied.
+	// plugin publishing a size it cannot receive is publishing a fiction. On a
+	// literal pattern the limit may pass MAX_BODY_BYTES, the engine's global
+	// limit. On a pattern holding {id} it holds up to MAX_BODY_BYTES and no
+	// further, because the global guard runs before routing and matches paths.
+	// The engine logs a declaration it cuts short.
 	MaxBodyBytes int64
 
 	// MediaTypes lists the request body media types this route accepts beyond

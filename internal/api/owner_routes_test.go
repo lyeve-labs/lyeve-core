@@ -113,7 +113,7 @@ func TestOwnerRoutes_AreReadForTheirDeclaredPolicy(t *testing.T) {
 	o := applyRouterOptions(opts)
 	table, _ := publicRateLimitTable(o)
 	assert.Equal(t, apimw.PublicRateLimitConfig{Rate: 1, Burst: 2}, table["POST:/api/admin/keeper/ping"])
-	assert.Equal(t, int64(4<<20), pluginBodyOverrides(o.declaredRouteSets())[apimw.BodyLimitKey(http.MethodPost, "/api/admin/keeper/ping")])
+	assert.Equal(t, int64(4<<20), pluginBodyOverrides(o.declaredRouteSets(), 10<<20)[apimw.BodyLimitKey(http.MethodPost, "/api/admin/keeper/ping")])
 
 	reg, err := buildAdminGrantRegistry(nil, o.ownerRoutes)
 	require.NoError(t, err)

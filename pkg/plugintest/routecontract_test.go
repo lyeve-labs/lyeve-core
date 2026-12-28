@@ -27,6 +27,7 @@ func good() []core.RouteDecl {
 	return []core.RouteDecl{
 		{Method: "GET", Pattern: "/api/admin/probe", Handler: ok, Group: core.GroupAdmin},
 		{Method: "POST", Pattern: "/api/admin/probe", Handler: ok, Group: core.GroupAdmin, MaxBodyBytes: 1 << 20},
+		{Method: "PUT", Pattern: "/api/admin/probe/{id}", Handler: ok, Group: core.GroupAdmin, MaxBodyBytes: 10 << 20},
 		{Method: "GET", Pattern: "/api/admin/probe/{id}", Handler: ok, Group: core.GroupAuth, Doc: &core.RouteDoc{
 			Summary:            "Read one probe",
 			Params:             []core.RouteParam{{Name: "id", In: "path", Format: "uuid"}, {Name: "expand", In: "query", Type: "boolean"}},
@@ -58,7 +59,7 @@ func TestAssertRouteContract_EachRuleFires(t *testing.T) {
 		{"relative pattern", core.RouteDecl{Method: "GET", Pattern: "api/x", Handler: ok, Group: core.GroupAdmin}, "does not start with /"},
 		{"empty segment", core.RouteDecl{Method: "GET", Pattern: "/api//x", Handler: ok, Group: core.GroupAdmin}, "empty segment"},
 		{"unbalanced braces", core.RouteDecl{Method: "GET", Pattern: "/api/{id", Handler: ok, Group: core.GroupAdmin}, "braces are unbalanced"},
-		{"limit on a parameter", core.RouteDecl{Method: "PUT", Pattern: "/api/x/{id}", Handler: ok, Group: core.GroupAdmin, MaxBodyBytes: 1 << 20}, "the limit is ignored"},
+		{"limit on a parameter", core.RouteDecl{Method: "PUT", Pattern: "/api/x/{id}", Handler: ok, Group: core.GroupAdmin, MaxBodyBytes: 10<<20 + 1}, "over the engine's global limit"},
 		{"self-scoping off public", core.RouteDecl{Method: "GET", Pattern: "/api/x", Handler: ok, Group: core.GroupAuth, SelfScoping: true}, "only relaxes the public-route Host rule"},
 		{"tenant named off a self-scoping route", core.RouteDecl{Method: "GET", Pattern: "/api/v1/x/{id}", Handler: ok, Group: core.GroupPublic, TenantOf: func(*http.Request) (string, error) { return "", nil }}, "declares TenantOf outside"},
 		{"tenant named outside /api/v1", core.RouteDecl{Method: "GET", Pattern: "/api/x/{id}", Handler: ok, Group: core.GroupPublic, SelfScoping: true, TenantOf: func(*http.Request) (string, error) { return "", nil }}, "declares TenantOf outside"},

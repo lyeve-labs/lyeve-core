@@ -38,7 +38,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// Built-in middleware (rate limiter, response time, etc.). The caller's
 	// address is resolved ahead of it, so the per-address limiter and the IP
 	// allowlist see the client rather than the proxy in front of the engine.
-	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets()),
+	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets(), cfg.MaxBodyBytes),
 		apimw.APISecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))
