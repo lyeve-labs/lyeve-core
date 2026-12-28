@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -235,13 +236,13 @@ func TestSafeSlugRe_UnderscoreOnlyRejected(t *testing.T) {
 	}
 }
 
-// TestTenantConn_WithValueAfterApply verifies that WithTenantConn -> TenantConn
+// TestTenantConn_WithValueAfterApply verifies that HoldTenantConn -> TenantConn
 // round-trips correctly with a concrete *sql.Conn pointer.
 func TestTenantConn_WithValueAfterApply(t *testing.T) {
-	// nil conn pointer is still round-trippable via the context key.
-	ctx := WithTenantConn(context.Background(), nil)
-	if TenantConn(ctx) != nil {
-		t.Error("TenantConn(WithTenantConn(nil)) should return nil")
+	conn := new(sql.Conn)
+	ctx, _ := HoldTenantConn(context.Background(), nil, &noopTenancy{}, "acme", conn)
+	if got := TenantConn(ctx); got != conn {
+		t.Errorf("TenantConn = %p, want the held conn %p", got, conn)
 	}
 }
 

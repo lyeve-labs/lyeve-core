@@ -75,9 +75,9 @@ func TestPostgresTenancy_ApplyAndReset(t *testing.T) {
 	}
 }
 
-// TestPostgresTenancy_RequestIsolation verifies that the WithTenantConn
-// ctx plumbing works: a query through the pool wrapper sees the tenant-
-// scoped connection and its search_path.
+// TestPostgresTenancy_RequestIsolation verifies that a request's lazy pin
+// works: a query through the pool wrapper sees the tenant-scoped connection
+// and its search_path.
 func TestPostgresTenancy_RequestIsolation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -105,18 +105,9 @@ func TestPostgresTenancy_RequestIsolation(t *testing.T) {
 	tenancy := db.NewPostgresSchemaTenancy(func(ctx context.Context) string {
 		return slug
 	})
-	conn, err := pool.Conn(ctx)
-	if err != nil {
-		t.Fatalf("acquire conn: %v", err)
-	}
-	defer conn.Close()
-
-	if err := tenancy.Apply(ctx, conn); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-
-	// Stow the tenant conn on ctx: same as middleware.
-	ctx = db.WithTenantConn(ctx, conn)
+	lc := db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+	defer lc.Release(slug)
+	ctx = db.WithLazyTenantConn(ctx, lc)
 
 	// Insert into the tenant-scoped table via the pool (which routes
 	// through TenantConn).
@@ -245,17 +236,10 @@ func TestMySQLTenancy_RequestIsolation(t *testing.T) {
 
 	tenancy := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string {
 		return slug
-	}, "lyeve_test")
-	conn, err := pool.Conn(ctx)
-	if err != nil {
-		t.Fatalf("acquire conn: %v", err)
-	}
-	defer conn.Close()
-
-	if err := tenancy.Apply(ctx, conn); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	ctx = db.WithTenantConn(ctx, conn)
+	}, db.DatabaseNameOf(pool))
+	lc := db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+	defer lc.Release(slug)
+	ctx = db.WithLazyTenantConn(ctx, lc)
 
 	// Insert into the tenant-scoped table (no schema prefix needed).
 	_, err = pool.Exec(ctx, `INSERT INTO demo (val) VALUES ($1)`, "hello-mysql-tenant")
@@ -377,17 +361,10 @@ func TestMSSQLTenancy_RequestIsolation(t *testing.T) {
 
 	tenancy := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string {
 		return slug
-	}, "master")
-	conn, err := pool.Conn(ctx)
-	if err != nil {
-		t.Fatalf("acquire conn: %v", err)
-	}
-	defer conn.Close()
-
-	if err := tenancy.Apply(ctx, conn); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	ctx = db.WithTenantConn(ctx, conn)
+	}, db.DatabaseNameOf(pool))
+	lc := db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+	defer lc.Release(slug)
+	ctx = db.WithLazyTenantConn(ctx, lc)
 
 	// Insert into the tenant-scoped table.
 	_, err = pool.Exec(ctx, `INSERT INTO demo (val) VALUES ($1)`, "hello-mssql-tenant")
@@ -462,7 +439,7 @@ func TestPostgresTenancy_Lifecycle(t *testing.T) {
 	if err := tenancy.Apply(ctx, conn); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	tenantCtx := db.WithTenantConn(ctx, conn)
+	tenantCtx, release := db.HoldTenantConn(ctx, pool.SQLDB(), tenancy, slug, conn)
 
 	_, err = pool.Exec(tenantCtx, "INSERT INTO widgets (name) VALUES ($1)", "gizmo")
 	if err != nil {
@@ -497,9 +474,7 @@ func TestPostgresTenancy_Lifecycle(t *testing.T) {
 	// that the tenant-scoped connection sees it by default.
 
 	// 5. Reset and drop schema
-	if err := tenancy.Reset(ctx, conn); err != nil {
-		t.Logf("Reset (warning): %v", err)
-	}
+	release()
 	_, err = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 	if err != nil {
 		t.Fatalf("drop tenant schema: %v", err)
@@ -547,7 +522,7 @@ func TestMySQLTenancy_Lifecycle(t *testing.T) {
 	}
 
 	// 3. Apply tenancy and insert data
-	tenancy := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string { return slug }, "lyeve_test")
+	tenancy := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string { return slug }, db.DatabaseNameOf(pool))
 	conn, err := pool.Conn(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn: %v", err)
@@ -557,7 +532,7 @@ func TestMySQLTenancy_Lifecycle(t *testing.T) {
 	if err := tenancy.Apply(ctx, conn); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	tenantCtx := db.WithTenantConn(ctx, conn)
+	tenantCtx, release := db.HoldTenantConn(ctx, pool.SQLDB(), tenancy, slug, conn)
 
 	_, err = pool.Exec(tenantCtx, "INSERT INTO widgets (name) VALUES ($1)", "gizmo")
 	if err != nil {
@@ -590,9 +565,7 @@ func TestMySQLTenancy_Lifecycle(t *testing.T) {
 	}
 
 	// 5. Reset and drop database
-	if err := tenancy.Reset(ctx, conn); err != nil {
-		t.Logf("Reset (warning): %v", err)
-	}
+	release()
 	_, err = pool.Exec(context.Background(), "DROP DATABASE IF EXISTS `"+dbName+"`")
 	if err != nil {
 		t.Fatalf("drop tenant database: %v", err)
@@ -640,7 +613,7 @@ func TestMSSQLTenancy_Lifecycle(t *testing.T) {
 	}
 
 	// 3. Apply tenancy and insert data
-	tenancy := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string { return slug }, "master")
+	tenancy := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string { return slug }, db.DatabaseNameOf(pool))
 	conn, err := pool.Conn(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn: %v", err)
@@ -650,7 +623,7 @@ func TestMSSQLTenancy_Lifecycle(t *testing.T) {
 	if err := tenancy.Apply(ctx, conn); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	tenantCtx := db.WithTenantConn(ctx, conn)
+	tenantCtx, release := db.HoldTenantConn(ctx, pool.SQLDB(), tenancy, slug, conn)
 
 	_, err = pool.Exec(tenantCtx, "INSERT INTO widgets (name) VALUES ($1)", "gizmo")
 	if err != nil {
@@ -683,9 +656,7 @@ func TestMSSQLTenancy_Lifecycle(t *testing.T) {
 	}
 
 	// 5. Reset and drop database
-	if err := tenancy.Reset(ctx, conn); err != nil {
-		t.Logf("Reset (warning): %v", err)
-	}
+	release()
 	// Must switch away from the tenant DB before dropping it.
 	_, _ = pool.Exec(context.Background(), "USE [master]")
 	_, err = pool.Exec(context.Background(), "DROP DATABASE IF EXISTS ["+dbName+"]")
@@ -1388,7 +1359,8 @@ func TestPostgresTenancy_DualTenantIsolation(t *testing.T) {
 	if err := tenancyA.Apply(ctx, connA); err != nil {
 		t.Fatalf("Apply tenant A: %v", err)
 	}
-	ctxA := db.WithTenantConn(ctx, connA)
+	ctxA, releaseA := db.HoldTenantConn(ctx, pool.SQLDB(), tenancyA, slugA, connA)
+	defer releaseA()
 
 	// Tenant B connection.
 	tenancyB := db.NewPostgresSchemaTenancy(func(ctx context.Context) string { return slugB })
@@ -1400,7 +1372,8 @@ func TestPostgresTenancy_DualTenantIsolation(t *testing.T) {
 	if err := tenancyB.Apply(ctx, connB); err != nil {
 		t.Fatalf("Apply tenant B: %v", err)
 	}
-	ctxB := db.WithTenantConn(ctx, connB)
+	ctxB, releaseB := db.HoldTenantConn(ctx, pool.SQLDB(), tenancyB, slugB, connB)
+	defer releaseB()
 
 	// Insert data into each tenant's scope.
 	_, err = pool.Exec(ctxA, "INSERT INTO items (label) VALUES ($1)", "data_a")
@@ -1490,7 +1463,7 @@ func TestMySQLTenancy_DualTenantIsolation(t *testing.T) {
 	})
 
 	// Tenant A
-	tenancyA := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string { return slugA }, "lyeve_test")
+	tenancyA := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string { return slugA }, db.DatabaseNameOf(pool))
 	connA, err := pool.Conn(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn A: %v", err)
@@ -1499,10 +1472,11 @@ func TestMySQLTenancy_DualTenantIsolation(t *testing.T) {
 	if err := tenancyA.Apply(ctx, connA); err != nil {
 		t.Fatalf("Apply tenant A: %v", err)
 	}
-	ctxA := db.WithTenantConn(ctx, connA)
+	ctxA, releaseA := db.HoldTenantConn(ctx, pool.SQLDB(), tenancyA, slugA, connA)
+	defer releaseA()
 
 	// Tenant B
-	tenancyB := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string { return slugB }, "lyeve_test")
+	tenancyB := db.NewMySQLDatabaseTenancy(func(ctx context.Context) string { return slugB }, db.DatabaseNameOf(pool))
 	connB, err := pool.Conn(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn B: %v", err)
@@ -1511,7 +1485,8 @@ func TestMySQLTenancy_DualTenantIsolation(t *testing.T) {
 	if err := tenancyB.Apply(ctx, connB); err != nil {
 		t.Fatalf("Apply tenant B: %v", err)
 	}
-	ctxB := db.WithTenantConn(ctx, connB)
+	ctxB, releaseB := db.HoldTenantConn(ctx, pool.SQLDB(), tenancyB, slugB, connB)
+	defer releaseB()
 
 	_, err = pool.Exec(ctxA, "INSERT INTO items (label) VALUES ($1)", "data_a")
 	if err != nil {
@@ -1582,7 +1557,7 @@ func TestMSSQLTenancy_DualTenantIsolation(t *testing.T) {
 		}
 	}
 	// Tenant A
-	tenancyA := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string { return slugA }, "master")
+	tenancyA := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string { return slugA }, db.DatabaseNameOf(pool))
 	connA, err := pool.Conn(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn A: %v", err)
@@ -1591,10 +1566,11 @@ func TestMSSQLTenancy_DualTenantIsolation(t *testing.T) {
 		connA.Close()
 		t.Fatalf("Apply tenant A: %v", err)
 	}
-	ctxA := db.WithTenantConn(ctx, connA)
+	ctxA, releaseA := db.HoldTenantConn(ctx, pool.SQLDB(), tenancyA, slugA, connA)
+	defer releaseA()
 
 	// Tenant B
-	tenancyB := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string { return slugB }, "master")
+	tenancyB := db.NewMSSQLDatabaseTenancy(func(ctx context.Context) string { return slugB }, db.DatabaseNameOf(pool))
 	connB, err := pool.Conn(ctx)
 	if err != nil {
 		connA.Close()
@@ -1605,12 +1581,12 @@ func TestMSSQLTenancy_DualTenantIsolation(t *testing.T) {
 		connB.Close()
 		t.Fatalf("Apply tenant B: %v", err)
 	}
-	ctxB := db.WithTenantConn(ctx, connB)
+	ctxB, releaseB := db.HoldTenantConn(ctx, pool.SQLDB(), tenancyB, slugB, connB)
+	defer releaseB()
 
-	// Close conns before cleanup (MSSQL driver can hang if conns are open during teardown).
+	// The deferred releases close both conns before this runs (the MSSQL
+	// driver can hang if conns are open during teardown).
 	t.Cleanup(func() {
-		connA.Close()
-		connB.Close()
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		pool.Exec(cleanCtx, "USE [master]")

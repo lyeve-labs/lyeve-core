@@ -49,7 +49,7 @@ func TestMySQLTenancy_TenantWithoutADatabaseRunsOnTheEngineDatabase(t *testing.T
 		t.Errorf("DATABASE() = %q, want the engine's own %q", current, engineDB)
 	}
 
-	assertReachesCatalog(t, pool, conn)
+	assertReachesCatalog(t, pool, tenancy, slug, conn)
 }
 
 func TestMSSQLTenancy_TenantWithoutADatabaseRunsOnTheEngineDatabase(t *testing.T) {
@@ -82,7 +82,7 @@ func TestMSSQLTenancy_TenantWithoutADatabaseRunsOnTheEngineDatabase(t *testing.T
 		t.Errorf("DB_NAME() = %q, want the engine's own %q", current, engineDB)
 	}
 
-	assertReachesCatalog(t, pool, conn)
+	assertReachesCatalog(t, pool, tenancy, slug, conn)
 }
 
 // The failed USE must leave the connection usable. A driver that poisoned the
@@ -231,9 +231,10 @@ func TestMySQLTenancy_MissingDatabaseIsAskedAboutOnce(t *testing.T) {
 // wrapper on a tenant-scoped connection. It is the whole point of the
 // fall-back: a request for a tenant with no database of its own still reaches
 // the catalog, which is where its rows are.
-func assertReachesCatalog(t *testing.T, pool db.DB, conn *sql.Conn) {
+func assertReachesCatalog(t *testing.T, pool db.DB, tenancy db.Tenancy, slug string, conn *sql.Conn) {
 	t.Helper()
-	ctx := db.WithTenantConn(context.Background(), conn)
+	ctx, release := db.HoldTenantConn(context.Background(), pool.SQLDB(), tenancy, slug, conn)
+	defer release()
 	row, err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM sys_users")
 	if err != nil {
 		t.Fatalf("QueryRow on a tenant-scoped conn: %v", err)

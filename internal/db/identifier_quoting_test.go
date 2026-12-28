@@ -184,10 +184,10 @@ func TestSafeSlugRe_NullAndControlCharacters(t *testing.T) {
 	}
 }
 
-// WithTenantConn / TenantConn: nil and typed-nil
+// HoldTenantConn / TenantConn: nil and typed-nil
 
-func TestWithTenantConn_NilPointer(t *testing.T) {
-	ctx := WithTenantConn(context.Background(), nil)
+func TestHoldTenantConn_NilPointer(t *testing.T) {
+	ctx, _ := HoldTenantConn(context.Background(), nil, &noopTenancy{}, "acme", nil)
 	if TenantConn(ctx) != nil {
 		t.Error("TenantConn with nil pointer should return nil")
 	}
