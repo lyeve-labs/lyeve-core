@@ -7,6 +7,8 @@ import "github.com/lyeve-labs/lyeve-core/pkg/core"
 // detects it after Start() and serves it via
 // GET /api/admin/plugins/{name}/schema so the admin dashboard can auto-
 // generate configuration forms without hard-coding plugin knowledge.
+// GET /api/admin/config carries each property's description and default beside
+// the setting it names.
 type ConfigSchemaProvider interface {
 	core.Plugin
 

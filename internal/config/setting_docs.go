@@ -9,7 +9,7 @@ type SettingDoc struct {
 // settingDocs describes the engine's own settings, keyed by the environment
 // name every layer resolves to. The configuration endpoint returns the entry
 // with each setting so an operator reads what a key does where they change
-// it. A key with no entry, such as one a plugin reads, is reported without one.
+// it. A plugin describes the keys it reads in its configuration schema.
 var settingDocs = map[string]SettingDoc{
 	"ADMIN_LISTEN_ADDR":          {Description: "Bind address for the Admin API.", Default: "Default port 3001"},
 	"API_LISTEN_ADDR":            {Description: "Bind address for the Content API.", Default: "Default port 3002"},

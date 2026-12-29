@@ -68,7 +68,7 @@ func TestConfigSave_IsAuditedWithCredentialsMasked(t *testing.T) {
 	withResolver(t, map[string]config.FileValue{})
 	store := configStore(t)
 	g := newConfigWriteRig(t)
-	save := configSaveHandler(store, nil, auditOnlyHost{})
+	save := configSaveHandler(store, nil, nil, auditOnlyHost{})
 
 	g.send(save, http.MethodPut, "/api/admin/config", `{"values":{"provider_api_key":"sk-live-do-not-disclose"}}`, "")
 	e := g.last("config.update")

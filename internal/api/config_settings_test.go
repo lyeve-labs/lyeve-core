@@ -39,7 +39,7 @@ func saveSettings(t *testing.T, store *db.PluginConfigStore, body string) (*http
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(body))
 	req = req.WithContext(core.WithTenantID(req.Context(), "default"))
-	configSaveHandler(store, nil, nil).ServeHTTP(rec, req)
+	configSaveHandler(store, nil, nil, nil).ServeHTTP(rec, req)
 
 	var out configSaveResponse
 	if rec.Body.Len() > 0 {
@@ -176,13 +176,64 @@ func TestConfigSave_WithoutAStoreIsUnavailable(t *testing.T) {
 // A setting the engine describes carries its description and default, so the
 // page that edits it says what it does. One it does not describe carries none.
 func TestSettingResponse_CarriesTheSettingsDescription(t *testing.T) {
-	got := settingResponse(config.Resolution{Key: "JWT_EXPIRY_SECS", Value: "900", From: config.SourceEnv})
+	got := settingResponse(config.Resolution{Key: "JWT_EXPIRY_SECS", Value: "900", From: config.SourceEnv}, nil)
 	assert.Contains(t, got.Description, "Access token lifetime")
 	assert.Equal(t, "900 (15 minutes)", got.Default)
 
-	got = settingResponse(config.Resolution{Key: "SOME_PLUGIN_KEY", Value: "x", From: config.SourceAdmin})
+	got = settingResponse(config.Resolution{Key: "SOME_PLUGIN_KEY", Value: "x", From: config.SourceAdmin}, nil)
 	assert.Empty(t, got.Description)
 	assert.Empty(t, got.Default)
+}
+
+// The list and a save's answer describe a setting a running plugin declares.
+// The engine's own words stand for a key it describes itself.
+func TestConfigSettings_CarryWhatARunningPluginDeclares(t *testing.T) {
+	withResolver(t, nil)
+	config.ActiveResolver().SetAdminLayer(map[string]string{})
+	for _, key := range []string{"example_mode", "EXAMPLE_LIMIT", "EXAMPLE_PLAIN", "JWT_EXPIRY_SECS"} {
+		config.ActiveResolver().Get(key)
+	}
+	store := configStore(t)
+	schemas := schemaFor{
+		"empty": nil,
+		"example": {"type": "object", "properties": map[string]any{
+			"example_mode":    map[string]any{"description": "How the example runs.", "default": "batch"},
+			"example.limit":   map[string]any{"description": "How many at once.", "default": float64(1000000)},
+			"example_plain":   map[string]any{"type": "string"},
+			"example_broken":  "not a property",
+			"jwt_expiry_secs": map[string]any{"description": "Not the plugin's to describe.", "default": "1"},
+		}},
+	}
+
+	rec := httptest.NewRecorder()
+	configProvenanceHandler(schemas).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listed configProvenanceResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	byKey := map[string]configSettingResponse{}
+	for _, s := range listed.Settings {
+		byKey[s.Key] = s
+	}
+	assert.Equal(t, "How the example runs.", byKey["EXAMPLE_MODE"].Description)
+	assert.Equal(t, "batch", byKey["EXAMPLE_MODE"].Default)
+	assert.Equal(t, "How many at once.", byKey["EXAMPLE_LIMIT"].Description)
+	assert.Equal(t, "1000000", byKey["EXAMPLE_LIMIT"].Default)
+	assert.Empty(t, byKey["EXAMPLE_PLAIN"].Description)
+	assert.Empty(t, byKey["EXAMPLE_PLAIN"].Default)
+	assert.Contains(t, byKey["JWT_EXPIRY_SECS"].Description, "Access token lifetime")
+	assert.Equal(t, "900 (15 minutes)", byKey["JWT_EXPIRY_SECS"].Default)
+	assert.NotContains(t, byKey, "EXAMPLE_BROKEN", "a declared key nothing reads gets no row here")
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"values":{"example_mode":"single"}}`))
+	req = req.WithContext(core.WithTenantID(req.Context(), "default"))
+	configSaveHandler(store, schemas, nil, nil).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var saved configSaveResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &saved))
+	require.Len(t, saved.Saved, 1)
+	assert.Equal(t, "single", saved.Saved[0].Value)
+	assert.Equal(t, "How the example runs.", saved.Saved[0].Description)
 }
 
 func TestConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
@@ -241,7 +292,7 @@ func TestConfigProvenance_ListsAnUnsetSettingTheFirstSaveFills(t *testing.T) {
 func readProvenance(t *testing.T) map[string]configSettingResponse {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	configProvenanceHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	configProvenanceHandler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var out configProvenanceResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
@@ -255,6 +306,14 @@ func readProvenance(t *testing.T) map[string]configSettingResponse {
 type schemaFor map[string]map[string]any
 
 func (s schemaFor) PluginSchema(name string) map[string]any { return s[name] }
+
+func (s schemaFor) PluginSchemas() []map[string]any {
+	out := make([]map[string]any, 0, len(s))
+	for _, schema := range s {
+		out = append(out, schema)
+	}
+	return out
+}
 
 func TestPluginConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
 	withResolver(t, nil)
