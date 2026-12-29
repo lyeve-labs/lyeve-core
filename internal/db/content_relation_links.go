@@ -315,8 +315,8 @@ func (s *ContentStore) inverseIDs(ctx context.Context, id uuid.UUID, v inverseVa
 	engine := s.pool.Engine()
 	d := dialect.Must(engine)
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(
-		`SELECT r.id FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC %s`,
-		v.table, d.QuoteIdentifier(v.key), where, dialect.LimitOffset(d, limit, 0)), append([]any{id, tenant.ID(ctx)}, bound...)...)
+		`SELECT r.id FROM %s r WHERE r.%s = $1 AND r.tenant_id = $2%s ORDER BY r.created_at DESC, r.id DESC %s%s`,
+		v.table, d.QuoteIdentifier(v.key), where, dialect.LimitOffset(d, limit, 0), relatedPlan(engine)), append([]any{id, tenant.ID(ctx)}, bound...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read %s of %s: %w", v.field.Name, id, err)
 	}

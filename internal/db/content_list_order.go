@@ -127,6 +127,17 @@ func ownPlan(engine, more string) string {
 // sort with no index does read every row, and one core made it 6 times slower.
 const onOneCore = ", MAXDOP 1"
 
+// relatedPlan answers the hint a read of the entries related to one entry or
+// to a batch of them ends with. The plan SQL Server kept for an entry with
+// many links walks the related table in the list's order, and the one it kept
+// for an entry with few looks each link up by key. At 400,000 rows a page
+// took 1.7 s on either's plan for the other, and 5 to 8 ms on its own. A batch
+// for an entry with 200,000 links took 2 to 7 s on every core and 0.1 s on
+// one.
+func relatedPlan(engine string) string {
+	return ownPlan(engine, onOneCore)
+}
+
 // planOffset is the largest offset a page's plan is compiled for on SQL
 // Server. Compiled for its true offset, a page at 10,000 sorted the whole
 // table in 1.2 s, where the walk takes 50 ms. Compiled for offset 0, a value
