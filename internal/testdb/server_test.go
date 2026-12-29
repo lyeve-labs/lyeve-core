@@ -238,14 +238,14 @@ func TestSweep_DropsWhatEndedRunsLeft(t *testing.T) {
 			admin, err := sql.Open(c.own.driver, c.own.adminDSN(addr))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = admin.Close() })
-			gone := []string{ended.dbName(c.prefix), ended.dbName(c.prefix)}
+			gone := []string{ended.dbName(c.prefix), ended.dbName(c.prefix), ended.dbName("tenant_test_acme")}
 			if c.own.dialect == "postgres" {
 				gone = append(gone, "pgtpl_dead0001")
 			}
 			kept := []string{
 				live.dbName(c.prefix),
 				c.prefix + "_1", c.prefix + "_dead0001", c.prefix + "_dead0001_1_copy",
-				"my_" + c.prefix + "_dead0001_1", "tenant_dead0001_1",
+				"my_" + c.prefix + "_dead0001_1", "tenant_dead0001_1", "tenant_acme_dead0001",
 			}
 			for _, name := range append(slices.Clone(gone), kept...) {
 				_, err := admin.ExecContext(ctx, "CREATE DATABASE "+name)

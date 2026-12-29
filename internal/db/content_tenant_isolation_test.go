@@ -43,8 +43,8 @@ func TestContentTenantIsolation_SharedSchemaNameIsolatedRows(t *testing.T) {
 			pool := d.pool(t)
 			ctx := context.Background()
 
-			slugA := fmt.Sprintf("ct_a_%d", time.Now().UnixNano()%100000)
-			slugB := fmt.Sprintf("ct_b_%d", time.Now().UnixNano()%100000)
+			slugA := testdb.Tenant("ct_a")
+			slugB := testdb.Tenant("ct_b")
 			for _, s := range []string{slugA, slugB} {
 				createTenant(t, ctx, pool, s)
 			}
@@ -235,8 +235,8 @@ func TestContentTenantIsolation_PivotRowsScopedToTenant(t *testing.T) {
 			pool := d.pool(t)
 			ctx := context.Background()
 
-			slugA := fmt.Sprintf("ctp_a_%d", time.Now().UnixNano()%100000)
-			slugB := fmt.Sprintf("ctp_b_%d", time.Now().UnixNano()%100000)
+			slugA := testdb.Tenant("ctp_a")
+			slugB := testdb.Tenant("ctp_b")
 			for _, s := range []string{slugA, slugB} {
 				createTenant(t, ctx, pool, s)
 			}

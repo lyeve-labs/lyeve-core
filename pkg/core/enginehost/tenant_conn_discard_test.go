@@ -6,10 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -50,7 +48,7 @@ func TestAcquireTenantConn_FailedResetDiscardsTheConnection(t *testing.T) {
 	pool := testdb.Postgres(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("eh_reset_%d", time.Now().UnixNano()%100000)
+	slug := testdb.Tenant("eh_reset")
 	schema := "tenant_" + slug
 
 	if _, err := pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+schema); err != nil {

@@ -4,11 +4,9 @@ package middleware_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -33,7 +31,7 @@ func TestTenancyConn_Postgres_Isolation(t *testing.T) {
 	pool := testdb.Postgres(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("mw_pg_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mw_pg")
 	schema := "tenant_" + slug
 
 	// Provision tenant schema + table.
@@ -109,7 +107,7 @@ func TestTenancyConn_MySQL_Isolation(t *testing.T) {
 	pool := testdb.MySQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("mw_my_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mw_my")
 	dbName := "tenant_" + slug
 
 	// Provision tenant database + table.
@@ -181,11 +179,11 @@ func TestTenancyConn_MSSQL_Isolation(t *testing.T) {
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("mw_ms_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mw_ms")
 	dbName := "tenant_" + slug
 
 	// Provision tenant database + table.
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbName)
 	if err != nil {
 		t.Fatalf("create database: %v", err)
 	}

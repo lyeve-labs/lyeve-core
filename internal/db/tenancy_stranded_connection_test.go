@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
@@ -60,9 +59,9 @@ func TestMySQLTenancy_ADroppedTenantDatabaseDoesNotStrandTheNextRequest(t *testi
 		{name: "dropped from another connection", sameConn: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			slug := fmt.Sprintf("strand_%d", time.Now().UnixNano()%100000)
+			slug := testdb.Tenant("strand")
 			tenantDB := "tenant_" + slug
-			if _, err := pool.Exec(ctx, "CREATE DATABASE `"+tenantDB+"`"); err != nil {
+			if err := testdb.CreateDatabase(ctx, pool, tenantDB); err != nil {
 				t.Fatalf("create tenant database: %v", err)
 			}
 			t.Cleanup(func() {
@@ -144,7 +143,6 @@ func TestDatabaseTenancy_ApplyRepinsAConnectionLeftOnAnotherTenant(t *testing.T)
 		engine      string
 		pool        func(*testing.T) db.DB
 		tenancy     func(func(context.Context) string, string) db.Tenancy
-		createDB    string
 		dropDB      string
 		createProbe string
 		whichDB     string
@@ -153,16 +151,14 @@ func TestDatabaseTenancy_ApplyRepinsAConnectionLeftOnAnotherTenant(t *testing.T)
 			engine:      "mysql",
 			pool:        testdb.MySQL,
 			tenancy:     db.NewMySQLDatabaseTenancy,
-			createDB:    "CREATE DATABASE `tenant_%[1]s`",
 			dropDB:      "DROP DATABASE IF EXISTS `tenant_%[1]s`",
 			createProbe: "CREATE TABLE %[1]s.tenancy_probe (owner VARCHAR(64))",
 			whichDB:     "SELECT DATABASE()",
 		},
 		{
-			engine:   "mssql",
-			pool:     testdb.MSSQL,
-			tenancy:  db.NewMSSQLDatabaseTenancy,
-			createDB: "CREATE DATABASE [tenant_%[1]s]",
+			engine:  "mssql",
+			pool:    testdb.MSSQL,
+			tenancy: db.NewMSSQLDatabaseTenancy,
 			dropDB: "IF DB_ID(N'tenant_%[1]s') IS NOT NULL BEGIN " +
 				"ALTER DATABASE [tenant_%[1]s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE " +
 				"DROP DATABASE [tenant_%[1]s] END",
@@ -179,8 +175,8 @@ func TestDatabaseTenancy_ApplyRepinsAConnectionLeftOnAnotherTenant(t *testing.T)
 				t.Fatal("pool did not report its own database name")
 			}
 
-			slug := fmt.Sprintf("repin_%d", time.Now().UnixNano()%100000)
-			if _, err := pool.Exec(ctx, fmt.Sprintf(tc.createDB, slug)); err != nil {
+			slug := testdb.Tenant("repin")
+			if err := testdb.CreateDatabase(ctx, pool, "tenant_"+slug); err != nil {
 				t.Fatalf("create tenant database: %v", err)
 			}
 			t.Cleanup(func() {

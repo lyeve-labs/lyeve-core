@@ -5,9 +5,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
@@ -152,7 +150,7 @@ func TestMSSQLTenancy_ExistingTenantDatabaseIsUsed(t *testing.T) {
 	slug := uniqueSlug("provisioned")
 	name := "tenant_" + slug
 
-	if _, err := pool.Exec(ctx, "IF DB_ID(N'"+name+"') IS NULL CREATE DATABASE ["+name+"]"); err != nil {
+	if err := testdb.CreateDatabase(ctx, pool, name); err != nil {
 		t.Fatalf("create tenant database: %v", err)
 	}
 	t.Cleanup(func() {
@@ -279,5 +277,5 @@ func assertConnectionSurvives(t *testing.T, pool db.DB, engine string) {
 }
 
 func uniqueSlug(prefix string) string {
-	return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano()%1000000)
+	return testdb.Tenant(prefix)
 }

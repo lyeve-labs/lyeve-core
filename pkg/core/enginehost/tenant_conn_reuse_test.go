@@ -5,7 +5,6 @@ package enginehost
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -115,13 +114,17 @@ func (rig *reuseRig) mustSession(t *testing.T, ctx context.Context) int {
 // tenantWithSpace creates a tenant that has a schema or database of its own.
 func (rig *reuseRig) tenantWithSpace(t *testing.T, prefix string) string {
 	t.Helper()
-	tenant := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano()%1_000_000)
+	tenant := testdb.Tenant(prefix)
 	name, space := sqlx.TenantSchemaName(tenant), "DATABASE"
 	if rig.pool.Engine() == "postgres" {
 		space = "SCHEMA"
 	}
-	_, err := rig.pool.Exec(context.Background(), "CREATE "+space+" "+name)
-	require.NoError(t, err)
+	if space == "SCHEMA" {
+		_, err := rig.pool.Exec(context.Background(), "CREATE SCHEMA "+name)
+		require.NoError(t, err)
+	} else {
+		require.NoError(t, testdb.CreateDatabase(context.Background(), rig.pool, name))
+	}
 	t.Cleanup(func() { _, _ = rig.pool.Exec(context.Background(), "DROP "+space+" "+name) })
 	return tenant
 }
@@ -419,7 +422,7 @@ func TestAcquireTenantConn_DoesNotWaitForAStatementInProgress(t *testing.T) {
 		waiting := `SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`
 		switch rig.pool.Engine() {
 		case "mysql":
-			waiting = `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'`
+			waiting = `SELECT COUNT(*) FROM performance_schema.data_locks WHERE object_schema = DATABASE() AND lock_status = 'WAITING'`
 		case "mssql":
 			waiting = `SELECT COUNT(*) FROM sys.dm_exec_requests WHERE wait_type LIKE 'LCK%' AND database_id = DB_ID()`
 		}

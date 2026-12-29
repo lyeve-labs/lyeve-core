@@ -4,11 +4,9 @@ package middleware_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -28,18 +26,17 @@ func TestTenancyConn_DualTenant_MSSQL(t *testing.T) {
 
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
-	ts := time.Now().UnixNano()
 
-	tenantA := fmt.Sprintf("dual_a_%d", ts%10000)
-	tenantB := fmt.Sprintf("dual_b_%d", ts%10000)
+	tenantA := testdb.Tenant("dual_a")
+	tenantB := testdb.Tenant("dual_b")
 	dbA := "tenant_" + tenantA
 	dbB := "tenant_" + tenantB
 
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbA+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbA)
 	if err != nil {
 		t.Fatalf("create db A: %v", err)
 	}
-	_, err = pool.Exec(ctx, "CREATE DATABASE ["+dbB+"]")
+	err = testdb.CreateDatabase(ctx, pool, dbB)
 	if err != nil {
 		t.Fatalf("create db B: %v", err)
 	}
@@ -120,11 +117,11 @@ func TestTenancyConn_MSSQL_Lifecycle(t *testing.T) {
 
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
-	slug := fmt.Sprintf("lfc_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("lfc")
 	dbName := "tenant_" + slug
 
 	// Phase 1: Create
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbName)
 	if err != nil {
 		t.Fatalf("create database: %v", err)
 	}

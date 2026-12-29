@@ -141,6 +141,24 @@ func (s *server) dbName(prefix string) string {
 	return fmt.Sprintf("%s_%s_%d", prefix, s.run, dbSeq.Add(1))
 }
 
+// Tenant returns a slug no other test and no other run uses, for a test that
+// gives a tenant a database of its own. The database's name carries the slug,
+// so a sweep finds it when the run ends before the test drops it. A sweep
+// looks for a prefix of lower-case letters and underscores.
+func Tenant(prefix string) string {
+	return fmt.Sprintf("%s_%s_%d", prefix, runID, dbSeq.Add(1))
+}
+
+// CreateDatabase creates a database beside the test's own on a MySQL or SQL
+// Server, such as a tenant's. The test drops it.
+func CreateDatabase(ctx context.Context, pool db.DB, name string) error {
+	if pool.Engine() == "mssql" {
+		return createMSSQLDatabase(ctx, pool.SQLDB(), name)
+	}
+	_, err := pool.Exec(ctx, "CREATE DATABASE `"+name+"`")
+	return err
+}
+
 // Postgres
 
 var pg = newPostgres(serverLabel, runID)
