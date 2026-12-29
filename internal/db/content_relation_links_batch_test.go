@@ -27,13 +27,13 @@ func TestContentStore_ManyLinksAreWrittenAndReplaced(t *testing.T) {
 		if err := fx.store.SetRelations(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, sent); err != nil {
 			t.Fatalf("set %d links: %v", len(sent), err)
 		}
-		if _, total, err := fx.store.ListRelated(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, 10, 0, true); err != nil || total != len(topics) {
+		if _, total, err := fx.store.ListRelated(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, 10, 0, true, core.RowReach{All: true}); err != nil || total != len(topics) {
 			t.Fatalf("related total = %d, %v, want %d", total, err, len(topics))
 		}
 		if err := fx.store.SetRelations(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, topics[:3]); err != nil {
 			t.Fatalf("replace links: %v", err)
 		}
-		if _, total, err := fx.store.ListRelated(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, 10, 0, true); err != nil || total != 3 {
+		if _, total, err := fx.store.ListRelated(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, 10, 0, true, core.RowReach{All: true}); err != nil || total != 3 {
 			t.Fatalf("related total after replace = %d, %v, want 3", total, err)
 		}
 	})

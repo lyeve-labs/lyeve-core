@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,11 +17,13 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
 
@@ -408,7 +409,10 @@ func (h *adminTokenHandler) owner(w http.ResponseWriter, r *http.Request, caller
 		httpx.ErrorReq(w, r, http.StatusUnauthorized, "session invalidated")
 		return nil, false
 	}
-	u, err := h.users.GetByID(r.Context(), uid)
+	// Borrowed connections, so the request does not hold one through the
+	// step-up's password compare that follows.
+	ctx := db.WithoutTakingTenantConn(r.Context())
+	u, err := h.users.GetByID(ctx, uid)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			httpx.ErrorReq(w, r, http.StatusUnauthorized, "session invalidated")
@@ -417,7 +421,7 @@ func (h *adminTokenHandler) owner(w http.ResponseWriter, r *http.Request, caller
 		httpx.StoreError(w, r, err, "account check unavailable")
 		return nil, false
 	}
-	roles, err := ownerRolesIn(r.Context(), h.members, u, tenant)
+	roles, err := ownerRolesIn(ctx, h.members, u, tenant)
 	if err != nil && !errors.Is(err, errNotAMember) {
 		httpx.StoreError(w, r, err, "account check unavailable")
 		return nil, false
@@ -441,16 +445,7 @@ func (h *adminTokenHandler) audit(r *http.Request, action string, tok *core.Admi
 		opts = append(opts, compliance.WithoutTenant())
 	}
 	compliance.RecordAudit(r.Context(), h.host, action, "admin_token", tok.ID.String(),
-		clientIP(r), r.UserAgent(), opts...)
-}
-
-// clientIP is the caller's address as the ClientAddress middleware resolved
-// it onto the request.
-func clientIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+		reqparse.RemoteIP(r), r.UserAgent(), opts...)
 }
 
 // newAdminToken mints a token for owner and returns it with its row.
@@ -585,7 +580,9 @@ func listSearch(w http.ResponseWriter, r *http.Request) (string, bool) {
 // against the login lockout, and either locked answers 429. A code that was
 // accepted once is not accepted again within its window.
 func (h *AuthHandler) stepUp(r *http.Request, u *domain.User, mfaCode, password string) (int, string) {
-	ctx := r.Context()
+	// A borrowed connection for the enrollment reads, so a step-up that goes
+	// on to a password compare does not hold one through it.
+	ctx := db.WithoutTakingTenantConn(r.Context())
 	enrolled := false
 	if h.mfaStore != nil {
 		on, err := h.mfaStore.IsEnabled(ctx, u.ID)
@@ -674,7 +671,13 @@ func (h *AuthHandler) stepUpPassword(r *http.Request, u *domain.User, password s
 			"failures", lock.failures, "max_attempts", lock.limit, "window", h.LockoutWindow)
 		return http.StatusTooManyRequests, "Too many failed password attempts. Try again later."
 	}
-	if err := auth.VerifyPassword(h.passwordHashAlgo, u.PasswordHash, password); err != nil {
+	if err := h.checkPassword(ctx, u.PasswordHash, password); err != nil {
+		if errors.Is(err, errComparesBusy) {
+			// The password was not checked, so the attempt does not count.
+			h.releasePasswordAttempt(ctx, u.ID, lock)
+			return http.StatusServiceUnavailable, "account check unavailable"
+		}
+		h.settlePasswordAttempt(ctx, u.ID, lock)
 		return http.StatusForbidden, "The password is not valid."
 	}
 	h.releasePasswordAttempt(ctx, u.ID, lock)

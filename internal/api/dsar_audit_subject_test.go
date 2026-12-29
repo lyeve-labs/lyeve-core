@@ -29,7 +29,7 @@ func TestDSARHandler_AuditNamesTheSubjectByDigest(t *testing.T) {
 	t.Cleanup(compliance.ResetSubjectExporters)
 
 	audit := &mockAuditWriter{}
-	handler := NewDSARHandler(audit, nil, nil)
+	handler := NewDSARHandler(audit, nil, nil, nil)
 	for _, call := range []struct {
 		path string
 		run  func(http.ResponseWriter, *http.Request)

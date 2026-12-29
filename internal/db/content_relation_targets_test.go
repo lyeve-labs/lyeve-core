@@ -262,7 +262,7 @@ func TestContentStore_RelationToOwnRowIsWritten(t *testing.T) {
 		if author, _ := got.Data["author_id"].(string); !strings.EqualFold(author, fx.ourAuthor.String()) {
 			t.Fatalf("author_id = %v, want %s", got.Data["author_id"], fx.ourAuthor)
 		}
-		related, total, err := fx.store.ListRelated(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, 10, 0, true)
+		related, total, err := fx.store.ListRelated(fx.ctxA, "rta_posts", fx.ourPost, relTopicsField, 10, 0, true, core.RowReach{All: true})
 		if err != nil || total != 1 || len(related) != 1 || related[0].ID != fx.ourTopic {
 			t.Fatalf("related topics = %v (%d), %v", related, total, err)
 		}

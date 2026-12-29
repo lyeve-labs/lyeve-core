@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -173,6 +172,65 @@ func (h *engineHost) UpdateContentAs(ctx context.Context, plugin, schemaName str
 	return nil
 }
 
+// UpdateContentAt is UpdateContent while the row is still at updatedAt.
+// Implements core.ContentConditionalUpdater.
+func (h *engineHost) UpdateContentAt(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error {
+	return h.UpdateContentAtAs(ctx, "", schemaName, id, data, updatedAt)
+}
+
+// UpdateContentAtAs is UpdateContentAt on behalf of the plugin named plugin.
+// Implements core.PluginContentConditionalUpdater.
+//
+// The row is compared with updatedAt twice. The read before the subscribers
+// makes the row they judge the one the caller judged, and the update's own
+// WHERE clause refuses a write that lands while they run. No lock is held, so
+// a subscriber may take one.
+func (h *engineHost) UpdateContentAtAs(ctx context.Context, plugin, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error {
+	if h.contentStore == nil {
+		return fmt.Errorf("content writer not wired")
+	}
+	if updatedAt.IsZero() {
+		return fmt.Errorf("%w: a conditional update of %s needs the updated_at the row was read at", core.ErrValidation, schemaName)
+	}
+	existing, err := h.currentRow(ctx, schemaName, id)
+	if err != nil {
+		return err
+	}
+	moved := fmt.Errorf("%w: %s row %s changed since it was read", core.ErrConflict, schemaName, id)
+	if !existing.UpdatedAt.Equal(updatedAt) {
+		return moved
+	}
+	if h.asksBeforeEdit(plugin) {
+		if err := h.askBeforeEdit(ctx, plugin, core.BeforeUpdate, schemaName, id, existing.Data, data); err != nil {
+			return err
+		}
+	}
+	if _, err := h.contentStore.Update(ctx, schemaName, id, data, updatedAt); err != nil {
+		if !errors.Is(err, db.ErrContentConflict) {
+			return contentWriterErr(err, schemaName)
+		}
+		// The update matched nothing: the row is gone, or it moved.
+		if _, err := h.currentRow(ctx, schemaName, id); err != nil {
+			return err
+		}
+		return moved
+	}
+	return nil
+}
+
+// currentRow reads the row id from the database, past the read cache. A row
+// the tenant does not hold is core.ErrNotFound.
+func (h *engineHost) currentRow(ctx context.Context, schemaName string, id uuid.UUID) (*domain.Content, error) {
+	row, err := h.contentStore.GetCurrent(ctx, schemaName, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %s row %s", core.ErrNotFound, schemaName, id)
+	}
+	if err != nil {
+		return nil, contentWriterErr(err, schemaName)
+	}
+	return row, nil
+}
+
 // DeleteContent mirrors a content delete into the per-schema table, treating a
 // missing row as success: the mirror is a projection, so deleting an
 // already-absent row is not an error. Implements core.ContentWriter.
@@ -240,9 +298,9 @@ func (h *engineHost) SetContentStatus(ctx context.Context, schemaName string, id
 	if h.registry != nil {
 		pub = h.HookPublisher()
 	}
-	if err := core.PublishContentEvent(ctx, pub, core.SourceEngine, core.AfterUpdate, schemaName, id.String(), before.Data, after.Data); err != nil {
-		slog.WarnContext(ctx, "content: after-write hook failed", "schema", schemaName, "event", core.AfterUpdate, "err", err)
-	}
+	// The status has changed, so a subscriber's failure does not fail it, and
+	// the registry logs that failure with the plugin it belongs to.
+	_ = core.PublishContentEvent(ctx, pub, core.SourceEngine, core.AfterUpdate, schemaName, id.String(), before.Data, after.Data)
 	return nil
 }
 
@@ -309,10 +367,12 @@ func (h *engineHost) ContentPage(ctx context.Context, schemaName string, after u
 }
 
 var (
-	_ core.ContentWriter          = (*engineHost)(nil)
-	_ core.PluginContentWriter    = (*engineHost)(nil)
-	_ core.PluginContentEditor    = (*engineHost)(nil)
-	_ core.ContentUpdater         = (*engineHost)(nil)
-	_ core.ContentStatusProjector = (*engineHost)(nil)
-	_ core.ContentReader          = (*engineHost)(nil)
+	_ core.ContentWriter                   = (*engineHost)(nil)
+	_ core.PluginContentWriter             = (*engineHost)(nil)
+	_ core.PluginContentEditor             = (*engineHost)(nil)
+	_ core.ContentUpdater                  = (*engineHost)(nil)
+	_ core.ContentConditionalUpdater       = (*engineHost)(nil)
+	_ core.PluginContentConditionalUpdater = (*engineHost)(nil)
+	_ core.ContentStatusProjector          = (*engineHost)(nil)
+	_ core.ContentReader                   = (*engineHost)(nil)
 )

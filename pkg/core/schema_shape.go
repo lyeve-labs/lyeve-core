@@ -21,6 +21,11 @@ type Schema struct {
 	WithDraftPublish bool          `json:"with_draft_publish,omitempty"` // adds _status TEXT DEFAULT 'published'
 	WithLocalization bool          `json:"with_localization,omitempty"`  // adds _locale TEXT DEFAULT 'en'
 
+	// WithOwner keeps the account that created each row in ContentOwnerKey, a
+	// nullable column of the dialect's UUID type, indexed after tenant_id. A
+	// caller below admin then reaches only the rows a RowScoper answers.
+	WithOwner bool `json:"with_owner,omitempty"`
+
 	// Transports says which transports serve this schema and whether they may
 	// write through it. Absent, or an absent key inside it, is read-write, so
 	// a definition that never mentions transports is served read-write

@@ -295,15 +295,15 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Backpressure / load-shedding
 	// When BACKPRESSURE_ENABLED is set, every request passes through the
 	// backpressure middleware before hitting rate limiters and handlers.
-	// The middleware uses the live pool stats to shed load before the DB
-	// pool is exhausted. Stop is called during graceful shutdown.
+	// The middleware reads how long requests wait for a pool connection and
+	// sheds once a queue stands. Stop is called during graceful shutdown.
 	var backpressureResult apimw.BackpressureResult
 	if cfg.BackpressureEnabled {
 		bp, err := apimw.Backpressure(apimw.BackpressureConfig{
-			MaxInflight:           cfg.BackpressureMaxInflight,
-			TenantQuotaPct:        cfg.BackpressureTenantQuotaPct,
-			PoolStats:             poolStatsAdapter(pool.Stats),
-			PoolPressureThreshold: cfg.BackpressurePoolPressureThreshold,
+			MaxInflight:    cfg.BackpressureMaxInflight,
+			TenantQuotaPct: cfg.BackpressureTenantQuotaPct,
+			PoolStats:      poolStatsAdapter(pool.Stats),
+			AcquireWaits:   db.TakeAcquireWaits,
 		})
 		if err != nil {
 			logger.Error("failed to create backpressure middleware", "err", err)
@@ -313,7 +313,6 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		logger.Info("backpressure middleware enabled",
 			"max_inflight", cfg.BackpressureMaxInflight,
 			"tenant_quota_pct", cfg.BackpressureTenantQuotaPct,
-			"pool_pressure_threshold", cfg.BackpressurePoolPressureThreshold,
 		)
 	}
 
@@ -331,6 +330,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			MaxIdleClosed:      stat.MaxIdleClosed,
 			MaxIdleTimeClosed:  stat.MaxIdleTimeClosed,
 			MaxLifetimeClosed:  stat.MaxLifetimeClosed,
+			AcquireRefused:     db.AcquireRefusals(),
 		}
 	})
 	metrics.Registry().MustRegister(dbCollector)
@@ -427,12 +427,12 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// the license, taken here or reported by another replica, is published
 	// there.
 	mgr.OnChange(func(c licensing.Change) {
-		if err := hookRegistry.RunSystem(context.Background(), "license.changed", map[string]any{
+		// The registry logs each plugin's failures, at most once per plugin
+		// every ten seconds, so the joined error adds nothing here.
+		_ = hookRegistry.RunSystem(context.Background(), "license.changed", map[string]any{
 			"plan":     c.Plan,
 			"features": c.Features,
-		}); err != nil {
-			logger.Warn("license.changed hook failed", "err", err)
-		}
+		})
 	})
 	mgr.Start(ctx)
 
@@ -481,6 +481,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// The engine host is the single concrete core.Host backing every
 	// in-process plugin.
 	hostBase := enginehost.NewHost(pool, rawDB, cfg, hookRegistry, opts.Version)
+	// A content transport asks core.AuthorizeContent with no definition in
+	// hand, so the check reads the registry from here. It is resolved on each
+	// read, because a plugin registers its engine after this.
+	defer core.RegisterContentDefinitions(core.LazySchemaSource(hostBase.(core.SchemaSourceProvider).SchemaSource))()
 	if rawDB != nil {
 		if err := attachSessionPools(context.Background(), hostBase, pool.Engine(), cfg.DatabaseURL); err != nil {
 			logger.Error("failed to open a session pool", "err", err)
@@ -798,6 +802,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	var tenantSlugs core.TenantSlugsFunc
 	var defaultTenant core.DefaultTenantFunc
 	var memberships core.MembershipReader
+	var memberTypes core.MemberTypeSource
 	var adminTokens core.AdminTokenStore
 	if acp, ok, err := plugin.Only[core.ArchivedCheckerProvider](activator); err != nil {
 		return fmt.Errorf("plugin roles: %w", err)
@@ -835,6 +840,14 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		if reader := mp.MembershipReader(); reader != nil {
 			memberships = reader
 			logger.Info("cross-tenant membership wired - a session may act in a tenant other than the account's home one")
+		}
+	}
+	if mtp, ok, err := plugin.Only[core.MemberTypeSourceProvider](activator); err != nil {
+		return fmt.Errorf("plugin roles: %w", err)
+	} else if ok {
+		if src := mtp.MemberTypeSource(); src != nil {
+			memberTypes = src
+			logger.Info("member content types wired - a site member reaches the content types their site lists")
 		}
 	}
 	// The admin seat guard plugins read from the host counts the seats a
@@ -1241,6 +1254,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// reuse the same option list.
 	setupToken := firstRunSetupToken(ctx, cfg, db.NewUserStore(pool), logger, os.Stderr)
 
+	// One set of slots for the process. A router rebuilt on a route change
+	// shares it, so a sweep still running on the old router counts.
+	dsarSlots := dsarSweepSlots(rawDB)
+
 	adminBaseOpts := func(routes []plugin.PluginRoutes) []api.RouterOption {
 		opts := []api.RouterOption{
 			api.WithPermissionChecker(hostBase.(core.PermissionCheckerProvider)),
@@ -1284,7 +1301,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithDSARAudit(activator.DSARAuditWriter()),
-			api.WithDSARTenants(dsarTenantLister(tenantSlugs), dsarTenantScope(hostBase)),
+			api.WithDSARTenants(dsarTenantLister(tenantSlugs), dsarTenantScope(hostBase), dsarSlots),
 			api.WithLatencyTracker(latencyTracker),
 			api.WithScalingHost(hostBase),
 			api.WithKeyStore(encKeyStore),
@@ -1367,6 +1384,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithTenantRoster(tenantRoster),
 			api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 			api.WithMembershipStore(memberships),
+			api.WithMemberTypes(memberTypes),
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithPreAuthMiddleware(preAuthMW()...),

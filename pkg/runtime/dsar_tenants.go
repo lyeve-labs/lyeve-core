@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"database/sql"
 	"slices"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
@@ -52,4 +53,22 @@ func dsarTenantScope(host core.Host) compliance.TenantScopeFunc {
 	return func(ctx context.Context, tenant string) (context.Context, func(), error) {
 		return provider.AcquireTenantConn(ctx, tenant)
 	}
+}
+
+// dsarSweepWorkers bounds how many tenants every cross-tenant export in the
+// process reads at once: half the pool. Each tenant holds one pooled connection while its
+// exporters run, and the other half stays free for every other request and
+// for an exporter that reads outside its tenant's connection. A pool with no
+// limit, or none at all, gives one at a time.
+func dsarSweepWorkers(pool *sql.DB) int {
+	if pool == nil {
+		return 1
+	}
+	return max(1, pool.Stats().MaxOpenConnections/2)
+}
+
+// dsarSweepSlots makes the slots every cross-tenant export in the process
+// shares, sized by dsarSweepWorkers.
+func dsarSweepSlots(pool *sql.DB) *compliance.TenantSlots {
+	return compliance.NewTenantSlots(dsarSweepWorkers(pool))
 }

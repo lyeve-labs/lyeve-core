@@ -15,7 +15,9 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
 
 // Plugin configuration.
@@ -205,7 +207,7 @@ func auditConfigWrite(r *http.Request, host core.Host, action, name string, befo
 	if after != nil {
 		a = auditedConfig(after)
 	}
-	compliance.RecordAuditWithState(r.Context(), host, action, "plugin_config", name, clientIP(r), r.UserAgent(), b, a)
+	compliance.RecordAuditWithState(r.Context(), host, action, "plugin_config", name, reqparse.RemoteIP(r), r.UserAgent(), b, a)
 }
 
 // auditedConfig is a stored configuration as an audit entry holds it. The
@@ -270,7 +272,7 @@ func applyStoredConfig(ctx context.Context, store *db.PluginConfigStore, reloade
 	// Detached from the request: a plugin rebuilding a client should not be
 	// canceled because the operator's browser gave up on the response, and the
 	// save has already been committed either way.
-	reloaded, errs := reloader.ReloadConfig(context.WithoutCancel(ctx))
+	reloaded, errs := reloader.ReloadConfig(engine.Detach(ctx))
 	for _, err := range errs {
 		slog.ErrorContext(ctx, "plugin kept its previous configuration after a reload failure", "err", err)
 	}

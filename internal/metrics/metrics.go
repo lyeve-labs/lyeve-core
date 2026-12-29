@@ -242,6 +242,20 @@ func RecordInFlightStart(r *http.Request) func() {
 	}
 }
 
+// RecordContentListCache counts one content list read the cache could answer,
+// as a hit or a miss.
+func RecordContentListCache(hit bool) {
+	mu.RLock()
+	c := ContentListCacheMisses
+	if hit {
+		c = ContentListCacheHits
+	}
+	mu.RUnlock()
+	if c != nil {
+		c.Inc()
+	}
+}
+
 func statusCodeBucket(code int) string {
 	switch {
 	case code < 200:

@@ -464,7 +464,7 @@ func TestMFAVerify_ChallengeTokenSingleUse_RejectsReplay(t *testing.T) {
 	require.NoError(t, err, "EncryptSecret")
 
 	mfaStore := &fakeMFAStoreWithEncryptedSecret{encSecret: encSecret}
-	h := NewAuthHandler(nil, mfaStore, nil, secret, 3600, false)
+	h := NewAuthHandler(oneAccount(userID, "test@example.com", "admin"), mfaStore, nil, secret, 3600, false)
 
 	// Generate a valid TOTP code for the current timestep.
 	code, err := totp.GenerateCode(totpSecret, time.Now())

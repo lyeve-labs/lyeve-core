@@ -25,8 +25,9 @@ import (
 )
 
 // ErrContentConflict is returned by Update when the record was modified by
-// another request since the caller last read it (optimistic concurrency).
-var ErrContentConflict = errors.New("content was modified by another request")
+// another request since the caller last read it (optimistic concurrency). It
+// wraps domain.ErrConflict, so a caller that answers it says 409, not 503.
+var ErrContentConflict = fmt.Errorf("content was modified by another request: %w", domain.ErrConflict)
 
 // ContentStore provides CRUD operations for content entries across all
 // configured content schemas. It uses the pool for all queries so that
@@ -64,6 +65,10 @@ type ContentStore struct {
 
 	ListCacheHits   atomic.Uint64
 	ListCacheMisses atomic.Uint64
+
+	// onListCacheRead is told whether each cached list read hit. Nil tells
+	// nobody.
+	onListCacheRead func(hit bool)
 }
 
 // NewContentStore constructs a ContentStore backed by the given connection pool and schema registry.
@@ -79,6 +84,14 @@ func NewContentStoreWithCache(
 	listCache cache.Cache[string, []*domain.Content],
 ) *ContentStore {
 	return &ContentStore{pool: pool, schemas: schemas, itemCache: itemCache, listCache: listCache}
+}
+
+// OnListCacheRead sets fn, which is told whether each list read the cache
+// could answer was a hit, and returns s. Call it before the store serves a
+// read.
+func (s *ContentStore) OnListCacheRead(fn func(hit bool)) *ContentStore {
+	s.onListCacheRead = fn
+	return s
 }
 
 // WithValueShaper sets the shaper every write's values pass before the row
@@ -110,13 +123,14 @@ func (s *ContentStore) shape(ctx context.Context, sc *domain.Schema, data map[st
 }
 
 // schema answers a content type's definition. A supplied engine reports an
-// unknown content type with the public sentinel. Joining the kernel's own
-// keeps every caller's errors.Is(err, domain.ErrNotFound) working, so a name
-// nobody defined is a 404 rather than an outage.
+// unknown content type with a public sentinel, the schema one or the plain
+// not found. Joining the kernel's own keeps every caller's
+// errors.Is(err, domain.ErrNotFound) working, so a name nobody defined is a
+// 404 rather than an outage.
 func (s *ContentStore) schema(ctx context.Context, schemaName string) (*domain.Schema, error) {
 	sc, err := s.schemas.GetByName(ctx, schemaName)
 	if err != nil {
-		if errors.Is(err, core.ErrSchemaNotFound) {
+		if errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) {
 			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		}
 		return nil, err
@@ -175,7 +189,9 @@ func cacheItemKey(tenantID, schemaName string, id uuid.UUID) string {
 	return tenantID + ":" + schemaName + ":" + id.String()
 }
 
-// cacheListKey returns a stable cache key for a list query.
+// cacheListKey returns a stable cache key for a list query. The rows the
+// caller reaches are part of it, so no page is served to a caller who reaches
+// other rows. A list that reaches rows through a parent is never cached.
 func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 	h := fmt.Sprintf("%s:%s:l=%d:o=%d", tenantID, schemaName, q.Limit, q.Offset)
 	if len(q.Filters) > 0 {
@@ -193,14 +209,17 @@ func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 	if q.Sort.Column != "" {
 		h += ":s=" + q.Sort.String()
 	}
+	if !q.Rows.All {
+		h += ":own=" + q.Rows.Owner.String()
+	}
 	return h
 }
 
 // Invalidation is what one write changed: the rows of Schema in Tenant, every
 // type's rows in Tenant when Schema is empty, or, with Every set, anything,
-// for a write whose rows the store cannot name. A list can filter through
-// another type's rows and links, so any write reaches every list of its
-// tenant.
+// for a write whose rows the store cannot name. Schema is the name the type
+// is stored under. A write reaches the cached items and lists of that scope
+// only, because a cached list reads rows of its own type alone.
 type Invalidation struct {
 	Schema string
 	Tenant string
@@ -230,14 +249,17 @@ func (s *ContentStore) invalidateTenant(ctx context.Context, schemaName string, 
 	afterCommit(ctx, func(ctx context.Context) { s.flushSchema(ctx, schemaName, id, true) })
 }
 
+// flushSchema drops what a committed write changed, here and on the other
+// replicas. schemaName is the name the type is stored under, which every
+// cache key holds, so a write by another spelling drops the same entries.
 func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uuid.UUID, wholeTenant bool) {
 	tenantID := tenant.ID(ctx)
+	scope := schemaName
+	if wholeTenant {
+		scope = ""
+	}
 	if s.onInvalidate != nil && (s.itemCache != nil || s.listCache != nil) {
-		inv := Invalidation{Schema: schemaName, Tenant: tenantID}
-		if wholeTenant {
-			inv.Schema = ""
-		}
-		s.onInvalidate(ctx, inv)
+		s.onInvalidate(ctx, Invalidation{Schema: scope, Tenant: tenantID})
 	}
 	s.gen.Add(1)
 	if s.itemCache != nil {
@@ -247,11 +269,22 @@ func (s *ContentStore) flushSchema(ctx context.Context, schemaName string, id uu
 			_ = s.itemCache.Delete(ctx, cacheItemKey(tenantID, schemaName, id)) // err suppressed: cache is best-effort
 		}
 	}
-	if s.listCache != nil {
-		// Flush all list keys for this schema prefix: simplest correct strategy.
-		// Full flush is safe here because list keys are namespaced per ContentStore instance.
-		_ = s.listCache.Flush(ctx) // err suppressed: cache is best-effort
+	deleteMatching(ctx, s.listCache, cacheKeysOf(tenantID, scope))
+}
+
+// cacheKeysOf matches the cached items and lists of schemaName in one tenant,
+// or of every type of the tenant when it is empty. A write drops the lists of
+// the type it wrote. A cached list reads rows of its own type only, because a
+// list with a path is never cached and populate reads the related rows apart
+// from the page. A delete changes rows of other types through their foreign
+// keys, so it drops every list of the tenant. Neither a schema name nor a
+// tenant slug holds a colon.
+func cacheKeysOf(tenantID, schemaName string) func(string) bool {
+	prefix := tenantID + ":"
+	if schemaName != "" {
+		prefix += schemaName + ":"
 	}
+	return func(key string) bool { return strings.HasPrefix(key, prefix) }
 }
 
 // fillItem caches a row read at generation gen. The check follows the Set
@@ -292,19 +325,14 @@ func (s *ContentStore) FlushCaches(ctx context.Context) {
 }
 
 // FlushTenantSchema drops what another replica's write in one tenant changed:
-// the cached items of schemaName, or of every type when it is empty, and
-// every cached list of the tenant, since a list can filter through another
-// type. Every other tenant's entries stay. A cache that cannot delete by key
-// is flushed whole.
+// the cached items and lists of schemaName, or of every type when it is
+// empty, the same scope the writing replica dropped. Every other tenant's
+// entries stay. A cache that cannot delete by key is flushed whole.
 func (s *ContentStore) FlushTenantSchema(ctx context.Context, tenantID, schemaName string) {
 	s.gen.Add(1)
-	tenantPrefix := tenantID + ":"
-	itemPrefix := tenantPrefix
-	if schemaName != "" {
-		itemPrefix += schemaName + ":"
-	}
-	deleteMatching(ctx, s.itemCache, func(key string) bool { return strings.HasPrefix(key, itemPrefix) })
-	deleteMatching(ctx, s.listCache, func(key string) bool { return strings.HasPrefix(key, tenantPrefix) })
+	match := cacheKeysOf(tenantID, schemaName)
+	deleteMatching(ctx, s.itemCache, match)
+	deleteMatching(ctx, s.listCache, match)
 }
 
 // deleteMatching removes the entries of c whose key match accepts.
@@ -362,7 +390,7 @@ func (s *ContentStore) Insert(ctx context.Context, schemaName string, data map[s
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateSchema(ctx, schemaName, result.ID)
+	s.invalidateSchema(ctx, sc.Name, result.ID)
 	return result, nil
 }
 
@@ -374,6 +402,10 @@ func (s *ContentStore) insertRow(ctx context.Context, sc *domain.Schema, schemaN
 	cols, args, err := buildInsert(sc, data, d)
 	if err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
+	}
+	if owner, ok := ownerColumn(ctx, sc); ok {
+		cols = append(cols, d.QuoteIdentifier(core.ContentOwnerKey))
+		args = append(args, owner)
 	}
 	cols = append([]string{d.QuoteIdentifier(TenantColumnName)}, cols...)
 	args = append([]any{tenantID}, args...)
@@ -455,7 +487,7 @@ func (s *ContentStore) insertShapedWithID(ctx context.Context, schemaName string
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateSchema(ctx, schemaName, result.ID)
+	s.invalidateSchema(ctx, sc.Name, result.ID)
 	return result, nil
 }
 
@@ -603,7 +635,7 @@ func (s *ContentStore) softDeleted(ctx context.Context, schemaName string, id uu
 // List returns up to limit rows from the calling tenant's collection table
 // in the default order, filtered by exact-match values. See ListPage.
 func (s *ContentStore) List(ctx context.Context, schemaName string, limit, offset int, filters map[string]any) ([]*domain.Content, error) {
-	return s.ListPage(ctx, schemaName, ListQuery{Limit: limit, Offset: offset, Filters: filters})
+	return s.ListPage(ctx, schemaName, ListQuery{Limit: limit, Offset: offset, Filters: filters, Rows: everyRow})
 }
 
 // ListPage returns up to q.Limit rows from the calling tenant's collection
@@ -614,88 +646,186 @@ func (s *ContentStore) List(ctx context.Context, schemaName string, limit, offse
 // a tie on a sort field the same way. q.Filters maps column names to
 // exact-match values, q.Ranges to bounds and q.Conditions holds the other
 // operators (safe: column names come from schema). A condition whose key is
-// a path reads a related entry's field, under q.PathGate. User-defined field
-// values are returned inside Content.Data.
+// a path reads a related entry's field, under q.PathGate. Only the rows
+// q.Rows covers are listed. User-defined field values are returned inside
+// Content.Data.
 func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQuery) ([]*domain.Content, error) {
-	limit, offset, filters := q.Limit, q.Offset, q.Filters
+	limit, offset := q.Limit, q.Offset
 	// limit<=0 means "no rows" per the pagination contract. MSSQL rejects
 	// FETCH NEXT 0 ROWS ONLY, so short-circuit before building the query.
 	if limit <= 0 {
 		return []*domain.Content{}, nil
 	}
 
-	// A filtered or sorted list resolves its schema before the cache, so the
-	// key holds each value as the column compares it (10 and 10.00 on a
-	// decimal field are one entry) and names only a sort the schema allows.
-	// A plain list keeps the cache read first.
-	var (
-		sc     *domain.Schema
-		table  string
-		err    error
-		ranges map[string]ListRange
-		paths  []pathCondition
-	)
-	if len(filters) > 0 || len(q.Ranges) > 0 || len(q.Conditions) > 0 || q.Sort.Column != "" {
-		if sc, table, err = s.table(ctx, schemaName); err != nil {
-			return nil, err
-		}
-		if filters, err = typedFilters(sc, filters); err != nil {
-			return nil, err
-		}
-		if ranges, err = typedRanges(sc, q.Ranges); err != nil {
-			return nil, err
-		}
-		if q.Conditions, paths, err = s.pathConditions(ctx, schemaName, sc, q.Conditions, q.PathGate); err != nil {
-			return nil, err
-		}
-		if q.Conditions, err = typedConditions(sc, q.Conditions); err != nil {
-			return nil, err
-		}
-		if _, err = orderedField(sc, q.Sort.Column); err != nil {
-			return nil, err
-		}
-		q.Filters, q.Ranges = filters, ranges
+	// Every list resolves its schema before the cache, so the key names the
+	// type as it is stored, which is what a write drops whatever spelling it
+	// came by. A filtered or sorted list also keys each value as the column
+	// compares it (10 and 10.00 on a decimal field are one entry) and names
+	// only a sort the schema allows.
+	sc, table, err := s.table(ctx, schemaName)
+	if err != nil {
+		return nil, err
+	}
+	var paths []pathCondition
+	if q, paths, err = s.typedQuery(ctx, schemaName, sc, q); err != nil {
+		return nil, err
 	}
 
 	// Cache read. A list with a path is never cached: it reads rows of other
 	// types, whose writes flush only their own lists, and which of those rows
-	// count follows the caller's rights there.
+	// count follows the caller's rights there. A list that reaches rows
+	// through their parent reads another type the same way.
 	tenantID := tenant.ID(ctx)
-	cached := s.listCache != nil && writeTx(ctx) == nil && len(paths) == 0
+	cached := s.listCache != nil && writeTx(ctx) == nil && len(paths) == 0 && q.Rows.Parent == nil
 	gen := s.gen.Load()
 	if cached {
-		key := cacheListKey(tenantID, schemaName, q)
-		if cached, ok := s.listCache.Get(ctx, key); ok {
+		key := cacheListKey(tenantID, sc.Name, q)
+		page, ok := s.listCache.Get(ctx, key)
+		if s.onListCacheRead != nil {
+			s.onListCacheRead(ok)
+		}
+		if ok {
 			s.ListCacheHits.Add(1)
 			// Copied: callers decorate Data in place. See content_clone.go.
-			return cloneContents(cached), nil
+			return cloneContents(page), nil
 		}
 		s.ListCacheMisses.Add(1)
 	}
 
-	if sc == nil {
-		if sc, table, err = s.table(ctx, schemaName); err != nil {
-			return nil, err
-		}
-	}
-
 	plan := s.listPlanFor(tenantID, schemaName, sc)
-	for key := range filters {
+	where, args, err := s.listWhere(ctx, plan, table, q, paths)
+	if err != nil {
+		return nil, err
+	}
+	d := plan.dialect
+	orderBy, pageOrder := "created_at DESC, id DESC", "r.created_at DESC, r.id DESC"
+	if q.Sort.Column != "" {
+		orderBy = q.Sort.orderBy(d)
+		pageOrder = orderBy
+	}
+	// The inner query chooses the page's ids and the outer one projects
+	// those rows alone. In one select list the database projected every row
+	// before the offset dropped it, so a page at offset N built N objects.
+	// The outer order is the inner one over the same rows, and the id makes
+	// it total, so the page keeps its order.
+	page := func(where, order string, limit, offset int) ([]*domain.Content, error) {
+		args[1], args[2] = limit, offset
+		rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT r.id, r.created_at, r.updated_at,
+		       %s
+		FROM (
+			SELECT r.id
+			FROM %s r
+			%s
+			ORDER BY %s
+			%s
+		) k
+		JOIN %s r ON r.id = k.id AND r.%s
+		ORDER BY %s%s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder, q.Sort.pagePlan(d, sc, offset)),
+			args...,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("content list %s: %w", table, err)
+		}
+		defer rows.Close()
+
+		items := make([]*domain.Content, 0)
+		for rows.Next() {
+			c, err := scanFullRow(s.pool.Engine(), rows, schemaName, sc)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, c)
+		}
+		return items, rows.Err()
+	}
+	// The count binds the page's arguments, limit and offset included, so it
+	// closes with an order and a window that keep its one row.
+	count := func(where string) (int, error) {
+		args[1], args[2] = 1, 0
+		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination+q.Sort.freshPlan(d, sc, ""), args...)
+		if err != nil {
+			return 0, fmt.Errorf("content list %s: %w", table, err)
+		}
+		var n int
+		if err := row.Scan(&n); err != nil {
+			return 0, fmt.Errorf("content list %s: %w", table, err)
+		}
+		return n, nil
+	}
+	var items []*domain.Content
+	if q.Sort.Column != "" && !systemTimestamp(q.Sort.Column) && indexedField(sc, q.Sort.Column) {
+		items, err = q.Sort.page(d, where, page, count, limit, offset)
+	} else {
+		items, err = page(where, orderBy, limit, offset)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Cache write: skip for oversized limits (abusive or direct-caller paths).
+	// The handler clamps to ≤200. This guard covers unclamped callers.
+	if cached && limit <= 200 {
+		key := cacheListKey(tenantID, sc.Name, q)
+		// The cache keeps its own copy so that what it holds stays as the
+		// database returned it, whatever the caller does to the page it got.
+		s.fillList(ctx, key, items, gen)
+	}
+	return items, nil
+}
+
+// typedQuery answers q with each value it binds parsed by the type of the
+// field it names, and its conditions on related entries apart. A query that
+// binds nothing and sorts by nothing comes back as it is.
+func (s *ContentStore) typedQuery(ctx context.Context, schemaName string, sc *domain.Schema, q ListQuery) (ListQuery, []pathCondition, error) {
+	if len(q.Filters) == 0 && len(q.Ranges) == 0 && len(q.Conditions) == 0 && q.Sort.Column == "" {
+		return q, nil, nil
+	}
+	var (
+		paths []pathCondition
+		err   error
+	)
+	if q.Filters, err = typedFilters(sc, q.Filters); err != nil {
+		return q, nil, err
+	}
+	if q.Ranges, err = typedRanges(sc, q.Ranges); err != nil {
+		return q, nil, err
+	}
+	if q.Conditions, paths, err = s.pathConditions(ctx, schemaName, sc, q.Conditions, q.PathGate); err != nil {
+		return q, nil, err
+	}
+	if q.Conditions, err = typedConditions(sc, q.Conditions); err != nil {
+		return q, nil, err
+	}
+	_, err = orderedField(sc, q.Sort.Column)
+	return q, paths, err
+}
+
+// listWhere answers the WHERE clause of a read of table under the alias r
+// that takes q, as typedQuery answered it, and the arguments the statement
+// binds. The clause holds the rows to the tenant, to the ones not deleted, to
+// the published ones unless a filter names a status, to every filter, range
+// and condition of q, and to the rows q.Rows covers. A list and a count of
+// the same rows both read through it, so they agree.
+//
+// The first three arguments are the tenant, the limit and the offset, which
+// plan.pagination reads, so the statement has to end with it.
+func (s *ContentStore) listWhere(ctx context.Context, plan *listPlan, table string, q ListQuery, paths []pathCondition) (string, []any, error) {
+	for key := range q.Filters {
 		if !plan.allowed[key] {
-			return nil, fmt.Errorf("%w: unknown filter key %q", domain.ErrBadRequest, key)
+			return "", nil, fmt.Errorf("%w: unknown filter key %q", domain.ErrBadRequest, key)
 		}
 	}
 
-	d := plan.dialect
+	d, sc := plan.dialect, plan.sc
 	// $1=tenant, $2=limit, $3=offset; filter clauses start at $4.
-	args := []any{tenantID, limit, offset}
+	args := []any{tenant.ID(ctx), q.Limit, q.Offset}
 	whereClauses := []string{plan.tenantClause}
 	if sc.WithSoftDelete {
 		whereClauses = append(whereClauses, "deleted_at IS NULL")
 	}
 	// Default to published content unless caller explicitly sets _status in filters.
 	if sc.WithDraftPublish {
-		if _, hasStatus := filters["_status"]; !hasStatus {
+		if _, hasStatus := q.Filters["_status"]; !hasStatus {
 			whereClauses = append(whereClauses, "(_status = 'published' OR _status IS NULL)")
 		}
 	}
@@ -703,16 +833,17 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// text however the map is walked. The statement caches on the
 	// connection and the plan caches on the server match by that text.
 	i := 4
-	for _, col := range slices.Sorted(maps.Keys(filters)) {
+	for _, col := range slices.Sorted(maps.Keys(q.Filters)) {
 		// col is allowlist-validated above. Quote so reserved-word field names
 		// (e.g. "order") don't break the query.
-		whereClauses = append(whereClauses, fmt.Sprintf("%s = %s", d.QuoteIdentifier(col), filterParam(s.pool.Engine(), sc, col, i)))
-		args = append(args, filters[col])
+		f, _ := filterField(sc, col)
+		whereClauses = append(whereClauses, compareClause(s.pool.Engine(), f, d.QuoteIdentifier(col), "=", fieldParam(s.pool.Engine(), f, i)))
+		args = append(args, q.Filters[col])
 
 		i++
 	}
-	for _, col := range slices.Sorted(maps.Keys(ranges)) {
-		bound := ranges[col]
+	for _, col := range slices.Sorted(maps.Keys(q.Ranges)) {
+		bound := q.Ranges[col]
 		for _, b := range []struct {
 			op string
 			v  any
@@ -728,16 +859,16 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	for _, c := range q.Conditions {
 		clause, cargs, err := conditionClause(s.pool.Engine(), sc, c, i)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		whereClauses = append(whereClauses, clause)
 		args = append(args, cargs...)
 		i += len(cargs)
 	}
 	for _, p := range paths {
-		clause, pargs, err := pathClause(s.pool.Engine(), p, i)
+		clause, pargs, err := s.pathClause(ctx, p, i)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		whereClauses = append(whereClauses, clause)
 		args = append(args, pargs...)
@@ -747,45 +878,10 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	if len(whereClauses) > 0 {
 		where = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
-	orderBy := "created_at DESC, id DESC"
-	if q.Sort.Column != "" {
-		orderBy = q.Sort.orderBy(d)
-	}
-
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT id, created_at, updated_at,
-		       %s
-		FROM %s r
-		%s
-		ORDER BY %s
-		%s`, plan.selectExpr, table, where, orderBy, plan.pagination),
-		args...,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("content list %s: %w", table, err)
-	}
-	defer rows.Close()
-
-	items := make([]*domain.Content, 0)
-	for rows.Next() {
-		c, err := scanFullRow(s.pool.Engine(), rows, schemaName, sc)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// Cache write: skip for oversized limits (abusive or direct-caller paths).
-	// The handler clamps to ≤200. This guard covers unclamped callers.
-	if cached && limit <= 200 {
-		key := cacheListKey(tenantID, schemaName, q)
-		// The cache keeps its own copy so that what it holds stays as the
-		// database returned it, whatever the caller does to the page it got.
-		s.fillList(ctx, key, items, gen)
-	}
-	return items, nil
+	reached, rargs := s.listReachWhere(ctx, q.Rows, table, i)
+	where += reached
+	args = append(args, rargs...)
+	return where, args, nil
 }
 
 // listPlan is the part of a list query that follows from the schema
@@ -1021,6 +1117,37 @@ func fieldParam(engine string, f domain.SchemaField, n int) string {
 	return fmt.Sprintf("CAST(%s AS NUMERIC(%d,%d))", ph, p, scale)
 }
 
+// compareClause answers the predicate that compares col, which holds the field
+// f, with params by op: = and <> take one, IN and NOT IN take each.
+//
+// The value of a text field with options is one of a fixed list, so on MySQL
+// and SQL Server it compares by its bytes, the value a count groups by. Their
+// collations fold case, and can fold accents and pad with spaces. No index
+// holds the bytes, so a match keeps the plain comparison beside them, which
+// seeks. Every other field compares as its column does.
+func compareClause(engine string, f domain.SchemaField, col, op string, params ...string) string {
+	compare := func(col string, params []string) string {
+		if op == "IN" || op == "NOT IN" {
+			return col + " " + op + " (" + strings.Join(params, ", ") + ")"
+		}
+		return col + " " + op + " " + params[0]
+	}
+	plain := compare(col, params)
+	bytesType := map[string]string{"mysql": "BINARY", "mssql": "VARBINARY(MAX)"}[engine]
+	if bytesType == "" || f.FieldType != "text" || len(f.Options) == 0 {
+		return plain
+	}
+	exact := make([]string, len(params))
+	for k, p := range params {
+		exact[k] = "CAST(" + p + " AS " + bytesType + ")"
+	}
+	clause := compare("CAST("+col+" AS "+bytesType+")", exact)
+	if op == "=" || op == "IN" {
+		return "(" + plain + " AND " + clause + ")"
+	}
+	return clause
+}
+
 // GetByID returns a single row by its UUID primary key, scoped to the
 // calling tenant.
 //
@@ -1050,24 +1177,54 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	// committed, so it neither reads the cache nor fills it.
 	tenantID := tenant.ID(ctx)
 	gen := s.gen.Load()
-	if s.itemCache != nil && writeTx(ctx) == nil {
-		key := cacheItemKey(tenantID, schemaName, id)
-		if cached, ok := s.itemCache.Get(ctx, key); ok {
-			return cloneContent(cached), nil
-		}
-	}
-
 	sc, table, err := s.table(ctx, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("content get: resolve table: %w", err)
 	}
+	if s.itemCache != nil && writeTx(ctx) == nil {
+		if cached, ok := s.itemCache.Get(ctx, cacheItemKey(tenantID, sc.Name, id)); ok {
+			return cloneContent(cached), nil
+		}
+	}
+	c, err := s.readRow(ctx, sc, schemaName, table, id)
+	if err != nil {
+		return nil, err
+	}
+	// Cache write
+	if s.itemCache != nil && writeTx(ctx) == nil {
+		s.fillItem(ctx, cacheItemKey(tenantID, sc.Name, id), c, gen)
+	}
+	return c, nil
+}
 
+// GetCurrent is GetByID read from the database and never from the item cache,
+// for a caller that compares the row's updated_at with one it holds. A cached
+// row can be older than the one the caller read, and would refuse a write
+// nothing raced.
+func (s *ContentStore) GetCurrent(ctx context.Context, schemaName string, id uuid.UUID) (*domain.Content, error) {
+	var out *domain.Content
+	err := retryOwnTx(ctx, "content get current", func() error {
+		sc, table, err := s.table(ctx, schemaName)
+		if err != nil {
+			return fmt.Errorf("content get: resolve table: %w", err)
+		}
+		out, err = s.readRow(ctx, sc, schemaName, table, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// readRow reads one live row of the caller's tenant from the database.
+func (s *ContentStore) readRow(ctx context.Context, sc *domain.Schema, schemaName, table string, id uuid.UUID) (*domain.Content, error) {
 	row, qErr := s.pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT id, created_at, updated_at,
 		       %s
 		FROM %s r
 		WHERE id = $1 AND tenant_id = $2%s`, dataColumnExpr(s.pool.Engine(), sc, "r"), table, softDeleteWhere(sc)),
-		id, tenantID,
+		id, tenant.ID(ctx),
 	)
 	if qErr != nil {
 		return nil, fmt.Errorf("content get: %w", qErr)
@@ -1078,10 +1235,6 @@ func (s *ContentStore) getByIDOnce(ctx context.Context, schemaName string, id uu
 	}
 	if err != nil {
 		return nil, err
-	}
-	// Cache write
-	if s.itemCache != nil && writeTx(ctx) == nil {
-		s.fillItem(ctx, cacheItemKey(tenantID, schemaName, id), c, gen)
 	}
 	return c, nil
 }
@@ -1175,10 +1328,19 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	}
 	if len(sets) == 0 && len(rel.links) == 0 {
 		// Nothing to write. A has_one or has_many value is still compared, so
-		// one that would change the entries pointing back is refused.
-		c, err := s.GetByID(ctx, schemaName, id)
+		// one that would change the entries pointing back is refused. No UPDATE
+		// carries the updated_at check here, so the row is read past the cache
+		// and compared.
+		read := s.GetByID
+		if !expectedUpdatedAt.IsZero() {
+			read = s.GetCurrent
+		}
+		c, err := read(ctx, schemaName, id)
 		if err != nil {
 			return nil, err
+		}
+		if !expectedUpdatedAt.IsZero() && !c.UpdatedAt.Equal(expectedUpdatedAt) {
+			return nil, ErrContentConflict
 		}
 		if err := rel.apply(ctx, s, id); err != nil {
 			return nil, err
@@ -1197,8 +1359,22 @@ func (s *ContentStore) updateOnce(ctx context.Context, schemaName string, id uui
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateSchema(ctx, schemaName, id)
+	s.invalidateSchema(ctx, sc.Name, id)
 	return c, nil
+}
+
+// nextUpdatedAt is the expression a write to an existing row stamps
+// updated_at with. A writer that compares updated_at learns that the row moved
+// only when every write leaves a new value. PostgreSQL and MySQL stamp
+// microseconds. SQL Server's clocks can stand still for several milliseconds,
+// SYSUTCDATETIME() too, so a write in the same tick as the one before it takes
+// the stored value plus the 100 ns a DATETIME2(7) resolves.
+func nextUpdatedAt(d dialect.Dialect) string {
+	now := d.NowFunc()
+	if d.Name() != "mssql" {
+		return now
+	}
+	return "CASE WHEN updated_at >= " + now + " THEN DATEADD(NANOSECOND, 100, updated_at) ELSE " + now + " END"
 }
 
 // updateRow writes sets to one row of the caller's tenant and reads it back.
@@ -1222,7 +1398,7 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 	}
 	// A body that changes only links sets no column, and still moves
 	// updated_at, so the entry reads as changed.
-	assign := strings.Join(append(sets, "updated_at = "+d.NowFunc()), ", ")
+	assign := strings.Join(append(sets, "updated_at = "+nextUpdatedAt(d)), ", ")
 
 	if s.pool.Engine() == "postgres" {
 		row, qErr := s.pool.QueryRow(ctx,
@@ -1251,7 +1427,10 @@ func (s *ContentStore) updateRow(ctx context.Context, sc *domain.Schema, schemaN
 	if execErr != nil {
 		return nil, fmt.Errorf("content update: %w", execErr)
 	}
-	n, _ := tag.RowsAffected()
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("content update: rows affected: %w", err)
+	}
 	if n == 0 {
 		return nil, ErrContentConflict
 	}
@@ -1307,7 +1486,7 @@ func (s *ContentStore) Delete(ctx context.Context, schemaName string, id uuid.UU
 	}
 	// The foreign keys pointing at the row delete or clear rows of other
 	// types, so every cached item of the tenant goes.
-	s.invalidateTenant(ctx, schemaName, id)
+	s.invalidateTenant(ctx, sc.Name, id)
 	return nil
 }
 
@@ -1336,6 +1515,9 @@ func (s *ContentStore) deleteApplyingActions(ctx context.Context, schemaName str
 	n, err := w.delete(schemaName, id)
 	if err != nil {
 		return 0, err
+	}
+	if err := startCommit(ctx); err != nil {
+		return 0, fmt.Errorf("delete %s: %w", schemaName, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("delete %s: commit: %w", schemaName, err)
@@ -1458,7 +1640,7 @@ func (w *actionWalker) ids(q string, args ...any) ([]uuid.UUID, error) {
 // no filter, so it cannot follow the offset list's default of published
 // unless a status is named.
 func (s *ContentStore) ListCursor(ctx context.Context, schemaName string, cursor string, limit int, drafts bool) ([]*domain.Content, error) {
-	return s.ListCursorSorted(ctx, schemaName, cursor, limit, drafts, ListSort{})
+	return s.ListCursorSorted(ctx, schemaName, cursor, limit, drafts, ListSort{}, everyRow)
 }
 
 // ListCursorSorted is ListCursor in the order sort names, or in id order
@@ -1466,14 +1648,15 @@ func (s *ContentStore) ListCursor(ctx context.Context, schemaName string, cursor
 // next page compares against that row's stored value, read under the
 // caller's tenant, so no value travels through the client. A cursor that
 // names no row of the tenant is domain.ErrBadRequest: an empty page would
-// read as the end of the list.
-func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, cursor string, limit int, drafts bool, sort ListSort) ([]*domain.Content, error) {
+// read as the end of the list. Only the rows reach covers are listed, and a
+// cursor outside it names no row.
+func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, cursor string, limit int, drafts bool, sort ListSort, reach core.RowReach) ([]*domain.Content, error) {
 	sc, table, err := s.table(ctx, schemaName)
 	if err != nil {
 		return nil, err
 	}
 	if sort.Column != "" {
-		return s.listCursorSorted(ctx, sc, table, cursor, limit, drafts, sort)
+		return s.listCursorSorted(ctx, sc, table, cursor, limit, drafts, sort, reach)
 	}
 	if limit <= 0 || limit > 1000 {
 		limit = 20
@@ -1493,27 +1676,29 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 		args  []any
 	)
 	if cursor == "" {
+		reached, bound := s.listReachWhere(ctx, reach, table, 3)
 		query = fmt.Sprintf(`
 			SELECT id, created_at, updated_at,
 			       %s
 			FROM %s r
 			WHERE tenant_id = $2%s
 			ORDER BY id ASC
-			%s`, dataExpr, table, visible, limitClause)
-		args = []any{limit, tenantID}
+			%s`, dataExpr, table, visible+reached, limitClause)
+		args = append([]any{limit, tenantID}, bound...)
 	} else {
 		cursorID, parseErr := uuid.Parse(cursor)
 		if parseErr != nil {
 			return nil, fmt.Errorf("invalid cursor: %w", parseErr)
 		}
+		reached, bound := s.listReachWhere(ctx, reach, table, 4)
 		query = fmt.Sprintf(`
 			SELECT id, created_at, updated_at,
 			       %s
 			FROM %s r
 			WHERE id > $2 AND tenant_id = $3%s
 			ORDER BY id ASC
-			%s`, dataExpr, table, visible, limitClause)
-		args = []any{limit, cursorID, tenantID}
+			%s`, dataExpr, table, visible+reached, limitClause)
+		args = append([]any{limit, cursorID, tenantID}, bound...)
 	}
 
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -1533,7 +1718,8 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 	return items, rows.Err()
 }
 
-// BulkInsert inserts multiple rows in a single transaction.
+// BulkInsert inserts multiple rows in a single transaction, in multi-row
+// statements rather than one per row (see insertBatch).
 // Returns the inserted records. If any row fails the whole batch is rolled back.
 // A relation in any row that names no row of the caller's tenant refuses the
 // whole batch before a row is written.
@@ -1563,62 +1749,28 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 		}
 	}
 
-	isPG := s.pool.Engine() == "postgres"
-	tenantID := tenant.ID(ctx)
-	tenantCol := dialect.Must(s.pool.Engine()).QuoteIdentifier(TenantColumnName)
 	var results []*domain.Content
 	err = s.inTransactionChecked(ctx, values, func(ctx context.Context) error {
-		results = make([]*domain.Content, 0, len(items))
-		for i, data := range items {
-			cols, args, err := buildInsert(sc, data, dialect.Must(s.pool.Engine()))
-			if err != nil {
-				return fmt.Errorf("bulk insert row: %w", err)
+		// Bound after the relation check, as each row was before, so a batch
+		// that fails both answers the relation refusal.
+		batch, err := newBulkBatch(ctx, s.pool.Engine(), sc, items)
+		if err != nil {
+			return err
+		}
+		written, err := s.insertBatch(ctx, sc, schemaName, table, batch)
+		if err != nil {
+			return err
+		}
+		results = make([]*domain.Content, len(items))
+		for i, id := range batch.ids {
+			c, ok := written[id]
+			if !ok {
+				return fmt.Errorf("bulk insert row %d: not read back", i)
 			}
-			cols = append([]string{tenantCol}, cols...)
-			args = append([]any{tenantID}, args...)
-			if isPG {
-				ph := placeholders(len(args))
-				row, qErr := s.pool.QueryRow(ctx,
-					fmt.Sprintf(`INSERT INTO %s AS r (%s) VALUES (%s) RETURNING %s`,
-						table, strings.Join(cols, ", "), ph, writtenRowColumns(s.pool.Engine(), sc)),
-					args...,
-				)
-				if qErr != nil {
-					return fmt.Errorf("bulk insert row: %w", qErr)
-				}
-				c, scanErr := scanWrittenRow(s.pool.Engine(), row, schemaName, sc)
-				if scanErr != nil {
-					return fmt.Errorf("bulk insert row scan: %w", scanErr)
-				}
-				if err := rels[i].apply(ctx, s, c.ID); err != nil {
-					return err
-				}
-				results = append(results, c)
-				continue
-			}
-			// MySQL / MSSQL: generate UUID in Go, INSERT with explicit id, then SELECT.
-			newID := uuid.New()
-			cols = append([]string{"id"}, cols...)
-			args = append([]any{newID}, args...)
-			ph := placeholders(len(args))
-			if _, execErr := s.pool.Exec(ctx,
-				fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, table, strings.Join(cols, ", "), ph),
-				args...,
-			); execErr != nil {
-				return fmt.Errorf("bulk insert row: %w", execErr)
-			}
-			row, qErr := s.pool.QueryRow(ctx, writtenRowSelect(s.pool.Engine(), sc, table), newID, tenantID)
-			if qErr != nil {
-				return fmt.Errorf("bulk insert row select: %w", qErr)
-			}
-			result, scanErr := scanWrittenRow(s.pool.Engine(), row, schemaName, sc)
-			if scanErr != nil {
-				return fmt.Errorf("bulk insert row select: %w", scanErr)
-			}
-			if err := rels[i].apply(ctx, s, newID); err != nil {
+			if err := rels[i].apply(ctx, s, id); err != nil {
 				return err
 			}
-			results = append(results, result)
+			results[i] = c
 		}
 		return nil
 	})
@@ -1627,7 +1779,7 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 	}
 	// The new ids are in no item cache, so the flush is for the lists, which
 	// would otherwise serve the rows from before the batch until they expire.
-	s.invalidateSchema(ctx, schemaName, uuid.Nil)
+	s.invalidateSchema(ctx, sc.Name, uuid.Nil)
 	return results, nil
 }
 
@@ -1650,7 +1802,7 @@ func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid
 	}
 	d := dialect.Must(s.pool.Engine())
 	tag, err := s.pool.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET _status = $1, updated_at = `+d.NowFunc()+` WHERE id = $2 AND tenant_id = $3`, table),
+		fmt.Sprintf(`UPDATE %s SET _status = $1, updated_at = `+nextUpdatedAt(d)+` WHERE id = $2 AND tenant_id = $3`, table),
 		status, id, tenant.ID(ctx),
 	)
 	if err != nil {
@@ -1659,7 +1811,7 @@ func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid
 	if n, _ := tag.RowsAffected(); n == 0 {
 		return domain.ErrNotFound
 	}
-	s.invalidateSchema(ctx, schemaName, id)
+	s.invalidateSchema(ctx, sc.Name, id)
 	return nil
 }
 
@@ -1776,6 +1928,9 @@ func normalizeContentData(engine string, sc *domain.Schema, data map[string]any)
 			data["deleted_at"] = normalizeContentTime(v)
 		}
 	}
+	if owner, isStr := data[core.ContentOwnerKey].(string); isStr && sc.WithOwner && engine == "mssql" {
+		data[core.ContentOwnerKey] = strings.ToLower(owner)
+	}
 }
 
 // writtenTimeLayouts are the forms a caller may send a datetime in. The
@@ -1825,7 +1980,7 @@ func normalizeContentTime(v any) any {
 func dataColumnExpr(engine string, sc *domain.Schema, alias string) string {
 	d := dialect.Must(engine)
 	qi := d.QuoteIdentifier
-	cols := make([]string, 0, len(sc.Fields)+3)
+	cols := make([]string, 0, len(sc.Fields)+4)
 	// asText marks the integer and decimal columns, read as the database's
 	// text. to_jsonb and FOR JSON write a BIGINT as a JSON number, which the
 	// decode rounds past 2^53, and MySQL's JSON_OBJECT writes a DECIMAL with
@@ -1875,6 +2030,9 @@ func dataColumnExpr(engine string, sc *domain.Schema, alias string) string {
 	}
 	if sc.WithLocalization {
 		cols = append(cols, "_locale")
+	}
+	if sc.WithOwner {
+		cols = append(cols, core.ContentOwnerKey)
 	}
 
 	if engine == "postgres" {
@@ -2075,7 +2233,12 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 // A value that is not exact for its field is refused with domain.ErrValidation
 // rather than handed to the database: PostgreSQL and SQL Server round extra
 // fractional digits and MySQL rounds them with only a note.
+//
+// An empty string is bound as NULL in a field domain.EmptyIsNull names.
 func bindContentValue(f domain.SchemaField, v any) (any, error) {
+	if v == "" && domain.EmptyIsNull(f) {
+		return nil, nil
+	}
 	if v != nil {
 		switch f.FieldType {
 		case "integer":

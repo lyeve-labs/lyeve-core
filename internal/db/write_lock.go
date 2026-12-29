@@ -165,6 +165,9 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 	if err := fn(core.WithinTransaction(txCtx)); err != nil {
 		return err
 	}
+	if err := startCommit(ctx); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("%s: commit: %w", label, err)
 	}

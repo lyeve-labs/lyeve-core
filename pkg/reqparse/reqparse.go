@@ -159,6 +159,18 @@ func ClientIP(r *http.Request) string {
 	return ip
 }
 
+// RemoteIP is r.RemoteAddr without its port. It reads no header, so it is
+// the peer's address, or the client's address once a middleware that trusts
+// only known proxies has resolved it onto the request. A value with no port
+// is returned as it is.
+func RemoteIP(r *http.Request) string {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return ip
+}
+
 func splitXFF(fwd string) []string {
 	return strings.Split(fwd, ",")
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // eachDialect runs fn against every enabled dialect pool, so the store
@@ -108,7 +109,7 @@ func TestContentStore_SetRelations_AllDialects(t *testing.T) {
 		if err := store.SetRelations(ctx, artName, art.ID, rel, []uuid.UUID{t1.ID, t2.ID}); err != nil {
 			t.Fatalf("SetRelations (2): %v", err)
 		}
-		items, _, err := store.ListRelated(ctx, artName, art.ID, rel, 50, 0, true)
+		items, _, err := store.ListRelated(ctx, artName, art.ID, rel, 50, 0, true, core.RowReach{All: true})
 		if err != nil {
 			t.Fatalf("ListRelated after set-2: %v", err)
 		}
@@ -120,7 +121,7 @@ func TestContentStore_SetRelations_AllDialects(t *testing.T) {
 		if err := store.SetRelations(ctx, artName, art.ID, rel, []uuid.UUID{t1.ID}); err != nil {
 			t.Fatalf("SetRelations (1): %v", err)
 		}
-		items, _, err = store.ListRelated(ctx, artName, art.ID, rel, 50, 0, true)
+		items, _, err = store.ListRelated(ctx, artName, art.ID, rel, 50, 0, true, core.RowReach{All: true})
 		if err != nil {
 			t.Fatalf("ListRelated after set-1: %v", err)
 		}

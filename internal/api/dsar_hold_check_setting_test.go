@@ -46,7 +46,7 @@ func TestDSARHandler_Erase_FailedHoldCheckFollowsTheSetting(t *testing.T) {
 				strings.NewReader(`{"identifier":"subject@example.com"}`))
 			req.Header.Set("Content-Type", "application/json")
 			rr := httptest.NewRecorder()
-			NewDSARHandler(&mockAuditWriter{}, nil, nil).Erase(rr, req)
+			NewDSARHandler(&mockAuditWriter{}, nil, nil, nil).Erase(rr, req)
 
 			if rr.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.wantStatus, rr.Body.String())

@@ -371,7 +371,9 @@ func (s *failingSchemas) GetByName(ctx context.Context, name string) (*core.Sche
 
 // A schema whose definition cannot be read counts as having draft and
 // publish, so a change without a status is withheld from a caller who may not
-// read drafts rather than sent on the mode the stream saw when it opened.
+// read drafts rather than sent on the mode the stream saw when it opened. It
+// may keep an owner on each row as well, so the change is withheld from an
+// editor too, and only a caller no row rule binds receives it.
 func TestContentHandler_Stream_UnreadableSchemaWithholdsChanges(t *testing.T) {
 	forEachDialectWithSchemas(t, []string{"posts"}, func(t *testing.T, fx schemaContentFixture) {
 		fx.content.perms = fakeProvider{editorChecker{}}
@@ -383,18 +385,23 @@ func TestContentHandler_Stream_UnreadableSchemaWithholdsChanges(t *testing.T) {
 		fx.content.schemas = src
 		viewer := openStreamAs(t, fx.content, asReader(fx.ctx), "posts")
 		editor := openStreamAs(t, fx.content, asEditor(fx.ctx), "posts")
+		super := openStreamAs(t, fx.content, asSuperAdmin(fx.ctx), "posts")
 
 		src.down.Store(true)
 		createdID(t, writer.create(t, "posts", map[string]any{"title": "while the schema is unreadable"}))
-		require.Eventually(t, func() bool { return len(editor.events(t)) == 1 },
-			5*time.Second, 10*time.Millisecond, editor.String())
+		require.Eventually(t, func() bool { return len(super.events(t)) == 1 },
+			5*time.Second, 10*time.Millisecond, super.String())
 
 		src.down.Store(false)
 		createdID(t, writer.create(t, "posts", map[string]any{"title": "once the schema reads again"}))
 		require.Eventually(t, func() bool { return strings.Contains(viewer.String(), "once the schema reads again") },
 			5*time.Second, 10*time.Millisecond, viewer.String())
-		assert.Len(t, viewer.events(t), 1, viewer.String())
-		assert.NotContains(t, viewer.String(), "while the schema is unreadable")
+		require.Eventually(t, func() bool { return strings.Contains(editor.String(), "once the schema reads again") },
+			5*time.Second, 10*time.Millisecond, editor.String())
+		for _, stream := range []*tenantStreamWriter{viewer, editor} {
+			assert.Len(t, stream.events(t), 1, stream.String())
+			assert.NotContains(t, stream.String(), "while the schema is unreadable")
+		}
 	})
 }
 

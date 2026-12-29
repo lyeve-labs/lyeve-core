@@ -84,6 +84,16 @@ type Engine interface {
 	List(ctx context.Context) ([]json.RawMessage, error)
 }
 
+// Normalizer is an Engine that answers a definition in the form it would
+// store it, without storing it. An engine fills in what a definition leaves
+// out, such as an id field, so a definition written by hand never reads back
+// exactly as sent. An import compares the stored form with the stored
+// definition when the engine offers one, and the definition as sent
+// otherwise.
+type Normalizer interface {
+	NormalizeDefinition(ctx context.Context, name string, definition json.RawMessage) (json.RawMessage, error)
+}
+
 // InvalidSchemaError is an import the schema engine refused because one of
 // its definitions is invalid. Err is the engine's refusal, which names the
 // field it could not accept.
@@ -235,8 +245,16 @@ func ApplyBundle(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 	}
 
 	// Schemas in a reference cycle could not carry their constraints on the
-	// first pass, because the table on the other side did not exist yet.
+	// first pass, because the table on the other side did not exist yet. An
+	// unchanged one was never applied without them, so it is left alone.
+	unchanged := make(map[string]bool, len(plan.Schemas))
+	for _, item := range plan.Schemas {
+		unchanged[item.Name] = item.Action == ActionUnchanged
+	}
 	for _, name := range plan.SecondPass {
+		if unchanged[name] {
+			continue
+		}
 		if err := apply(name, true); err != nil {
 			return plan, fmt.Errorf("second pass: %w", err)
 		}
@@ -290,13 +308,23 @@ func existingNames(ctx context.Context, eng Engine) (map[string]struct{}, error)
 
 // matchesStored reports whether the target already holds this definition.
 // Compared as normalized JSON rather than as text, so key order and whitespace
-// do not make an identical schema look like a change.
+// do not make an identical schema look like a change, and in the engine's
+// stored form when it offers one, so neither do the fields it adds.
 func matchesStored(ctx context.Context, eng Engine, name string, definition json.RawMessage) (bool, error) {
 	stored, err := eng.Get(ctx, name)
 	if err != nil {
 		// The name is listed but unreadable. Treat it as a change rather than
 		// failing the plan: Apply will report the real problem.
 		return false, nil
+	}
+	if n, ok := eng.(Normalizer); ok {
+		normalized, err := n.NormalizeDefinition(ctx, name, definition)
+		if err != nil {
+			// A definition the engine cannot read is a change, and the
+			// preview that follows says why.
+			return false, nil
+		}
+		definition = normalized
 	}
 	var a, bb any
 	if err := json.Unmarshal(stored, &a); err != nil {

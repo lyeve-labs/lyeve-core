@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
+	"sync"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
@@ -63,17 +65,155 @@ type TenantExport struct {
 //
 // The subject's addresses are resolved once, before the first tenant, as in
 // RunSubjectExport.
+//
+// It visits one tenant at a time. RunSubjectExportAcrossTenantsConcurrently
+// is the same sweep over several tenants at once.
 func RunSubjectExportAcrossTenants(
 	ctx context.Context,
 	identifier string,
 	tenants []string,
 	scope TenantScopeFunc,
 ) (*SubjectExportResult, error) {
+	return RunSubjectExportAcrossTenantsConcurrently(ctx, identifier, tenants, scope, nil)
+}
+
+// TenantSlots bounds how many tenants every cross-tenant export in the
+// process reads at once. Sweeps that run together share one, so two sweeps
+// hold no more pooled connections than one does.
+type TenantSlots struct{ c chan struct{} }
+
+// NewTenantSlots returns slots for n tenants at once, at least one.
+func NewTenantSlots(n int) *TenantSlots {
+	return &TenantSlots{c: make(chan struct{}, max(1, n))}
+}
+
+func (s *TenantSlots) size() int {
+	if s == nil {
+		return 1
+	}
+	return cap(s.c)
+}
+
+// acquire waits for a slot, and reports false when ctx ends first. Nil slots
+// never wait, because a sweep without them runs one tenant at a time.
+func (s *TenantSlots) acquire(ctx context.Context) bool {
+	if s == nil {
+		return true
+	}
+	select {
+	case s.c <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *TenantSlots) release() {
+	if s != nil {
+		<-s.c
+	}
+}
+
+// exporterPanic carries a worker's panic to the caller with the worker's
+// stack, which names the exporter's frame. The stack recovered on the caller
+// ends at the sweep.
+type exporterPanic struct {
+	value any
+	stack []byte
+}
+
+func (p *exporterPanic) String() string {
+	return fmt.Sprintf("%v\n\n%s", p.value, p.stack)
+}
+
+// RunSubjectExportAcrossTenantsConcurrently is RunSubjectExportAcrossTenants
+// with as many tenants exported at once as slots allows, counting every sweep
+// that shares them. The bundle is the one the
+// serial sweep builds, in the order tenants lists them.
+//
+// Each tenant runs on the context scope returns for it. Without a scope every
+// tenant shares ctx, and a request context can pin one connection that is not
+// safe for concurrent use, so the sweep then runs one tenant at a time.
+//
+// When ctx ends the sweep starts no further tenant and returns ctx's error
+// with no bundle, because a bundle the sweep cut short would read as a whole
+// one.
+func RunSubjectExportAcrossTenantsConcurrently(
+	ctx context.Context,
+	identifier string,
+	tenants []string,
+	scope TenantScopeFunc,
+	slots *TenantSlots,
+) (*SubjectExportResult, error) {
 	identifier = canonicalSubject(identifier)
 	ctx, err := resolveExportAddresses(ctx, identifier)
 	if err != nil {
 		return nil, err
 	}
+
+	if scope == nil {
+		slots = nil
+	}
+	// A nil entry is a tenant that could not be scoped.
+	exports := make([]*TenantExport, len(tenants))
+	export := func(i int) {
+		if !slots.acquire(ctx) {
+			return
+		}
+		defer slots.release()
+		exports[i] = exportTenant(ctx, identifier, tenants[i], scope)
+	}
+	next := make(chan int)
+	// A panic in an exporter closes stop, so no further tenant starts and the
+	// feeder never waits on the worker that stopped. The panic is raised
+	// again on the caller's goroutine once every worker has stopped,
+	// where the request's recovery handles it as it did when the sweep ran
+	// there. Left on a worker it would end the process.
+	stop := make(chan struct{})
+	var stopOnce sync.Once
+	var panicked *exporterPanic
+	var wg sync.WaitGroup
+	for range min(slots.size(), len(tenants)) {
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					stack := debug.Stack()
+					stopOnce.Do(func() {
+						panicked = &exporterPanic{value: p, stack: stack}
+						close(stop)
+					})
+				}
+			}()
+			for i := range next {
+				if ctx.Err() != nil || isClosed(stop) {
+					continue
+				}
+				export(i)
+			}
+		})
+	}
+feed:
+	for i := range tenants {
+		if ctx.Err() != nil || isClosed(stop) {
+			break
+		}
+		select {
+		case next <- i:
+		case <-ctx.Done():
+			break feed
+		case <-stop:
+			break feed
+		}
+	}
+	close(next)
+	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("subject export across tenants: %w", err)
+	}
+
 	result := &SubjectExportResult{
 		Identifier: identifier,
 		Plugins:    map[string]any{},
@@ -85,32 +225,18 @@ func RunSubjectExportAcrossTenants(
 			Requested: len(tenants),
 		},
 	}
-
-	for _, tenant := range tenants {
-		tctx := ctx
-		cleanup := func() {}
-		if scope != nil {
-			bound, done, err := scope(ctx, tenant)
-			if err != nil {
-				// A tenant that cannot be scoped is data the bundle is missing,
-				// not a tenant with no data. Recorded so Incomplete is true and
-				// the gap is nameable.
-				slog.ErrorContext(core.LogContextAbout(ctx, tenant), "subject export: tenant could not be scoped",
-					"tenant", tenant, "err", err)
-				result.Errors = append(result.Errors, ExportError{
-					Index: -1,
-					Error: "tenant could not be scoped: " + tenant,
-				})
-				continue
-			}
-			tctx, cleanup = bound, done
+	for i, tenant := range tenants {
+		per := exports[i]
+		if per == nil {
+			// A tenant that cannot be scoped is data the bundle is missing,
+			// not a tenant with no data. Recorded so Incomplete is true and
+			// the gap is nameable.
+			result.Errors = append(result.Errors, ExportError{
+				Index: -1,
+				Error: "tenant could not be scoped: " + tenant,
+			})
+			continue
 		}
-		tctx = core.WithTenantID(tctx, tenant)
-
-		per := runExportersInto(tctx, identifier)
-		cleanup()
-
-		per.Tenant = tenant
 		result.Tenants[tenant] = per
 		result.Scope.Tenants = append(result.Scope.Tenants, tenant)
 		result.Scope.Covered++
@@ -135,6 +261,35 @@ func RunSubjectExportAcrossTenants(
 	result.Incomplete = len(result.Errors) > 0 || result.Scope.Covered < result.Scope.Requested
 
 	return result, nil
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// exportTenant runs every exporter in one tenant, on a context scope binds to
+// it. It returns nil when the tenant cannot be scoped.
+func exportTenant(ctx context.Context, identifier, tenant string, scope TenantScopeFunc) *TenantExport {
+	tctx := ctx
+	cleanup := func() {}
+	if scope != nil {
+		bound, done, err := scope(ctx, tenant)
+		if err != nil {
+			slog.ErrorContext(core.LogContextAbout(ctx, tenant), "subject export: tenant could not be scoped",
+				"tenant", tenant, "err", err)
+			return nil
+		}
+		tctx, cleanup = bound, done
+	}
+	defer cleanup()
+	per := runExportersInto(core.WithTenantID(tctx, tenant), identifier)
+	per.Tenant = tenant
+	return per
 }
 
 // resolveExportAddresses returns ctx carrying the subject's addresses, read

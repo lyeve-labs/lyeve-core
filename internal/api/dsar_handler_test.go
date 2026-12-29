@@ -75,7 +75,7 @@ func TestDSARHandler_Export_Success(t *testing.T) {
 	t.Cleanup(compliance.ResetSubjectExporters)
 
 	audit := &mockAuditWriter{}
-	handler := NewDSARHandler(audit, nil, nil)
+	handler := NewDSARHandler(audit, nil, nil, nil)
 
 	body := `{"identifier": "user@example.com"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/export", bytes.NewBufferString(body))
@@ -111,7 +111,7 @@ func TestDSARHandler_Export_Success(t *testing.T) {
 }
 
 func TestDSARHandler_Export_InvalidBody(t *testing.T) {
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/export", bytes.NewBufferString("not json"))
 	req.Header.Set("Content-Type", "application/json")
@@ -125,7 +125,7 @@ func TestDSARHandler_Export_InvalidBody(t *testing.T) {
 }
 
 func TestDSARHandler_Export_EmptyIdentifier(t *testing.T) {
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	body := `{"identifier": ""}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/export", bytes.NewBufferString(body))
@@ -146,7 +146,7 @@ func TestDSARHandler_Erase_Success(t *testing.T) {
 	t.Cleanup(compliance.ResetSubjectErasers)
 
 	audit := &mockAuditWriter{}
-	handler := NewDSARHandler(audit, nil, nil)
+	handler := NewDSARHandler(audit, nil, nil, nil)
 
 	body := `{"identifier": "user@example.com"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(body))
@@ -179,7 +179,7 @@ func TestDSARHandler_Erase_Success(t *testing.T) {
 }
 
 func TestDSARHandler_Erase_InvalidBody(t *testing.T) {
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString("{bad"))
 	req.Header.Set("Content-Type", "application/json")
@@ -193,7 +193,7 @@ func TestDSARHandler_Erase_InvalidBody(t *testing.T) {
 }
 
 func TestDSARHandler_Erase_EmptyIdentifier(t *testing.T) {
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	body := `{"identifier": ""}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(body))
@@ -218,7 +218,7 @@ func TestDSARHandler_Erase_ErrorsSanitized(t *testing.T) {
 	})
 	defer compliance.ResetSubjectErasers()
 
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	body := `{"identifier": "user@example.com"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(body))
@@ -289,7 +289,7 @@ func TestDSARHandler_Erase_MultipleFailuresSanitized(t *testing.T) {
 	})
 	defer compliance.ResetSubjectErasers()
 
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	body := `{"identifier": "user@example.com"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(body))
@@ -333,7 +333,7 @@ func TestDSARHandler_Export_WithoutAuditWriterReportsTheGap(t *testing.T) {
 	t.Cleanup(compliance.ResetSubjectExporters)
 
 	cap := captureAccessLog(t)
-	handler := NewDSARHandler(nil, nil, nil)
+	handler := NewDSARHandler(nil, nil, nil, nil)
 
 	body := `{"identifier": "subject@example.com"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/export", bytes.NewBufferString(body))
@@ -397,7 +397,7 @@ func TestDSARHandler_Erase_SignOutFailedIsRetryable(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "user@example.com"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
-	NewDSARHandler(nil, nil, nil).Erase(rr, req)
+	NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
 
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d: %s", rr.Code, rr.Body.String())
@@ -452,7 +452,7 @@ func TestDSARHandler_Erase_OutlastsTheWriteTimeout(t *testing.T) {
 	compliance.RegisterSubjectEraser(&slowEraser{hold: 400 * time.Millisecond})
 	defer compliance.ResetSubjectErasers()
 
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(NewDSARHandler(nil, nil, nil).Erase))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(NewDSARHandler(nil, nil, nil, nil).Erase))
 	srv.Config.WriteTimeout = 100 * time.Millisecond
 	srv.Start()
 	defer srv.Close()
@@ -486,7 +486,7 @@ func TestDSARHandler_Erase_ClientDisconnectDoesNotStopIt(t *testing.T) {
 
 	cap := captureAccessLog(t)
 	audit := &mockAuditWriter{}
-	handler := NewDSARHandler(audit, nil, nil)
+	handler := NewDSARHandler(audit, nil, nil, nil)
 	done := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
@@ -566,7 +566,7 @@ func TestDSARHandler_Erase_UnresolvedAddressesIsRetryable(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "user@example.com"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
-	NewDSARHandler(nil, nil, nil).Erase(rr, req)
+	NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
 
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d: %s", rr.Code, rr.Body.String())
@@ -615,7 +615,7 @@ func TestDSARHandler_Erase_SharedAddressIsUnfinished(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "own@example.com"}`))
 			req.Header.Set("Content-Type", "application/json")
 			rr := httptest.NewRecorder()
-			NewDSARHandler(nil, nil, nil).Erase(rr, req)
+			NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
 
 			if rr.Code != tc.status {
 				t.Fatalf("expected %d, got %d: %s", tc.status, rr.Code, rr.Body.String())
@@ -648,7 +648,7 @@ func TestDSARHandler_Erase_SharedAddressOffersNoErasureByAddress(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "own@example.com"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
-	NewDSARHandler(nil, nil, nil).Erase(rr, req)
+	NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
 	if rr.Code != http.StatusMultiStatus {
 		t.Fatalf("expected 207, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -700,7 +700,7 @@ func TestDSARHandler_Export_UnresolvedAddressesIsRetryable(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/export", bytes.NewBufferString(`{"identifier": "user@example.com"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
-	NewDSARHandler(nil, nil, nil).Export(rr, req)
+	NewDSARHandler(nil, nil, nil, nil).Export(rr, req)
 
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d: %s", rr.Code, rr.Body.String())

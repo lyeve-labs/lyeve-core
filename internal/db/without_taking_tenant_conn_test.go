@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,7 +38,9 @@ func TestWithoutTakingTenantConn_LeavesTheRequestConnUntaken(t *testing.T) {
 
 	assert.Equal(t, 1, readOne(t, pool, db.WithoutTakingTenantConn(ctx)))
 	assert.Nil(t, lc.Acquired(), "the read took the request's connection")
-	assert.Equal(t, 0, pool.Stats().InUse)
+	// The borrowed connection goes back as its rows close, on the goroutine
+	// that released it.
+	assert.Eventually(t, func() bool { return pool.Stats().InUse == 0 }, 2*time.Second, time.Millisecond)
 }
 
 // Once the request holds its connection, the read runs on it rather than

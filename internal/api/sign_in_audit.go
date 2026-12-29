@@ -11,6 +11,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
 
 // signInAuditWait bounds how long a sign-in waits to hand its entry to the
@@ -125,5 +126,5 @@ func (h *AuthHandler) auditSignIn(r *http.Request, a *signInAttempt) {
 	if action != auditActionSignInRefused {
 		ctx = context.WithValue(ctx, core.ClaimsKey, &core.AuthClaims{UserID: resourceID, TenantID: a.tenant})
 	}
-	compliance.RecordAuditWithState(ctx, h.host, action, "user", resourceID, clientIP(r), r.UserAgent(), nil, after)
+	compliance.RecordAuditWithState(ctx, h.host, action, "user", resourceID, reqparse.RemoteIP(r), r.UserAgent(), nil, after)
 }

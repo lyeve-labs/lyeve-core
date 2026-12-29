@@ -17,7 +17,7 @@ import (
 func TestDSARHandler_RefusesAnIdentifierThatNamesNoSubject(t *testing.T) {
 	eraser := &recordingEraser{}
 	compliance.RegisterSubjectEraser(eraser)
-	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil)
+	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil, nil)
 
 	send := func(fn http.HandlerFunc, path, identifier string) *httptest.ResponseRecorder {
 		body, err := json.Marshal(map[string]string{"identifier": identifier})

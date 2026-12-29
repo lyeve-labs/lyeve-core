@@ -50,8 +50,11 @@ func TestPluginContentWrites_SubscriberOutageIsNotARefusal(t *testing.T) {
 			down := func(context.Context, core.Event) error {
 				return fmt.Errorf("read the guard's rows: %w", core.ErrServiceUnavailable)
 			}
+			// The guard subscribes through its own scoped host, as a plugin
+			// does, so its error reaches the writer the way it does in production.
+			guard := core.NewScopedHost(h, "guard", core.CapHooks).Hooks()
 			for _, et := range []core.EventType{core.BeforeCreate, core.BeforeUpdate, core.BeforeDelete} {
-				sub := h.Hooks().Subscribe(schema, et, down)
+				sub := guard.Subscribe(schema, et, down)
 				defer sub.Unsubscribe()
 			}
 			rows := func() map[string]string {

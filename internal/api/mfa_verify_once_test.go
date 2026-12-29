@@ -157,7 +157,7 @@ func TestMFAVerify_ConcurrentCompletionsSignInOnce(t *testing.T) {
 	// ascending order.
 	race := func(t *testing.T, store *racingMFAStore, completions ...[2]string) []int {
 		t.Helper()
-		h := NewAuthHandler(nil, store, nil, jwtSecret, 3600, false)
+		h := NewAuthHandler(oneAccount(userID, "racer@example.com", "editor"), store, nil, jwtSecret, 3600, false)
 		statuses := make([]int, len(completions))
 		var wg sync.WaitGroup
 		for i, c := range completions {

@@ -110,6 +110,35 @@ var contentDefaultSchemas = map[string][]string{
 			{"name": "meta", "field_type": "json"}
 		]
 	}`},
+	"categorized": {`{
+		"name": "categories",
+		"display_name": "Categories",
+		"fields": [{"name": "name", "field_type": "text", "required": true}]
+	}`, `{
+		"name": "posts",
+		"display_name": "Posts",
+		"fields": [
+			{"name": "title", "field_type": "text", "required": true},
+			{"name": "category", "field_type": "relation", "relation_to": "categories", "relation_type": "belongs_to"}
+		]
+	}`},
+	// Optional fields an empty string has to clear, beside one it does not.
+	"contacts": {`{
+		"name": "contacts",
+		"display_name": "Contacts",
+		"fields": [
+			{"name": "title", "field_type": "text", "required": true},
+			{"name": "email", "field_type": "email", "unique": true},
+			{"name": "code", "field_type": "text", "unique": true},
+			{"name": "alias", "field_type": "slug", "unique": true},
+			{"name": "backup_email", "field_type": "email"},
+			{"name": "site", "field_type": "url"},
+			{"name": "external_id", "field_type": "uid"},
+			{"name": "starts_on", "field_type": "date"},
+			{"name": "starts_at", "field_type": "datetime"},
+			{"name": "notes", "field_type": "text"}
+		]
+	}`},
 	// A field of each type a list sorts and bounds, and one a mask can hide.
 	"fixtures": {`{
 		"name": "fixtures",
@@ -396,9 +425,10 @@ var contentDefaultSchemas = map[string][]string{
 		"display_name": "Orphans",
 		"fields": [{"name": "body", "field_type": "text", "required": true}]
 	}`},
-	// The public delivery routes: a marked type with a private field, typed
-	// fields, a relation into another marked type and into an unmarked one,
-	// and a many_to_many. dl_tags is marked and has no draft and publish.
+	// The public delivery routes: a marked type with a private field, a
+	// localized field, typed fields, a relation into another marked type and
+	// into an unmarked one, and a many_to_many. dl_tags is marked and has no
+	// draft and publish.
 	"delivery": {`{
 		"name": "dl_tags",
 		"display_name": "Tags",
@@ -428,7 +458,7 @@ var contentDefaultSchemas = map[string][]string{
 		"public_delivery": true,
 		"fields": [
 			{"name": "title", "field_type": "text", "required": true, "indexed": true},
-			{"name": "body", "field_type": "text"},
+			{"name": "body", "field_type": "text", "localized": true},
 			{"name": "secret", "field_type": "text", "private": true},
 			{"name": "tally", "field_type": "integer", "private": true},
 			{"name": "author", "field_type": "relation", "relation_to": "dl_people", "relation_type": "belongs_to"},
@@ -593,11 +623,12 @@ func forEachDialectWithSchemas(t *testing.T, setIDs []string, fn func(t *testing
 }
 
 // newTestContentStore is the store an install serves content from, read
-// caches included, at the default CACHE_TTL and CACHE_MAX_ENTRIES. A handler
+// caches included, at the default CACHE_TTL, CACHE_MAX_ENTRIES and
+// CACHE_LIST_MAX_BYTES. A handler
 // test over an uncached store cannot see what a cached row does to a request
 // that shares it.
 func newTestContentStore(pool db.DB, src core.SchemaSource) *db.ContentStore {
-	return newContentStore(pool, src, 60*time.Second, 1000)
+	return newContentStore(pool, src, 60*time.Second, 1000, 64<<20)
 }
 
 // create posts one document to the content route and returns the response.

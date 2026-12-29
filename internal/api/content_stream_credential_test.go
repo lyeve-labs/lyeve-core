@@ -49,7 +49,7 @@ func requireEndedByCredential(t *testing.T, stream *tenantStreamWriter, done <-c
 // expiry went on receiving every change. The stream ends when its token
 // expires, with no change needed to notice it.
 func TestContentHandler_Stream_EndsWhenItsTokenExpires(t *testing.T) {
-	h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{allow: true}}}
+	h := &ContentHandler{hooks: hooks.NewRegistry(), schemas: newFakeSchemaSource(&core.Schema{Name: "notes"}), perms: fakeProvider{fakeChecker{allow: true}}}
 	claims := &auth.Claims{UserID: uuid.NewString(), Roles: []string{"editor"}, TokenType: "session"}
 	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(2 * time.Second))
 	stream, done := openStreamDone(t, h, context.WithValue(tenant.WithID(context.Background(), "t1"), auth.ClaimsKey, claims), "notes")
@@ -98,7 +98,7 @@ func TestContentHandler_Stream_EndsWhenItsSessionEnds(t *testing.T) {
 					u, err := users.Create(ctx, uuid.NewString()+"@stream.test", "!hash!", []string{"editor"}, "t1")
 					require.NoError(t, err)
 					t.Cleanup(func() { _ = users.Delete(ctx, u.ID) })
-					h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{allow: true}},
+					h := &ContentHandler{hooks: hooks.NewRegistry(), schemas: newFakeSchemaSource(&core.Schema{Name: "notes"}), perms: fakeProvider{fakeChecker{allow: true}},
 						streamCredential: streamCredential(tokenVersionGetter(users), nil)}
 					claims := &auth.Claims{UserID: u.ID.String(), Roles: u.Roles, TokenType: "session", TokenVersion: u.TokenVersion}
 					stream, done := openStreamDone(t, h, context.WithValue(tenant.WithID(ctx, "t1"), auth.ClaimsKey, claims), "notes")
@@ -147,7 +147,7 @@ func TestContentHandler_Stream_EndsWhenItsKeyIsRevoked(t *testing.T) {
 				}
 				return &now, nil
 			}
-			h := &ContentHandler{hooks: hooks.NewRegistry(), perms: fakeProvider{fakeChecker{allow: true}},
+			h := &ContentHandler{hooks: hooks.NewRegistry(), schemas: newFakeSchemaSource(&core.Schema{Name: "notes"}), perms: fakeProvider{fakeChecker{allow: true}},
 				streamCredential: streamCredential(nil, apimw.APIKeyAuth(lookup))}
 			key := opened
 			r := httptest.NewRequest(http.MethodGet, "/api/v1/content/notes/stream", nil)

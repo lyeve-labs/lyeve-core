@@ -133,8 +133,9 @@ type Config struct {
 	PreStopDrainDelay time.Duration // PRESTOP_DRAIN_SECS (default 5)
 
 	// The engine's own content caches, which stay in process memory.
-	CacheTTL        time.Duration // CACHE_TTL (default 60s)
-	CacheMaxEntries int           // CACHE_MAX_ENTRIES (default 1000)
+	CacheTTL          time.Duration // CACHE_TTL (default 60s)
+	CacheMaxEntries   int           // CACHE_MAX_ENTRIES (default 1000), the cached entries by id
+	CacheListMaxBytes int64         // CACHE_LIST_MAX_BYTES (default 64 MiB), the cached list pages
 
 	// How long a browser and a shared cache may keep an answer of the public
 	// delivery routes.
@@ -282,14 +283,12 @@ type Config struct {
 	// requests with. A signed request carries the browser's address, so
 	// per-address controls count the console's users separately instead of as
 	// the console itself. Unset, the engine ignores the console headers. At
-	// least 32 characters. The console must hold the same value. The old name
-	// ADMIN_CONSOLE_KEY is read for one more minor release.
+	// least 32 characters. The console must hold the same value.
 	AdminConsoleKey string // LYEVE_CONSOLE_KEY
 
 	// AdminConsoleKeyPrevious is also accepted while a rotation is under way:
 	// set the new key as AdminConsoleKey and the old one here, move the
-	// console to the new key, then unset this. Requires AdminConsoleKey. The
-	// old name ADMIN_CONSOLE_KEY_PREVIOUS is read for one more minor release.
+	// console to the new key, then unset this. Requires AdminConsoleKey.
 	AdminConsoleKeyPrevious string // LYEVE_CONSOLE_KEY_PREVIOUS
 
 	// AuditHMACKey is the hex-encoded 32-byte HMAC-SHA256 key for audit
@@ -308,12 +307,13 @@ type Config struct {
 
 	// Backpressure / load-shedding middleware. Default off (conservative).
 	// When enabled, the middleware gates every request through three layers:
-	// global concurrency cap, per-tenant fair share, and DB pool pressure
-	// shedding. Health/ready/metrics endpoints are always bypassed.
+	// global concurrency cap, per-tenant fair share, and shedding while
+	// requests queue for a database connection. Health/ready/metrics
+	// endpoints are always bypassed.
 	BackpressureEnabled               bool    // BACKPRESSURE_ENABLED (default false)
 	BackpressureMaxInflight           int64   // BACKPRESSURE_MAX_INFLIGHT (default 200)
 	BackpressureTenantQuotaPct        float64 // BACKPRESSURE_TENANT_QUOTA_PCT: fraction of max inflight per tenant (default 0.4)
-	BackpressurePoolPressureThreshold float64 // BACKPRESSURE_POOL_PRESSURE_THRESHOLD: InUse/MaxOpen (default 0.85)
+	BackpressurePoolPressureThreshold float64 // BACKPRESSURE_POOL_PRESSURE_THRESHOLD: deprecated, read and checked but decides nothing
 
 	// MemoryLimitBytes is the limit Go's soft memory limit is 85% of, unless
 	// GOMEMLIMIT is set. MEMORY_LIMIT_BYTES overrides the cgroup's limit, and

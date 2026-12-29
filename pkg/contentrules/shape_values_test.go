@@ -93,3 +93,21 @@ func TestShapeValues_ShaperErrorRefusesTheWrite(t *testing.T) {
 	assert.Nil(t, data)
 	assert.Nil(t, errs)
 }
+
+// A writer with its own SQL stores the NULL the Content API's store does, and
+// the map it passed in stays as it was.
+func TestShapeValues_EmptyOptionalFieldIsNil(t *testing.T) {
+	sc := &core.Schema{Fields: []core.SchemaField{
+		{Name: "email", FieldType: "email"},
+		{Name: "code", FieldType: "text", Unique: true},
+		{Name: "owner_email", FieldType: "email", Required: true},
+		{Name: "notes", FieldType: "text"},
+		{Name: "site", FieldType: "url"},
+	}}
+	sent := map[string]any{"email": "", "code": "", "owner_email": "", "notes": ""}
+	data, errs, err := ShapeValues(context.Background(), shaperHost{shaper: core.AbsentContentValueShaper{}}, sc, sent)
+	require.NoError(t, err)
+	assert.Empty(t, errs)
+	assert.Equal(t, map[string]any{"email": nil, "code": nil, "owner_email": "", "notes": ""}, data)
+	assert.Equal(t, map[string]any{"email": "", "code": "", "owner_email": "", "notes": ""}, sent)
+}

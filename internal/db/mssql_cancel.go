@@ -11,6 +11,7 @@ import (
 	mssql "github.com/microsoft/go-mssqldb"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // canceledTxGrace bounds how long a commit or rollback on SQL Server waits for
@@ -51,10 +52,35 @@ var ErrCanceledTxOpen = fmt.Errorf("sql server: a canceled transaction is still 
 // whoever takes it from the pool next.
 type mssqlCancelConnector struct{ *mssql.Connector }
 
+// Connect dials aside and returns when ctx ends. The driver reads the
+// server's prelogin reply under its own dial timeout rather than under ctx,
+// so a server that accepts the connection and never answers would hold the
+// caller past any bound its context sets. A connection that arrives after the
+// caller left is closed.
 func (c mssqlCancelConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.Connector.Connect(ctx)
-	if err != nil {
-		return nil, err
+	type dialed struct {
+		conn driver.Conn
+		err  error
+	}
+	done := make(chan dialed, 1)
+	engine.GoSafe("db-mssql-dial", func() {
+		conn, err := c.Connector.Connect(ctx)
+		done <- dialed{conn, err}
+	})
+	var conn driver.Conn
+	select {
+	case d := <-done:
+		if d.err != nil {
+			return nil, d.err
+		}
+		conn = d.conn
+	case <-ctx.Done():
+		engine.GoSafe("db-mssql-dial-abandoned", func() {
+			if d := <-done; d.err == nil {
+				_ = d.conn.Close() // err suppressed: nobody waits for this connection
+			}
+		})
+		return nil, ctx.Err()
 	}
 	mc, ok := conn.(*mssql.Conn)
 	if !ok {

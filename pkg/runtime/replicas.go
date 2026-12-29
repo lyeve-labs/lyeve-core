@@ -11,6 +11,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // Topics the engine itself uses on the instance bus. Plugin topics are
@@ -70,7 +71,7 @@ func broadcastOn(ctx context.Context, bus cluster.Bus, logger *slog.Logger, topi
 	if bus == nil {
 		return
 	}
-	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), broadcastTimeout)
+	bctx, cancel := context.WithTimeout(engine.Detach(ctx), broadcastTimeout)
 	defer cancel()
 	if err := bus.Broadcast(bctx, topic, payload); err != nil {
 		logger.WarnContext(ctx, "instance bus broadcast failed", "topic", topic, "err", err)
@@ -106,8 +107,8 @@ func contentFlushKey(inv db.Invalidation) string {
 }
 
 // flushContent drops what another replica's writes changed: for each tenant
-// the message names, that schema's items, or every item when it names no
-// schema, and the tenant's lists. A key that names no tenant, such as
+// the message names, that schema's items and lists, or every item and list
+// of the tenant when it names no schema. A key that names no tenant, such as
 // contentFlushAll or the bare schema a replica of an earlier release sends,
 // and a message that cannot be read drop every cache.
 func (r *replicaSync) flushContent(ctx context.Context, m cluster.Message) {

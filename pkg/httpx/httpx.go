@@ -27,6 +27,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/i18n"
 	"github.com/lyeve-labs/lyeve-core/internal/logging"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
 
@@ -147,6 +148,10 @@ func ErrorReq(w http.ResponseWriter, r *http.Request, status int, msg string) {
 // it to and the static message msg, the way ErrorReq does, after
 // LogStoreFailure has recorded a 5xx.
 func StoreError(w http.ResponseWriter, r *http.Request, err error, msg string) {
+	if errors.Is(err, core.ErrDatabaseBusy) {
+		DatabaseBusy(w, r)
+		return
+	}
 	status := StoreStatusFor(err)
 	LogStoreFailure(r, status, err)
 	ErrorReq(w, r, status, msg)
@@ -161,7 +166,9 @@ func StoreError(w http.ResponseWriter, r *http.Request, err error, msg string) {
 // values, and a line filed under a tenant is read by that tenant's admins. A
 // 4xx is the caller's outcome and is not logged.
 func LogStoreFailure(r *http.Request, status int, err error) {
-	if status < http.StatusInternalServerError {
+	// The pool counts and logs its own refusals at a bounded rate. A line
+	// per refused request would be thousands a second under overload.
+	if status < http.StatusInternalServerError || errors.Is(err, core.ErrDatabaseBusy) {
 		return
 	}
 	route := ""
@@ -174,6 +181,26 @@ func LogStoreFailure(r *http.Request, status int, err error) {
 		"route", route,
 		"error", err.Error(),
 	)
+}
+
+// DatabaseRetryAfter is the Retry-After, in seconds, of a request refused
+// because no database connection came free in time.
+const DatabaseRetryAfter = "1"
+
+// DatabaseBusy answers a request the database pool refused: 503 with
+// Retry-After and the DATABASE_BUSY code in the usual envelope. Every route
+// answers a refused connection this way, whatever its handler would have
+// written for the error. When the load shedder shortened the request's wait,
+// X-Shedding-Reason says so, as the shedder's other refusals do.
+func DatabaseBusy(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Del("Content-Length")
+	h.Del("Content-Encoding")
+	h.Set("Retry-After", DatabaseRetryAfter)
+	if s := engine.AcquireScopeFrom(r.Context()); s != nil && s.Shedding() {
+		h.Set("X-Shedding-Reason", "database_wait")
+	}
+	ErrorCode(w, r, http.StatusServiceUnavailable, string(i18n.CodeDatabaseBusy), nil)
 }
 
 // BodyTooLarge answers a request body refused for exceeding maxBytes with 413

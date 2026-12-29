@@ -12,6 +12,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 	"github.com/lyeve-labs/lyeve-core/pkg/schemaimport"
 )
 
@@ -225,7 +226,7 @@ func auditSchemaImport(r *http.Request, host core.Host, eng schemaimport.Engine,
 		if next != nil {
 			a = next
 		}
-		compliance.RecordAuditWithState(r.Context(), host, "schema.import", "schema", s.Name, clientIP(r), r.UserAgent(), b, a)
+		compliance.RecordAuditWithState(r.Context(), host, "schema.import", "schema", s.Name, reqparse.RemoteIP(r), r.UserAgent(), b, a)
 	}
 }
 

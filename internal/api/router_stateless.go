@@ -123,6 +123,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 	// An admin token is for the admin API. Here it is refused outright,
 	// on every route, rather than read as no credential.
 	r.Use(refuseAdminTokens)
+	r.Use(refuseMemberTokens)
 
 	if o.healthProbes != nil {
 		r.Get("/healthz", healthzHandler(o.healthProbes))

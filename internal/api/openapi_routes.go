@@ -115,11 +115,12 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	depth := openAPIParameter{Name: "depth", In: "query", Description: "How many levels of relations to resolve.", Schema: map[string]any{"type": "integer", "minimum": 0, "maximum": db.MaxPopulateDepth}}
 	locale := openAPIParameter{Name: "locale", In: "query", Description: "The locale to serve the record's fields in, a language tag such as fr or pt-BR. Without it the Accept-Language header's preferred language is used. Honored only when a localizer is registered: each record's fields are then merged with its translation and the record carries resolved_locale, the locale the fields came from after the tenant's fallback chain. Otherwise the parameter is ignored and the response is unchanged.", Schema: map[string]any{"type": "string"}}
 	fields := openAPIParameter{Name: "fields", In: "query", Description: "The fields of each record's data to return, comma-separated. A relation field keeps both its stored column and its populated record. Every record carries id, created_at and updated_at whatever the list names. A name this caller cannot read, because the content type has no such field or a field mask hides it, answers 400.", Schema: map[string]any{"type": "string"}}
-	filters := openAPIParameter{Name: "filters", In: "query", Style: "deepObject", Explode: true, Description: "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a&filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. On SQL Server, and on MySQL with a PAD SPACE collation, text comparisons ignore trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.", Schema: map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}}
+	filters := openAPIParameter{Name: "filters", In: "query", Style: "deepObject", Explode: true, Description: "Records whose field equals a value, written filters[field]=value or filters[field][eq]=value, or meets another operator, written filters[field][op]=value. The bounds gt, gte, lt and lte apply to created_at, updated_at and number, integer, decimal, date and datetime fields. ne and empty apply to every field with a column, contains and ncontains to uid, text, rich text, email and URL fields and to id, and in and nin to those text fields, the number fields, belongs_to relations and id, with the field repeated once for each of up to 50 values: filters[field][in]=a&filters[field][in]=b. A list binds at most 200 values across its conditions. A media or json field takes empty alone. contains matches without regard to case and reads %, _ and the backslash as themselves. empty=true matches a record with no value, an empty string in a text or media field, an empty list in a media field, and a JSON null, empty string, empty list or empty object in a json field, and empty=false the others. ne, ncontains and nin also match a record with no value, and a text value for them is never empty. eq, ne, in and nin on a text field with options compare the exact value, as group_by on the count route does. Other text compares by the database's collation, so on MySQL and SQL Server a filter on it can match a value that differs in case, and on SQL Server, and on MySQL with a PAD SPACE collation, one that differs in trailing spaces. Conditions combine with AND. A field the content type does not have, an operator its type does not take, or a value it cannot hold answers 400, and a field a field mask hides from this caller answers 403. A key may also be a path to a field of a related record through at most two relations, counting one it ends on, such as filters[author.name][contains]=Ann or filters[author.company.name]=Acme. A positive operator matches a record with a related record for which it holds, and ne, ncontains and nin a record with none. A path into a content type, or onto a field, this caller may not read answers 400 as an unknown field does, and a path cannot sort. A list takes at most 4 path conditions. The list serves published records unless filters[_status] names another status, which needs permission to read drafts, and _status takes no operator but eq.", Schema: map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}}
 	sort := openAPIParameter{Name: "sort", In: "query", Description: "The field to order by, written sort=field, or sort=-field for the reverse order: created_at, updated_at, or a number, integer, decimal, date or datetime field. Records with no value come last either way, and records with equal values follow their id. Any other field answers 400, and one a field mask hides from this caller answers 403. Without it the list is newest first and the cursor list follows the record id.", Schema: map[string]any{"type": "string"}}
 	err400 := map[string]any{"description": "A query parameter that cannot be read"}
 	err503Locale := map[string]any{"description": "The translations could not be read"}
 	err422 := map[string]any{"description": "Validation failed"}
+	err409Race := map[string]any{"description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"}
 	err503Rules := map[string]any{"description": "The content rules could not be checked, so nothing was stored"}
 
 	const base = "/api/v1/content/{schema}"
@@ -149,6 +150,19 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 				{Name: "limit", In: "query", Schema: map[string]any{"type": "integer", "default": contentListDefaultLimit, "minimum": contentListMinLimit, "maximum": contentListMaxLimit}},
 				sort, locale, fields},
 			Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": map[string]any{"description": "The sort names a field this caller may not read"}, "404": err404, "503": err503Locale},
+		},
+	}
+	paths[base+"/aggregate"] = openAPIPath{
+		"get": {
+			Tags: []string{tag}, Summary: "Count records", Description: "Counts the records the list serves this caller for the same filters, as a whole and, with group_by, for each value of one field.", Security: bearer,
+			Parameters: []openAPIParameter{schema,
+				{Name: "group_by", In: "query", Description: "The field to count each value of: a text field with options, a boolean field, or a belongs_to relation, by its name or its key column. Text groups by its exact value, and a filter on the same field compares the exact value too. Any other field answers 422, and one a field mask hides from this caller answers 403. Without it groups is empty.", Schema: map[string]any{"type": "string"}},
+				filters},
+			Responses: map[string]any{
+				"200": openAPIResponse{Description: "The counts", Content: map[string]openAPIMediaType{"application/json": {Schema: contentCountSchema()}}},
+				"400": err400, "401": err401, "403": map[string]any{"description": "A filter or group_by names a field this caller may not read"}, "404": err404,
+				"422": map[string]any{"description": "Records do not group by the field group_by names"},
+			},
 		},
 	}
 	paths[base+"/stream"] = openAPIPath{
@@ -183,7 +197,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
 			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
 			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
-			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "422": err422, "503": err503Rules},
+			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),
 		"delete": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Delete a record", Security: bearer,
@@ -215,7 +229,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Restore a revision", Description: "The record's current state becomes a new revision first, so a restore is itself undoable.", Security: bearer,
 			Parameters: []openAPIParameter{schema, id, {Name: "rev_id", In: "path", Required: true, Description: "Revision id", Schema: map[string]any{"type": "string", "format": "uuid"}}},
-			Responses:  map[string]any{"200": ok200, "401": err401, "404": err404, "422": err422, "503": err503Rules},
+			Responses:  map[string]any{"200": ok200, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),
 	}
 	paths[base+"/{id}/publish"] = openAPIPath{
@@ -248,6 +262,7 @@ var engineOperations = []engineOperation{
 	{"get", "/api/v1/content/{schema}", "listContent", core.EffectRead},
 	{"post", "/api/v1/content/{schema}", "createContent", core.EffectWrite},
 	{"get", "/api/v1/content/{schema}/cursor", "listContentByCursor", core.EffectRead},
+	{"get", "/api/v1/content/{schema}/aggregate", "countContent", core.EffectRead},
 	{"get", "/api/v1/content/{schema}/stream", "streamContentChanges", core.EffectRead},
 	{"post", "/api/v1/content/{schema}/bulk", "createContentInBulk", core.EffectWrite},
 	{"get", "/api/v1/content/{schema}/{id}", "getContent", core.EffectRead},
@@ -379,6 +394,33 @@ func contentStreamDescription() string {
 		"The route takes no query parameters.\n\n" +
 		"A record created in posts arrives as " +
 		"`data: {\"data\":{\"id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"title\":\"Hello\"},\"event\":\"" + string(hooks.AfterCreate) + "\",\"schema\":\"posts\"}`."
+}
+
+// contentCountSchema is the answer of the count route.
+func contentCountSchema() map[string]any {
+	count := func(description string) map[string]any {
+		return map[string]any{"type": "integer", "minimum": 0, "description": description}
+	}
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"count", "groups", "more"},
+		"properties": map[string]any{
+			"count": count("Every record that matches the filters, the ones in groups left out included"),
+			"groups": map[string]any{
+				"type": "array", "maxItems": core.MaxContentGroups,
+				"description": "The largest count first, then in value order",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []string{"value", "count"},
+					"properties": map[string]any{
+						"value": map[string]any{"type": []string{"string", "boolean", "null"}, "description": "The option, true or false, or the related record's id. Null counts the records with no value."},
+						"count": count("The records that hold the value"),
+					},
+				},
+			},
+			"more": map[string]any{"type": "boolean", "description": "True when the records hold more values than groups lists"},
+		},
+	}
 }
 
 // contentStreamEventSchema describes one event of the change stream.
@@ -541,7 +583,7 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 		}},
 	})
 	set("/.well-known/jwks.json", "get", &openAPIOperation{
-		Tags: []string{"Content API / Auth"}, Summary: "The signing keys, as a JWK Set", Description: "Verify a token the engine issued without calling it: every key the engine signs with, current and rotated, by kid.",
+		Tags: []string{"Content API / Auth"}, Summary: "The signing keys, as a JWK Set", Description: "Verify a token the engine issued without calling it: the Ed25519 public key the engine signs with, under its kid. The set is empty when the engine signs with HMAC instead.",
 		Responses: map[string]any{"200": ok200},
 	})
 	set("/api/v1/schemas", "get", &openAPIOperation{
@@ -551,7 +593,7 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 	set("/api/v1/schemas/{name}", "get", &openAPIOperation{
 		Tags: []string{"Content API / Content Types"}, Summary: "Get a content type's definition", Security: bearer,
 		Parameters: []openAPIParameter{name},
-		Responses:  map[string]any{"200": ok200, "401": err401, "404": err404},
+		Responses:  map[string]any{"200": ok200, "401": err401, "403": map[string]any{"description": "The caller may not read this content type: the credential is held to other content types, the API key's scopes do not grant reading it, or no permission grants the caller's roles read on it. Access is decided before the name is looked up, so the answer is the same whether or not the content type exists"}, "404": err404},
 	})
 }
 
@@ -861,14 +903,15 @@ func documentDelivery(paths map[string]openAPIPath) {
 	populate := openAPIParameter{Name: "populate", In: "query", Description: "Relation fields to resolve inline, comma-separated, at most 8, each a path of at most 2 dot-separated segments. Each segment names a belongs_to relation into a marked content type, and anything else, a wildcard or a field mask included, is refused. A related record that is not published reads as null.", Schema: map[string]any{"type": "string"}}
 	depth := openAPIParameter{Name: "depth", In: "query", Description: "How many levels of belongs_to relations into marked content types to resolve. Other relations are not resolved.", Schema: map[string]any{"type": "integer", "minimum": 0, "maximum": deliveryMaxDepth}}
 	fields := openAPIParameter{Name: "fields", In: "query", Description: "The fields of each record's data to return, comma-separated. A relation field keeps both its stored column and its populated record. Every record carries id, created_at and updated_at, so the list may not name them. Each name appears once, with no spaces around it. A field marked private, a relation into a content type that is not marked and a field the content type does not have are refused alike.", Schema: map[string]any{"type": "string"}}
+	locale := openAPIParameter{Name: "locale", In: "query", Description: "The locale to serve each record's localized fields in, a language tag such as fr or pt-BR, read as written with no trimming or case folding. The Accept-Language header is never read here. Only the fields the content type marks localized change, related records are served as stored, and each record carries resolved_locale, the locale its fields came from. A locale the tenant does not serve on delivery answers 404, an empty page included.", Schema: map[string]any{"type": "string"}}
 	const served = "Published records only, without the fields marked private and the relations into content types that are not marked. Served public with s-maxage and a strong ETag, so a CDN may keep the answer. The tenant comes from the host. A parameter outside the ones listed, or one sent twice, is refused."
 	responses := map[string]any{
 		"200": map[string]any{"description": "OK"},
 		"304": map[string]any{"description": "Not modified"},
 		"400": map[string]any{"description": "A parameter outside the grammar, or a request that carries a credential"},
-		"404": map[string]any{"description": "No such record, or a content type that is not marked for public delivery"},
+		"404": map[string]any{"description": "No such record, a content type that is not marked for public delivery, or a locale the tenant does not serve on delivery"},
 		"429": map[string]any{"description": "Too many requests from this address"},
-		"503": map[string]any{"description": "The content type's definition or a related record could not be read"},
+		"503": map[string]any{"description": "The content type's definition, a related record or a localized record could not be read"},
 	}
 	paths["/api/v1/delivery/{schema}"] = openAPIPath{
 		"get": {
@@ -877,14 +920,14 @@ func documentDelivery(paths map[string]openAPIPath) {
 				{Name: "limit", In: "query", Description: "Records per page.", Schema: map[string]any{"type": "integer", "default": contentListDefaultLimit, "minimum": contentListMinLimit, "maximum": contentListMaxLimit}},
 				{Name: "offset", In: "query", Schema: map[string]any{"type": "integer", "default": 0, "minimum": 0, "maximum": deliveryMaxOffset}},
 				{Name: "sort", In: "query", Description: "The order of the list: sort=created_at for oldest first, or sort=-created_at for newest first, which is also the order without it. Records created at the same moment follow their id. Any other field answers 400.", Schema: map[string]any{"type": "string"}},
-				populate, depth, fields},
+				populate, depth, fields, locale},
 			Responses: responses,
 		},
 	}
 	paths["/api/v1/delivery/{schema}/{id}"] = openAPIPath{
 		"get": {
 			Tags: []string{tag}, Summary: "Get a published record", Description: served,
-			Parameters: []openAPIParameter{schema, id, populate, depth, fields},
+			Parameters: []openAPIParameter{schema, id, populate, depth, fields, locale},
 			Responses:  responses,
 		},
 	}

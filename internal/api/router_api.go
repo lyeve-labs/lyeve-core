@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/debug"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
+	"github.com/lyeve-labs/lyeve-core/internal/metrics"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
@@ -75,6 +77,15 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// An admin token is for the admin API. Here it is refused outright,
 	// on every route, rather than read as no credential.
 	r.Use(refuseAdminTokens)
+	// A site member's token, admitted on the routes that declare they take
+	// one and refused on every other. It is read ahead of every credential
+	// reader and of the chain below, so nothing after this point meets a
+	// member anywhere else.
+	memberRoutes, err := memberRouteKeys(o.declaredRouteSets())
+	if err != nil {
+		return nil, fmt.Errorf("api router: %w", err)
+	}
+	r.Use(memberAuth(cfg.JWTSecrets, routeIn(root, memberRoutes), o.memberTypes))
 
 	// Kubernetes health probes
 	if o.healthProbes != nil {
@@ -103,7 +114,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	}
 	schemaPresent := func() bool { return !schemaEngineAbsent(contentSchemas) }
 
-	contentStore := newContentStore(pool, contentSchemas, cfg.CacheTTL, cfg.CacheMaxEntries).
+	contentStore := newContentStore(pool, contentSchemas, cfg.CacheTTL, cfg.CacheMaxEntries, cfg.CacheListMaxBytes).
 		WithValueShaper(o.contentValueShaper)
 	// Hand the same instance to the plugin host: a plugin that writes content
 	// must invalidate the very caches these reads are served from.
@@ -120,7 +131,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		streamCredential: streamCredential(tokenVersionGetter(userStore), o.apiKeyAuth)}
 
 	secureCook := cfg.SecureCookie
-	authHandler := NewAuthHandler(userStore, o.mfaStore, pool, cfg.JWTSecret, cfg.JWTExpirySecs, secureCook)
+	authHandler := NewAuthHandler(userStore, o.mfaStore, pool, cfg.JWTSecret, cfg.JWTExpirySecs, secureCook, cfg.PasswordHashAlgo)
 	authHandler.WithSharedLockoutBackend(o.lockoutBackend)
 	authHandler.WithMemberships(o.memberships)
 	authHandler.host = o.scalingHost
@@ -279,17 +290,20 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 			// Content a shared cache may keep is served on /delivery above.
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}", contentHandler.List)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/cursor", contentHandler.ListCursor)
+			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/aggregate", contentHandler.Aggregate)
 			// Stream: no cache policy (SSE, chunked transfer).
 			r.Get("/content/{schema}/stream", contentHandler.Stream)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/{id}", contentHandler.Get)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/{id}/relations/{field}", contentHandler.ListRelations)
 			r.With(apimw.CacheWithPolicy(apimw.DefaultContentPolicy)).Get("/content/{schema}/{id}/revisions", contentHandler.ListRevisions)
 
-			// Content writes: editor, admin, super_admin only
-			r.With(requireRole("editor", "admin", "super_admin")).Post("/content/{schema}", contentHandler.Create)
+			// Content writes: editor, admin, super_admin only. A site member
+			// passes the role gate of the three that take a member token,
+			// and the type's rule, the row rule and the owner decide.
+			r.With(membersOr(requireRole("editor", "admin", "super_admin"))).Post("/content/{schema}", contentHandler.Create)
 			r.With(requireRole("editor", "admin", "super_admin")).Post("/content/{schema}/bulk", contentHandler.BulkCreate)
-			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}", contentHandler.Update)
-			r.With(requireRole("editor", "admin", "super_admin")).Delete("/content/{schema}/{id}", contentHandler.Delete)
+			r.With(membersOr(requireRole("editor", "admin", "super_admin"))).Put("/content/{schema}/{id}", contentHandler.Update)
+			r.With(membersOr(requireRole("editor", "admin", "super_admin"))).Delete("/content/{schema}/{id}", contentHandler.Delete)
 			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}/relations/{field}", contentHandler.SetRelations)
 			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}/publish", contentHandler.Publish)
 			r.With(requireRole("editor", "admin", "super_admin")).Put("/content/{schema}/{id}/unpublish", contentHandler.Unpublish)
@@ -319,10 +333,14 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 // passes whatever the store does with a cached row.
 //
 // The kernel's content caches stay in process memory whatever CACHE_DRIVER
-// says. A shared backend would not help: a write flushes the list cache whole,
-// which on a shared backend flushes every key in it. Replicas keep their
-// memory caches coherent through the instance bus.
-func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, maxEntries int) *db.ContentStore {
+// says. A write drops its tenant's lists by key prefix, which a shared backend
+// would have to scan for. Replicas keep their memory caches coherent through
+// the instance bus only once a plugin providing core.ClusterTransportProvider
+// attaches a transport to it. Without one the process runs as a single
+// instance, and a write on another replica reaches these caches only when
+// their entries expire. The list cache is bounded in bytes, because pages
+// differ in size by their limit and their rows.
+func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, maxEntries int, listMaxBytes int64) *db.ContentStore {
 	cacheCfg := cache.CacheConfig{
 		Driver:     "memory",
 		TTL:        ttl,
@@ -333,10 +351,6 @@ func newContentStore(pool db.DB, schemas core.SchemaSource, ttl time.Duration, m
 		slog.Error("failed to init item cache; falling back to no-cache", "error", ierr)
 		itemCache = nil
 	}
-	listCache, lerr := cache.New[[]*domain.Content](cacheCfg, "content:list")
-	if lerr != nil {
-		slog.Error("failed to init list cache; falling back to no-cache", "error", lerr)
-		listCache = nil
-	}
-	return db.NewContentStoreWithCache(pool, schemas, itemCache, listCache)
+	listCache := cache.NewMemoryBytes[string, []*domain.Content](listMaxBytes, ttl, db.PageBytes)
+	return db.NewContentStoreWithCache(pool, schemas, itemCache, listCache).OnListCacheRead(metrics.RecordContentListCache)
 }

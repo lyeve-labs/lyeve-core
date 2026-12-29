@@ -30,8 +30,15 @@ func TestEngineHost_ContentEntryWriter_RegisteredByPlugin(t *testing.T) {
 	owner := core.NewScopedHost(h, "content", core.CapDBWrite|core.CapRoutes|core.CapContentEntryWriter)
 	consumer := core.NewScopedHost(h, "bulk-import", core.CapRoutes)
 	owner.RegisterContentEntryWriter(w)
-	if got := consumer.ContentEntryWriter(); got != core.ContentEntryWriter(w) {
-		t.Errorf("consumer ContentEntryWriter() = %v, want the writer the owner registered", got)
+	if got := provider.ContentEntryWriter(); got != core.ContentEntryWriter(w) {
+		t.Errorf("ContentEntryWriter() = %v, want the writer the owner registered", got)
+	}
+	got := consumer.ContentEntryWriter()
+	if got == nil {
+		t.Fatal("consumer ContentEntryWriter() = nil, want the writer the owner registered")
+	}
+	if saved, err := got.SaveContentEntry(context.Background(), core.ContentEntryInput{}); err != nil || saved.Outcome != core.ContentEntryCreated {
+		t.Errorf("consumer save = %v, %v, want the registered writer's answer", saved, err)
 	}
 	owner.RegisterContentEntryWriter(nil)
 	if got := consumer.ContentEntryWriter(); got != nil {

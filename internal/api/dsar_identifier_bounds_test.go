@@ -31,7 +31,7 @@ func TestDSARHandler_Erase_RejectsIdentifierLongerThanAnAddress(t *testing.T) {
 	eraser := &recordingEraser{}
 	compliance.RegisterSubjectEraser(eraser)
 
-	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil)
+	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil, nil)
 
 	oversize := strings.Repeat("x", 321)
 	body, err := json.Marshal(map[string]string{"identifier": oversize})
@@ -59,7 +59,7 @@ func TestDSARHandler_Erase_RejectsIdentifierLongerThanAnAddress(t *testing.T) {
 }
 
 func TestDSARHandler_Export_RejectsIdentifierLongerThanAnAddress(t *testing.T) {
-	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil)
+	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil, nil)
 
 	body, err := json.Marshal(map[string]string{"identifier": strings.Repeat("x", 321)})
 	if err != nil {
@@ -82,7 +82,7 @@ func TestDSARHandler_Export_RejectsIdentifierLongerThanAnAddress(t *testing.T) {
 func TestDSARHandler_Erase_AcceptsTheLongestAddressAllowed(t *testing.T) {
 	compliance.RegisterSubjectEraser(&recordingEraser{})
 
-	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil)
+	handler := NewDSARHandler(&mockAuditWriter{}, nil, nil, nil)
 
 	longest := strings.Repeat("a", 64) + "@" + strings.Repeat("b", 251) + ".com"
 	if len(longest) != 320 {

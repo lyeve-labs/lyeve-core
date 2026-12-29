@@ -284,6 +284,11 @@ func resolveConfig() (*Config, error) {
 	}
 	backpressurePoolPressureThreshold := 0.85
 	if v := lookup("BACKPRESSURE_POOL_PRESSURE_THRESHOLD"); v != "" {
+		// Deprecated: still read and checked, but it decides nothing. The
+		// shedder refused work the engine could serve whenever the pool was
+		// busy, so it now reads how long requests wait for a connection.
+		slog.Warn("deprecated config", "warning", "BACKPRESSURE_POOL_PRESSURE_THRESHOLD has no effect and stops being read after the next minor release. "+
+			"With BACKPRESSURE_ENABLED the shedder now acts on how long requests wait for a database connection, which needs no setting.")
 		n, err := strconv.ParseFloat(v, 64)
 		if err != nil {
 			return nil, fmt.Errorf("BACKPRESSURE_POOL_PRESSURE_THRESHOLD must be a number: %w", err)
@@ -478,22 +483,23 @@ func resolveConfig() (*Config, error) {
 		return nil, fmt.Errorf("TLS_CERT_FILE and TLS_KEY_FILE must be set together")
 	}
 
-	adminConsoleKey, keyFrom, err := consoleKeySetting("LYEVE_CONSOLE_KEY", "ADMIN_CONSOLE_KEY")
-	if err != nil {
-		return nil, err
+	// Retired: the console key's old names. Warned about for one minor
+	// release.
+	for _, n := range [][2]string{{"ADMIN_CONSOLE_KEY", "LYEVE_CONSOLE_KEY"}, {"ADMIN_CONSOLE_KEY_PREVIOUS", "LYEVE_CONSOLE_KEY_PREVIOUS"}} {
+		if lookup(n[0]) != "" {
+			slog.Warn("retired config", "warning", n[0]+" is no longer read by the engine. Set "+n[1]+" instead.")
+		}
 	}
+	adminConsoleKey := lookup("LYEVE_CONSOLE_KEY")
 	if adminConsoleKey != "" && len(adminConsoleKey) < 32 {
-		return nil, fmt.Errorf("%s must be at least 32 characters, got %d", keyFrom, len(adminConsoleKey))
+		return nil, fmt.Errorf("LYEVE_CONSOLE_KEY must be at least 32 characters, got %d", len(adminConsoleKey))
 	}
-	adminConsoleKeyPrevious, previousFrom, err := consoleKeySetting("LYEVE_CONSOLE_KEY_PREVIOUS", "ADMIN_CONSOLE_KEY_PREVIOUS")
-	if err != nil {
-		return nil, err
-	}
+	adminConsoleKeyPrevious := lookup("LYEVE_CONSOLE_KEY_PREVIOUS")
 	if adminConsoleKeyPrevious != "" && len(adminConsoleKeyPrevious) < 32 {
-		return nil, fmt.Errorf("%s must be at least 32 characters, got %d", previousFrom, len(adminConsoleKeyPrevious))
+		return nil, fmt.Errorf("LYEVE_CONSOLE_KEY_PREVIOUS must be at least 32 characters, got %d", len(adminConsoleKeyPrevious))
 	}
 	if adminConsoleKeyPrevious != "" && adminConsoleKey == "" {
-		return nil, fmt.Errorf("%s is set without %s", previousFrom, strings.TrimSuffix(previousFrom, "_PREVIOUS"))
+		return nil, fmt.Errorf("LYEVE_CONSOLE_KEY_PREVIOUS is set without LYEVE_CONSOLE_KEY")
 	}
 
 	enforceAPIKeyPepper := lookup("ENFORCE_API_KEY_PEPPER") == "true"
@@ -503,6 +509,10 @@ func resolveConfig() (*Config, error) {
 		return nil, err
 	}
 	cacheMaxEntries, err := parseCacheMaxEntries()
+	if err != nil {
+		return nil, err
+	}
+	cacheListMaxBytes, err := parseCacheListMaxBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -583,6 +593,7 @@ func resolveConfig() (*Config, error) {
 		PreStopDrainDelay:                 preStopDrain,
 		CacheTTL:                          cacheTTL,
 		CacheMaxEntries:                   cacheMaxEntries,
+		CacheListMaxBytes:                 cacheListMaxBytes,
 		DeliveryMaxAge:                    deliveryMaxAge,
 		DeliverySharedMaxAge:              deliverySharedMaxAge,
 		DatabaseDriver:                    envOr("DATABASE_DRIVER", db.EngineFromDSN(dbURL)),
@@ -716,6 +727,24 @@ func parseCacheMaxEntries() (int, error) {
 	return n, nil
 }
 
+// parseCacheListMaxBytes reads the bound in bytes of the cached list pages,
+// which every tenant shares. A count would let a page of a hundred large rows
+// weigh the same as a page of one.
+func parseCacheListMaxBytes() (int64, error) {
+	v := lookup("CACHE_LIST_MAX_BYTES")
+	if v == "" {
+		return 64 << 20, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("CACHE_LIST_MAX_BYTES must be a number: %w", err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("CACHE_LIST_MAX_BYTES must be positive, got %d", n)
+	}
+	return n, nil
+}
+
 // maxDeliverySeconds caps a delivery lifetime at one day.
 const maxDeliverySeconds = 86400
 
@@ -735,28 +764,6 @@ func parseDeliverySeconds(key string, def int) (time.Duration, error) {
 		return 0, fmt.Errorf("%s must be from 1 to %d seconds, got %d", key, maxDeliverySeconds, n)
 	}
 	return time.Duration(n) * time.Second, nil
-}
-
-// consoleKeySetting reads a console key setting under its current name and
-// its deprecated one, and returns the value with the name it came from. Both
-// names set to different values is refused, because either choice would sign
-// with a key the operator did not mean.
-func consoleKeySetting(name, deprecated string) (value, from string, err error) {
-	current, old := lookup(name), lookup(deprecated)
-	if old != "" {
-		// Deprecated: the old name is read for one more minor release. The
-		// engine logs one JSON object per line, so this goes through slog.
-		slog.Warn("deprecated config", "warning", fmt.Sprintf("%s is deprecated and stops being read after the next minor release. Set %s instead.", deprecated, name))
-	}
-	switch {
-	case current != "" && old != "" && current != old:
-		return "", "", fmt.Errorf("%s and %s are set to different values, so unset %s", name, deprecated, deprecated)
-	case current != "":
-		return current, name, nil
-	case old != "":
-		return old, deprecated, nil
-	}
-	return "", name, nil
 }
 
 func envOr(key, fallback string) string {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -30,6 +31,12 @@ var (
 	// root cause with this sentinel and the HTTP layer maps it to 503 when
 	// the top-level error is errors.Is(err, ErrServiceUnavailable).
 	ErrServiceUnavailable = errors.New("service unavailable")
+
+	// ErrDatabaseBusy says no database connection came free within the
+	// longest a request waits for one. It wraps ErrServiceUnavailable, so it
+	// maps to 503 wherever that does, and the response that carries it tells
+	// the client when to retry. A store wraps it with %w like any other.
+	ErrDatabaseBusy = fmt.Errorf("database busy: %w", ErrServiceUnavailable)
 
 	// ErrNotGranted says the license does not grant the capability an
 	// operation needs. A plugin wraps it in a sentinel of its own, and the

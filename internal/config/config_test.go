@@ -783,6 +783,29 @@ func TestLoad_CacheMaxEntries_NonPositive(t *testing.T) {
 	assert.Contains(t, err.Error(), "positive")
 }
 
+// The cached list pages are bounded in bytes, 64 MiB unless set, and a value
+// that is not a positive number fails the boot.
+func TestLoad_CacheListMaxBytes(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/cms")
+	t.Setenv("JWT_SECRET", "test-secret-16+chars!")
+	t.Setenv("ENCRYPTION_KEY", "separate-encryption-key-128-bits-long")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, int64(64<<20), cfg.CacheListMaxBytes)
+
+	t.Setenv("CACHE_LIST_MAX_BYTES", "1048576")
+	cfg, err = config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1<<20), cfg.CacheListMaxBytes)
+
+	for _, v := range []string{"abc", "0", "-1"} {
+		t.Setenv("CACHE_LIST_MAX_BYTES", v)
+		_, err = config.Load()
+		assert.ErrorContains(t, err, "CACHE_LIST_MAX_BYTES", v)
+	}
+}
+
 // TestLoad_MalformedDotenv_Warns verifies that a malformed .env file
 // (not absent: actually present but containing parse errors) produces
 // a stderr warning so operators know their configuration is broken.
@@ -1422,9 +1445,9 @@ func TestLoad_SetupToken(t *testing.T) {
 	})
 }
 
-// The console key is read as LYEVE_CONSOLE_KEY, and the old ADMIN_CONSOLE_KEY
-// names still work for one more minor release. Each error names the variable
-// the value came from, and an old name that is read is reported as deprecated.
+// The console key is read as LYEVE_CONSOLE_KEY and LYEVE_CONSOLE_KEY_PREVIOUS
+// only. A boot that still sets an old ADMIN_CONSOLE_KEY name is told the
+// engine no longer reads it and which name to set, and boots.
 func TestLoad_ConsoleKeyNames(t *testing.T) {
 	current, previous, other := strings.Repeat("n", 32), strings.Repeat("o", 32), strings.Repeat("x", 32)
 	tests := []struct {
@@ -1440,21 +1463,15 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 			wantKeys: [][]byte{[]byte(current)},
 		},
 		{
-			name:     "old name alone",
+			name:     "old name alone is not read",
 			env:      map[string]string{"ADMIN_CONSOLE_KEY": current},
-			wantKeys: [][]byte{[]byte(current)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY is deprecated", "LYEVE_CONSOLE_KEY"},
+			wantWarn: []string{"ADMIN_CONSOLE_KEY is no longer read by the engine", "Set LYEVE_CONSOLE_KEY instead"},
 		},
 		{
-			name:     "both names equal",
-			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY": current},
+			name:     "old name beside the new one is ignored",
+			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY": other},
 			wantKeys: [][]byte{[]byte(current)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY is deprecated"},
-		},
-		{
-			name:    "both names different",
-			env:     map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY": other},
-			wantErr: []string{"LYEVE_CONSOLE_KEY and ADMIN_CONSOLE_KEY are set to different values"},
+			wantWarn: []string{"ADMIN_CONSOLE_KEY is no longer read by the engine"},
 		},
 		{
 			name:     "previous from the new name",
@@ -1462,21 +1479,10 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 			wantKeys: [][]byte{[]byte(current), []byte(previous)},
 		},
 		{
-			name:     "previous from the old name",
+			name:     "old previous name is not read",
 			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY_PREVIOUS": previous},
-			wantKeys: [][]byte{[]byte(current), []byte(previous)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is deprecated", "LYEVE_CONSOLE_KEY_PREVIOUS"},
-		},
-		{
-			name:     "previous under both names equal",
-			env:      map[string]string{"LYEVE_CONSOLE_KEY": current, "LYEVE_CONSOLE_KEY_PREVIOUS": previous, "ADMIN_CONSOLE_KEY_PREVIOUS": previous},
-			wantKeys: [][]byte{[]byte(current), []byte(previous)},
-			wantWarn: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is deprecated"},
-		},
-		{
-			name:    "previous under both names different",
-			env:     map[string]string{"LYEVE_CONSOLE_KEY": current, "LYEVE_CONSOLE_KEY_PREVIOUS": previous, "ADMIN_CONSOLE_KEY_PREVIOUS": other},
-			wantErr: []string{"LYEVE_CONSOLE_KEY_PREVIOUS and ADMIN_CONSOLE_KEY_PREVIOUS are set to different values"},
+			wantKeys: [][]byte{[]byte(current)},
+			wantWarn: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is no longer read by the engine", "Set LYEVE_CONSOLE_KEY_PREVIOUS instead"},
 		},
 		{
 			name:    "new previous without any current key",
@@ -1484,29 +1490,14 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 			wantErr: []string{"LYEVE_CONSOLE_KEY_PREVIOUS is set without LYEVE_CONSOLE_KEY"},
 		},
 		{
-			name:    "old previous without any current key",
-			env:     map[string]string{"ADMIN_CONSOLE_KEY_PREVIOUS": previous},
-			wantErr: []string{"ADMIN_CONSOLE_KEY_PREVIOUS is set without ADMIN_CONSOLE_KEY"},
-		},
-		{
-			name:    "short key under the new name",
+			name:    "short key",
 			env:     map[string]string{"LYEVE_CONSOLE_KEY": "short"},
 			wantErr: []string{"LYEVE_CONSOLE_KEY must be at least 32 characters"},
 		},
 		{
-			name:    "short key under the old name",
-			env:     map[string]string{"ADMIN_CONSOLE_KEY": "short"},
-			wantErr: []string{"ADMIN_CONSOLE_KEY must be at least 32 characters"},
-		},
-		{
-			name:    "short previous under the new name",
+			name:    "short previous",
 			env:     map[string]string{"LYEVE_CONSOLE_KEY": current, "LYEVE_CONSOLE_KEY_PREVIOUS": "short"},
 			wantErr: []string{"LYEVE_CONSOLE_KEY_PREVIOUS must be at least 32 characters"},
-		},
-		{
-			name:    "short previous under the old name",
-			env:     map[string]string{"ADMIN_CONSOLE_KEY": current, "ADMIN_CONSOLE_KEY_PREVIOUS": "short"},
-			wantErr: []string{"ADMIN_CONSOLE_KEY_PREVIOUS must be at least 32 characters"},
 		},
 	}
 	for _, tt := range tests {
@@ -1518,8 +1509,8 @@ func TestLoad_ConsoleKeyNames(t *testing.T) {
 				t.Setenv(k, tt.env[k])
 			}
 
-			// The engine logs one JSON object per line, so the deprecation
-			// goes through slog and never to stderr as plain text.
+			// The engine logs one JSON object per line, so the warning goes
+			// through slog and never to stderr as plain text.
 			var logs bytes.Buffer
 			prev, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))

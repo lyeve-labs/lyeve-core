@@ -69,7 +69,7 @@ func TestProjectContentAs_KeepsTheEntryCreationTime(t *testing.T) {
 			}))
 			assert.Equal(t, first, createdAt(older))
 			assert.Equal(t, second, createdAt(newer))
-			rows, err := h.contentStore.ListPage(ctx, schema, db.ListQuery{Limit: 10})
+			rows, err := h.contentStore.ListPage(ctx, schema, db.ListQuery{Rows: core.RowReach{All: true}, Limit: 10})
 			require.NoError(t, err)
 			require.Len(t, rows, 2)
 			assert.Equal(t, []uuid.UUID{newer, older}, []uuid.UUID{rows[0].ID, rows[1].ID}, "newest first")

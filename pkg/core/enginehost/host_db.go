@@ -11,6 +11,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // Pool exposes the underlying connection pool to engine code in the same
@@ -73,6 +74,11 @@ func (h *engineHost) AdminQuerier(ctx context.Context) core.Querier {
 // In single-tenant mode (cfg.MultiTenant == false) or when tenantID is
 // empty, this is a transparent pass-through: returns (ctx, noop, nil)
 // with no connection acquisition.
+//
+// The acquire waits as the context's acquire scope says: at most its bound
+// when the caller set one with engine.WithAcquireScope, as a request does,
+// and otherwise as long as ctx allows. This method sets none, because it
+// cannot tell a request from background work.
 func (h *engineHost) AcquireTenantConn(ctx context.Context, tenantID string) (context.Context, func(), error) {
 	noop := func() {}
 	if !h.cfg.MultiTenant || tenantID == "" {
@@ -189,7 +195,7 @@ func (q *poolQuerier) Begin(ctx context.Context) (core.Tx, error) {
 	// transaction are rewritten the same way the pool rewrites the ones outside
 	// it: placeholders, and sys_* qualification for a transaction that inherited
 	// a tenant-scoped connection.
-	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool)}, nil
+	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool), bound: engine.WriteBoundFrom(ctx)}, nil
 }
 
 // BeginIsolated implements core.IsolatedTxBeginner. A pool that cannot honor
@@ -206,7 +212,7 @@ func (q *poolQuerier) BeginIsolated(ctx context.Context, level core.IsolationLev
 	if err != nil {
 		return nil, err
 	}
-	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool)}, nil
+	return &pgxTx{tx: tx, engine: q.pool.Engine(), sysDB: poolDatabaseName(q.pool), bound: engine.WriteBoundFrom(ctx)}, nil
 }
 
 // sqlIsolation maps the levels core names to database/sql's.
@@ -277,6 +283,10 @@ func (q *adminDBQuerier) Query(ctx context.Context, sql string, args ...any) (co
 }
 
 func (q *adminDBQuerier) Exec(ctx context.Context, sql string, args ...any) (core.CommandTag, error) {
+	// The statement commits on its own.
+	if err := engine.StartCommit(ctx); err != nil {
+		return core.CommandTag{}, err
+	}
 	res, err := q.db.ExecContext(ctx, sql, args...)
 	if err != nil {
 		return core.CommandTag{}, err
@@ -292,7 +302,7 @@ func (q *adminDBQuerier) Begin(ctx context.Context) (core.Tx, error) {
 	}
 	// No engine, so no rewriting: the same contract as this querier's own
 	// methods, which hand SQL to the raw pool in the engine's own dialect.
-	return &pgxTx{tx: tx}, nil
+	return &pgxTx{tx: tx, bound: engine.WriteBoundFrom(ctx)}, nil
 }
 
 // pgxRows: wraps *sql.Rows to implement core.Rows
@@ -324,7 +334,15 @@ func discardConn(conn *sql.Conn) {
 // once that tenant is deleted. The engine's own schema work does this for
 // itself. This is the same guarantee, offered to a plugin that cannot
 // reach the database name to do it.
+//
+// A plugin commits on this connection where the engine cannot see the
+// commit, so taking it lifts the request's write bound: the bound would
+// otherwise cut the work after that commit and answer that nothing was
+// stored.
 func (h *engineHost) EngineDBConn(ctx context.Context) (*sql.Conn, error) {
+	if err := engine.StartCommit(ctx); err != nil {
+		return nil, fmt.Errorf("engine database connection: %w", err)
+	}
 	if h.rawDB == nil {
 		return nil, errors.New("engine database connection: no pool on this host")
 	}

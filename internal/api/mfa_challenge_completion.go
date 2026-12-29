@@ -53,7 +53,7 @@ func (h *AuthHandler) CompleteMFAChallenge(ctx context.Context, challengeToken s
 	}
 	// The tenant is resolved again rather than read from the claim, so a
 	// membership revoked since the password step is caught here.
-	tenantID, roles, err := h.resolveActingTenant(ctx, user, claims.TenantID)
+	tenantID, roles, err := h.resolveSessionTenant(ctx, user, claims.TenantID)
 	if errors.Is(err, errNotAMember) {
 		return "", core.ErrMFAChallengeInvalid
 	}

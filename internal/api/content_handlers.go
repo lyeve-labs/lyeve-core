@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
@@ -29,7 +30,8 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "list") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "read") {
+	reach, ok := h.checkPermission(w, r, schemaName, "read")
+	if !ok {
 		return
 	}
 	hidden, maskOK := h.hiddenFor(w, r, schemaName)
@@ -54,25 +56,8 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ?filters[author_id]=uuid  ->  map[string]any{"author_id": "uuid"}
-	filters, err := parseFilters(r)
-	if err != nil {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
-		return
-	}
-	conds, ok := takeConditions(r.URL.Query(), filters)
+	filters, ranges, conds, ok := listFilters(w, r)
 	if !ok {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
-		return
-	}
-	ranges := takeRanges(filters)
-	if conds, ok = takePaths(filters, ranges, conds); !ok {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
-		return
-	}
-	if pathConditions(conds) > db.MaxPathConditions {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf(
-			"invalid query parameter: filters: a list takes at most %d conditions on a related entry's fields", db.MaxPathConditions))
 		return
 	}
 	sort, ok := parseListSort(r)
@@ -95,7 +80,7 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.store.ListPage(r.Context(), schemaName, db.ListQuery{
 		Limit: limit, Offset: offset, Filters: filters, Ranges: ranges, Conditions: conds, Sort: sort,
-		PathGate: h.pathGate(w, r),
+		PathGate: h.pathGate(w, r), Rows: reach,
 	})
 	if err != nil {
 		storeError(w, r, err, "failed to list content")
@@ -126,7 +111,8 @@ func (h *ContentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "get") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "read") {
+	reach, ok := h.checkPermission(w, r, schemaName, "read")
+	if !ok {
 		return
 	}
 	hidden, maskOK := h.hiddenFor(w, r, schemaName)
@@ -149,7 +135,7 @@ func (h *ContentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item, err := h.store.GetByID(r.Context(), schemaName, id)
+	item, err := h.reachedRow(r, schemaName, id, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to get content")
 		return
@@ -183,7 +169,8 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "create") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "create") {
+	reach, ok := h.checkPermission(w, r, schemaName, "create")
+	if !ok {
 		return
 	}
 	mask, maskOK := h.maskFor(w, r, schemaName)
@@ -208,7 +195,15 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, ok := h.prepareCreate(w, r, sc, input.Data)
+	owner, ok := h.ownerFor(w, r, sc, reach)
+	if !ok || refuseOwner(w, r, sc, input.Data) {
+		return
+	}
+	data, ok := draftForMember(w, r, sc, input.Data)
+	if !ok {
+		return
+	}
+	data, ok = h.prepareCreate(w, r, sc, data)
 	if !ok {
 		return
 	}
@@ -221,7 +216,11 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item, err := h.store.Insert(r.Context(), schemaName, input.Data)
+	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, input.Data))
+	if !ok {
+		return
+	}
+	item, err := h.store.Insert(stored.Context(), schemaName, input.Data)
 	if err != nil {
 		storeError(w, r, err, "failed to create content")
 		return
@@ -243,7 +242,8 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "update") {
+	reach, ok := h.checkPermission(w, r, schemaName, "update")
+	if !ok {
 		return
 	}
 	mask, maskOK := h.maskFor(w, r, schemaName)
@@ -269,34 +269,52 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
-	input.Data = withoutStatus(input.Data)
+	sent := input.Data
+	input.Data = withoutStatus(sent)
 	if err := coerceNumbers(sc, input.Data); err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
-	existing, err := h.store.GetByID(r.Context(), schemaName, id)
+	existing, err := h.reachedRow(r, schemaName, id, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to get content for update")
 		return
 	}
 
-	if !h.validatePatch(w, r, sc, input.Data, existing.Data) {
+	// The owner and a member's status are judged after the row, so a body that
+	// carries one says nothing about a row the caller does not reach.
+	readable := mask(existing.Data)
+	input.Data, ok = dropOwner(w, r, sc, input.Data, readable)
+	if !ok || refuseMemberStatus(w, r, sc, sent, readable) {
 		return
 	}
 
-	if err := h.hooks.Run(r.Context(), hooks.Event{
-		Type: hooks.BeforeUpdate, Schema: schemaName, Data: input.Data, OldData: existing.Data,
-	}); err != nil {
-		httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
+	item, existing, err := h.saveRacing(r, schemaName, id, existing, reach, func(current *domain.Content) (*domain.Content, error) {
+		if !h.validatePatch(w, r, sc, input.Data, current.Data) {
+			return nil, errAnswered
+		}
+
+		if err := h.hooks.Run(r.Context(), hooks.Event{
+			Type: hooks.BeforeUpdate, Schema: schemaName, Data: input.Data, OldData: current.Data,
+		}); err != nil {
+			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
+			return nil, errAnswered
+		}
+		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, input.Data))
+		if !ok {
+			return nil, errAnswered
+		}
+
+		// Snapshot the pre-update state so the revision history records every
+		// write and the restore path has something to restore.
+		h.snapshot(r, schemaName, id, current.Data)
+
+		return h.store.Update(stored.Context(), schemaName, id, input.Data, current.UpdatedAt)
+	})
+	if errors.Is(err, errAnswered) {
 		return
 	}
-
-	// Snapshot the pre-update state so the revision history records every
-	// write and the restore path has something to restore.
-	h.snapshot(r, schemaName, id, existing.Data)
-
-	item, err := h.store.Update(r.Context(), schemaName, id, input.Data, existing.UpdatedAt)
 	if err != nil {
 		storeError(w, r, err, "failed to update content")
 		return
@@ -309,6 +327,41 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, item)
 }
 
+// errAnswered is what a save passed to saveRacing returns once it has
+// answered the request itself.
+var errAnswered = errors.New("content: request answered")
+
+// saveRacing runs save against existing, the entry as the handler read it.
+// The API carries no version for an entry, so a write that lands between that
+// read and the save's update is one the caller never judged. A save that
+// loses that race reads the entry again from the database, because the cache
+// can still hold the row the race replaced, and runs once more, so the later
+// writer wins. A second loss comes back as db.ErrContentConflict, which
+// answers 409. It returns the entry the last attempt saved against. An entry
+// read again is held to reach once more.
+//
+// No connection is held across the attempts: each store call takes and
+// returns its own, and no transaction is open between them. Each wait for a
+// connection keeps the request's bound, and once the pool refused a request
+// every later wait in it fails at once, so a busy pool never reaches the
+// retry.
+func (h *ContentHandler) saveRacing(r *http.Request, schemaName string, id uuid.UUID, existing *domain.Content, reach core.RowReach, save func(existing *domain.Content) (*domain.Content, error)) (*domain.Content, *domain.Content, error) {
+	item, err := save(existing)
+	if !errors.Is(err, db.ErrContentConflict) {
+		return item, existing, err
+	}
+	if reach.All {
+		existing, err = h.store.GetCurrent(r.Context(), schemaName, id)
+	} else {
+		existing, err = h.reachedRow(r, schemaName, id, reach)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	item, err = save(existing)
+	return item, existing, err
+}
+
 // Delete removes a content entry.
 // DELETE /api/v1/content/{schema}/{id}
 func (h *ContentHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +369,8 @@ func (h *ContentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "delete") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "delete") {
+	reach, ok := h.checkPermission(w, r, schemaName, "delete")
+	if !ok {
 		return
 	}
 
@@ -326,7 +380,7 @@ func (h *ContentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.store.GetByID(r.Context(), schemaName, id)
+	existing, err := h.reachedRow(r, schemaName, id, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to get content for delete")
 		return
@@ -357,7 +411,8 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "create") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "create") {
+	reach, ok := h.checkPermission(w, r, schemaName, "create")
+	if !ok {
 		return
 	}
 	mask, maskOK := h.maskFor(w, r, schemaName)
@@ -392,6 +447,15 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	owner, ok := h.ownerFor(w, r, sc, reach)
+	if !ok {
+		return
+	}
+	for _, item := range body.Items {
+		if refuseOwner(w, r, sc, item) {
+			return
+		}
+	}
 	for i, item := range body.Items {
 		data, ok := h.prepareCreate(w, r, sc, item)
 		if !ok {
@@ -410,7 +474,11 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	results, err := h.store.BulkInsert(r.Context(), schemaName, body.Items)
+	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, body.Items...))
+	if !ok {
+		return
+	}
+	results, err := h.store.BulkInsert(stored.Context(), schemaName, body.Items)
 	if err != nil {
 		if !storeRefused(w, r, err) {
 			httpx.ErrorReq(w, r, storeFailureStatus(r, err), "bulk insert failed")
@@ -433,7 +501,8 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 	if !h.runBeforeRequest(w, r, schemaName, "list") {
 		return
 	}
-	if !h.checkPermission(w, r, schemaName, "read") {
+	reach, ok := h.checkPermission(w, r, schemaName, "read")
+	if !ok {
 		return
 	}
 	hidden, maskOK := h.hiddenFor(w, r, schemaName)
@@ -466,7 +535,7 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.store.ListCursorSorted(r.Context(), schemaName, cursor, limit, h.draftResponse(w, r, schemaName), sort)
+	items, err := h.store.ListCursorSorted(r.Context(), schemaName, cursor, limit, h.draftResponse(w, r, schemaName), sort, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to list content")
 		return
@@ -605,6 +674,33 @@ func (h *ContentHandler) refuseHiddenFilters(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	return true
+}
+
+// listFilters reads the filters of a list or a count of one, and answers 400
+// and returns false when they cannot be read.
+func listFilters(w http.ResponseWriter, r *http.Request) (map[string]any, map[string]db.ListRange, []db.ListCondition, bool) {
+	// ?filters[author_id]=uuid  ->  map[string]any{"author_id": "uuid"}
+	filters, err := parseFilters(r)
+	if err != nil {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
+		return nil, nil, nil, false
+	}
+	conds, ok := takeConditions(r.URL.Query(), filters)
+	if !ok {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
+		return nil, nil, nil, false
+	}
+	ranges := takeRanges(filters)
+	if conds, ok = takePaths(filters, ranges, conds); !ok {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: filters")
+		return nil, nil, nil, false
+	}
+	if pathConditions(conds) > db.MaxPathConditions {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf(
+			"invalid query parameter: filters: a list takes at most %d conditions on a related entry's fields", db.MaxPathConditions))
+		return nil, nil, nil, false
+	}
+	return filters, ranges, conds, true
 }
 
 // parseFilters reads ?filters[col]=val query params into a map.
@@ -788,19 +884,20 @@ func pathConditions(conds []db.ListCondition) int {
 // count, on the terms a direct read of that type gets. A type whose drafts
 // count marks the answer private, as a populated relation does.
 func (h *ContentHandler) pathGate(w http.ResponseWriter, r *http.Request) db.PathGate {
-	return func(_ context.Context, schema string) (func(string) bool, bool, bool, error) {
-		switch err := h.authorize(r, schema, "read"); {
+	return func(_ context.Context, schema string) (func(string) bool, bool, core.RowReach, bool, error) {
+		reach, err := h.authorize(r, schema, "read")
+		switch {
 		case err == nil:
 		case errors.Is(err, errSchemaNotAllowed), errors.Is(err, errScopeDenied), errors.Is(err, errPermissionDenied), errors.Is(err, errNoCaller):
-			return nil, false, false, nil
+			return nil, false, core.RowReach{}, false, nil
 		default:
-			return nil, false, false, err
+			return nil, false, core.RowReach{}, false, err
 		}
 		hidden, err := h.hiddenFields(r, schema)
 		if err != nil {
-			return nil, false, false, err
+			return nil, false, core.RowReach{}, false, err
 		}
-		return hidden.Names, h.draftResponse(w, r, schema), true, nil
+		return hidden.Names, h.draftResponse(w, r, schema), reach, true, nil
 	}
 }
 

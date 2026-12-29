@@ -28,6 +28,7 @@ func TestDBCollector_CollectsAllMetrics(t *testing.T) {
 			MaxIdleClosed:      1200,
 			MaxIdleTimeClosed:  800,
 			MaxLifetimeClosed:  50,
+			AcquireRefused:     7,
 		}
 	})
 	r.MustRegister(c)
@@ -54,6 +55,7 @@ func TestDBCollector_CollectsAllMetrics(t *testing.T) {
 		{"lyeve_db_pool_max_idle_closed_total 1200"},
 		{"lyeve_db_pool_max_idle_time_closed_total 800"},
 		{"lyeve_db_pool_max_lifetime_closed_total 50"},
+		{"lyeve_db_pool_acquire_refused_total 7"},
 	}
 
 	for _, tt := range tests {
@@ -76,8 +78,8 @@ func TestDBCollector_DescribeFillsChannel(t *testing.T) {
 	for range ch {
 		count++
 	}
-	if count != 11 {
-		t.Errorf("Describe sent %d descriptors, want 11", count)
+	if count != 12 {
+		t.Errorf("Describe sent %d descriptors, want 12", count)
 	}
 }
 
@@ -92,8 +94,8 @@ func TestDBCollector_NilSafeDescribe(t *testing.T) {
 	for d := range ch {
 		descs = append(descs, d)
 	}
-	if len(descs) != 11 {
-		t.Errorf("got %d descriptors, want 11", len(descs))
+	if len(descs) != 12 {
+		t.Errorf("got %d descriptors, want 12", len(descs))
 	}
 }
 
@@ -109,8 +111,8 @@ func TestDBCollector_ZeroStats(t *testing.T) {
 		_ = m
 		count++
 	}
-	if count != 11 {
-		t.Errorf("Collect sent %d metrics, want 11", count)
+	if count != 12 {
+		t.Errorf("Collect sent %d metrics, want 12", count)
 	}
 }
 
@@ -180,8 +182,8 @@ func TestDBCollector_Utilization_ZeroMaxOpen(t *testing.T) {
 	for range ch {
 		count++
 	}
-	if count != 11 {
-		t.Errorf("Collect sent %d metrics, want 11", count)
+	if count != 12 {
+		t.Errorf("Collect sent %d metrics, want 12", count)
 	}
 }
 

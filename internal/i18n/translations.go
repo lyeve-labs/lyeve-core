@@ -203,6 +203,14 @@ var translations = map[Code]map[string]string{
 		"en": "The session store is temporarily unavailable. Please try again.",
 		"fr": "Le magasin de sessions est temporairement indisponible. Veuillez réessayer.",
 	},
+	CodeSignInBusy: {
+		"en": "Sign-in is busy. Please try again in a moment.",
+		"fr": "La connexion est momentanément saturée. Veuillez réessayer dans un instant.",
+	},
+	CodeDatabaseBusy: {
+		"en": "The server is busy. Please try again in a moment.",
+		"fr": "Le serveur est momentanément saturé. Veuillez réessayer dans un instant.",
+	},
 
 	// Validation
 	CodeValidationRequired: {
@@ -264,6 +272,14 @@ var translations = map[Code]map[string]string{
 	CodeValidationRelationSelfLink: {
 		"en": "The field {field} links a content type to itself, which keeps no links, so it cannot be written.",
 		"fr": "Le champ {field} relie un type de contenu à lui-même et ne conserve aucun lien. Il ne peut donc pas être écrit.",
+	},
+	CodeValidationOwnerNotWritable: {
+		"en": "The field {field} is set by the engine to the account that created the entry, so it cannot be written.",
+		"fr": "Le champ {field} est renseigné par le moteur avec le compte qui a créé l'entrée. Il ne peut donc pas être écrit.",
+	},
+	CodeValidationStatusNotWritable: {
+		"en": "Only the site's staff can publish an entry or change its status, so the field {field} cannot be written.",
+		"fr": "Seule l'équipe du site peut publier une entrée ou changer son statut. Le champ {field} ne peut donc pas être écrit.",
 	},
 
 	// Schema Validation

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
@@ -82,6 +82,10 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"id":    claims.UserID,
 		"email": claims.Email,
 		"roles": claims.Roles,
+		// The tenant this request acts in, as resolved from the token, a
+		// super admin's X-Tenant-ID or the address. It can differ from the
+		// account's own, and no client can work it out alone.
+		"tenant_id": core.TenantIDFromCtx(r.Context()),
 	})
 }
 
@@ -115,8 +119,9 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	// the database sees it, and answering 503 there would turn malformed input into
 	// a reported outage.
 	if hasControlChars(body.Email) {
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 
@@ -124,8 +129,9 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			// Enumeration prevention: unknown email -> decoy compare.
-			_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password)
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+			if h.decoyCompare(w, r, body.Password) {
+				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+			}
 			return
 		}
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
@@ -141,8 +147,9 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
 	if lerr != nil {
 		slog.Warn("lockout check failed in Token, failing closed", "err", lerr, "user_id", user.ID)
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 	if !reserved {
@@ -157,12 +164,19 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 			"max_attempts", lock.limit,
 			"window", h.LockoutWindow,
 			"note", h.lockoutScopeNote())
-		_ = auth.VerifyPassword(h.passwordHashAlgo, auth.DecoyHash(h.passwordHashAlgo), body.Password) // err suppressed: timing-attack mitigation, result intentionally discarded
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		if h.decoyCompare(w, r, body.Password) {
+			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
+		}
 		return
 	}
 
-	if err := auth.VerifyPassword(h.passwordHashAlgo, user.PasswordHash, body.Password); err != nil {
+	if err := h.checkPassword(r.Context(), user.PasswordHash, body.Password); err != nil {
+		if errors.Is(err, errComparesBusy) {
+			// The password was not checked, so the attempt does not count.
+			h.releasePasswordAttempt(r.Context(), user.ID, lock)
+			respondComparesBusy(w, r)
+			return
+		}
 		attemptCtx := failedAttemptContext(r.Context(), user)
 		slog.InfoContext(attemptCtx, "token login failed: password did not verify",
 			"user_id", user.ID,
@@ -309,7 +323,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// A refusal leaves the rotation in place: the session it refused stays
 	// ended.
 	restore := func() {
-		if err := h.refreshTokenStore.Unrotate(context.WithoutCancel(r.Context()), rotated, h.refreshTokenTTL); err != nil {
+		if err := h.refreshTokenStore.Unrotate(engine.Detach(r.Context()), rotated, h.refreshTokenTTL); err != nil {
 			slog.Warn("restore refresh token after a failed refresh", "err", err)
 		}
 	}
@@ -378,7 +392,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// Re-resolving rather than replaying the stored value re-checks the
 	// membership, so revoking someone's access to a tenant ends their session
 	// there at the next refresh instead of at token expiry.
-	actingTenant, actingRoles, err := h.resolveActingTenant(r.Context(), user, rotated.TenantID)
+	actingTenant, actingRoles, err := h.resolveSessionTenant(r.Context(), user, rotated.TenantID)
 	if err != nil {
 		if !errors.Is(err, errNotAMember) {
 			restore()

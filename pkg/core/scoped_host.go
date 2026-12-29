@@ -366,8 +366,10 @@ func (h *ScopedHost) UpdateContent(ctx context.Context, schemaName string, id uu
 }
 
 // UpdateContentAs is UpdateContent under this plugin's name, whatever name
-// the caller passes. Implements PluginContentEditor.
+// the caller passes. Implements PluginContentEditor. The context names this
+// plugin too, which ContentWriterPlugin reads.
 func (h *ScopedHost) UpdateContentAs(ctx context.Context, _, schemaName string, id uuid.UUID, data map[string]any) error {
+	ctx = markContentWriter(ctx, h.name)
 	if pe, ok := h.inner.(PluginContentEditor); ok {
 		return pe.UpdateContentAs(ctx, h.name, schemaName, id, data)
 	}
@@ -376,6 +378,28 @@ func (h *ScopedHost) UpdateContentAs(ctx context.Context, _, schemaName string, 
 		return fmt.Errorf("content updater not available")
 	}
 	return cu.UpdateContent(ctx, schemaName, id, data)
+}
+
+// UpdateContentAt forwards an update conditioned on updatedAt to the inner
+// host under this plugin's name. Implements ContentConditionalUpdater.
+func (h *ScopedHost) UpdateContentAt(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error {
+	return h.UpdateContentAtAs(ctx, h.name, schemaName, id, data, updatedAt)
+}
+
+// UpdateContentAtAs is UpdateContentAt under this plugin's name, whatever name
+// the caller passes. Implements PluginContentConditionalUpdater. The context
+// names this plugin too, as UpdateContentAs has it. A host that cannot compare
+// the row answers an error and never writes without the comparison.
+func (h *ScopedHost) UpdateContentAtAs(ctx context.Context, _, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error {
+	ctx = markContentWriter(ctx, h.name)
+	if pu, ok := h.inner.(PluginContentConditionalUpdater); ok {
+		return pu.UpdateContentAtAs(ctx, h.name, schemaName, id, data, updatedAt)
+	}
+	cu, ok := h.inner.(ContentConditionalUpdater)
+	if !ok {
+		return fmt.Errorf("conditional content updater not available")
+	}
+	return cu.UpdateContentAt(ctx, schemaName, id, data, updatedAt)
 }
 
 // DeleteContent forwards content deletes to the inner host under this
@@ -438,13 +462,15 @@ func (h *ScopedHost) FlushContentCache(ctx context.Context, schemaName string) {
 }
 
 var (
-	_ ContentWriter          = (*ScopedHost)(nil)
-	_ ContentProjector       = (*ScopedHost)(nil)
-	_ PluginContentWriter    = (*ScopedHost)(nil)
-	_ ContentUpdater         = (*ScopedHost)(nil)
-	_ ContentStatusProjector = (*ScopedHost)(nil)
-	_ ContentReader          = (*ScopedHost)(nil)
-	_ ContentCacheFlusher    = (*ScopedHost)(nil)
+	_ ContentWriter                   = (*ScopedHost)(nil)
+	_ ContentProjector                = (*ScopedHost)(nil)
+	_ PluginContentWriter             = (*ScopedHost)(nil)
+	_ ContentUpdater                  = (*ScopedHost)(nil)
+	_ ContentConditionalUpdater       = (*ScopedHost)(nil)
+	_ PluginContentConditionalUpdater = (*ScopedHost)(nil)
+	_ ContentStatusProjector          = (*ScopedHost)(nil)
+	_ ContentReader                   = (*ScopedHost)(nil)
+	_ ContentCacheFlusher             = (*ScopedHost)(nil)
 )
 
 // Config returns the host configuration. Without CapConfigSecret,
@@ -460,18 +486,20 @@ func (h *ScopedHost) Config() Config {
 // Hooks returns the hook bus for subscribing to events.
 // Denied without CapHooks.
 //
-// A bus that also publishes is handed out wrapped, so a type assertion of it
-// to HookPublisher reaches the publisher HookPublisher returns, which names
-// this plugin on every event.
+// The bus names this plugin on every error its subscribers return. A bus
+// that also publishes is handed out wrapped, so a type assertion of it to
+// HookPublisher reaches the publisher HookPublisher returns, which names this
+// plugin on every event.
 func (h *ScopedHost) Hooks() HookBus {
 	if !h.has(CapHooks) {
 		return deniedHookBus{host: h}
 	}
 	bus := h.inner.Hooks()
+	subscribing := subscriberNamingBus{HookBus: bus, name: h.name}
 	if pub, ok := bus.(HookPublisher); ok {
-		return namedHookBus{HookBus: bus, pub: namedPublisher{inner: pub, name: h.name}}
+		return namedHookBus{subscriberNamingBus: subscribing, pub: namedPublisher{inner: pub, name: h.name}}
 	}
-	return bus
+	return subscribing
 }
 
 // HookPublisher returns the hook bus for publishing events, which sets each
@@ -499,13 +527,56 @@ func (p namedPublisher) Publish(ctx context.Context, event Event) error {
 // namedHookBus is a hook bus whose Publish names the plugin, so publishing
 // through a type assertion of Hooks() names it too.
 type namedHookBus struct {
-	HookBus
+	subscriberNamingBus
 	pub namedPublisher
 }
 
 func (b namedHookBus) Publish(ctx context.Context, event Event) error {
 	return b.pub.Publish(ctx, event)
 }
+
+// subscriberNamingBus names the plugin it was handed to on every error a
+// handler subscribed through it returns, so the engine's warning about a
+// failed subscriber says whose it was.
+type subscriberNamingBus struct {
+	HookBus
+	name string
+}
+
+func (b subscriberNamingBus) Subscribe(schema string, event EventType, handler EventHandler) Subscription {
+	name := b.name
+	return b.HookBus.Subscribe(schema, event, func(ctx context.Context, e Event) error {
+		if err := handler(ctx, e); err != nil {
+			return subscriberError{plugin: name, err: err}
+		}
+		return nil
+	})
+}
+
+func (b subscriberNamingBus) On(event string, handler SystemEventHandler) Subscription {
+	name := b.name
+	return b.HookBus.On(event, func(ctx context.Context, e HookEvent) error {
+		if err := handler(ctx, e); err != nil {
+			return subscriberError{plugin: name, err: err}
+		}
+		return nil
+	})
+}
+
+// subscriberError is a subscriber's error with the name of the plugin that
+// subscribed. Its text is the subscriber's own, so a publisher that shows or
+// matches the error sees what the subscriber returned.
+type subscriberError struct {
+	plugin string
+	err    error
+}
+
+func (e subscriberError) Error() string { return e.err.Error() }
+
+func (e subscriberError) Unwrap() error { return e.err }
+
+// SubscriberPlugin names the plugin whose subscriber returned the error.
+func (e subscriberError) SubscriberPlugin() string { return e.plugin }
 
 // Logger returns the structured logger from the inner host.
 // Unconditionally delegated.
@@ -954,11 +1025,12 @@ func (h *ScopedHost) ConfigSections() []ConfigSection {
 // ContentEntryWriter forwards to inner if it implements
 // ContentEntryWriterProvider. Nil, and the log line, as for FlowDefinitionValidator: an
 // import on an install with no entry writer registered sees nil and writes
-// the generated table directly.
+// the generated table directly. Every call through the writer names this
+// plugin on its context, which ContentWriterPlugin reads.
 func (h *ScopedHost) ContentEntryWriter() ContentEntryWriter {
 	if p, ok := h.inner.(ContentEntryWriterProvider); ok {
 		if w := p.ContentEntryWriter(); w != nil {
-			return w
+			return markEntryWriter(w, h.name)
 		}
 	}
 	h.warnUnavailable("ContentEntryWriter")
@@ -1546,7 +1618,7 @@ const EventLicenseChanged = "license.changed"
 
 func (d deniedHookBus) On(event string, handler SystemEventHandler) Subscription {
 	if event == EventLicenseChanged {
-		return d.host.inner.Hooks().On(event, handler)
+		return subscriberNamingBus{HookBus: d.host.inner.Hooks(), name: d.host.name}.On(event, handler)
 	}
 	d.host.warnDenied("Hooks.On", event, CapHooks)
 	return deniedSubscription{}

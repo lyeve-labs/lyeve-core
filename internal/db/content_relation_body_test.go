@@ -67,7 +67,7 @@ func newRelationBodyFixture(t *testing.T, pool db.DB) relationBodyFixture {
 
 func (fx relationBodyFixture) tags(t *testing.T, post uuid.UUID) []string {
 	t.Helper()
-	items, _, err := fx.store.ListRelated(context.Background(), "rb_posts", post, rbTags, 50, 0, true)
+	items, _, err := fx.store.ListRelated(context.Background(), "rb_posts", post, rbTags, 50, 0, true, core.RowReach{All: true})
 	if err != nil {
 		t.Fatalf("list tags: %v", err)
 	}

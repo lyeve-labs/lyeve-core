@@ -51,8 +51,8 @@ func TestMFALockout_StoreOutageDoesNotCountCorrectCodes(t *testing.T) {
 			t.Parallel()
 			inner, totpSecret := mfaFixture(t)
 			store := &outageMFAStore{MFAStore: inner}
-			h := lockoutHandler(nil, store, backend)
 			uid := uuid.New()
+			h := lockoutHandler(oneAccount(uid, "test@example.com", "admin"), store, backend)
 			verify := func() int {
 				c, err := auth.SignChallenge(lockoutTestSecret, uid, "test@example.com", []string{"admin"}, "")
 				require.NoError(t, err)
@@ -237,8 +237,8 @@ func TestLockout_CorrectAnswerKeepsTheWrongOnesCounted(t *testing.T) {
 		t.Run(backend+"/code", func(t *testing.T) {
 			t.Parallel()
 			mfa, totpSecret := mfaFixture(t)
-			h := lockoutHandler(nil, mfa, backend)
 			uid := uuid.New()
+			h := lockoutHandler(oneAccount(uid, "test@example.com", "admin"), mfa, backend)
 			verify := func(code string) int {
 				c, err := auth.SignChallenge(lockoutTestSecret, uid, "test@example.com", []string{"admin"}, "")
 				require.NoError(t, err)

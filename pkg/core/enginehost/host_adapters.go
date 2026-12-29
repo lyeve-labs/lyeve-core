@@ -12,6 +12,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // pgxTx wraps a raw *sql.Tx as a core.Querier.
@@ -31,10 +32,14 @@ import (
 // database, so without it every statement in the transaction that touches a
 // catalog table looks for it in the tenant's database. Empty disables the
 // qualification, which is what Postgres and AdminQuerier both want.
+//
+// bound is the write bound of the request that began the transaction, read
+// then so that a commit lifts it whichever context the caller hands Commit.
 type pgxTx struct {
 	tx     *sql.Tx
 	engine string
 	sysDB  string
+	bound  *engine.WriteBound
 }
 
 func (t *pgxTx) rewrite(q string, args []any) (string, []any) {
@@ -82,7 +87,15 @@ func (t *pgxTx) Begin(ctx context.Context) (core.Tx, error) {
 	return &savepointTx{tx: t.tx, name: name, engine: t.engine, sysDB: t.sysDB}, nil
 }
 
-func (t *pgxTx) Commit(ctx context.Context) error   { return t.tx.Commit() }
+// Commit lifts the request's write bound first, so a commit that started is
+// not canceled partway and the request answers what it stored.
+func (t *pgxTx) Commit(ctx context.Context) error {
+	if err := t.bound.StartCommit(); err != nil {
+		return err
+	}
+	return t.tx.Commit()
+}
+
 func (t *pgxTx) Rollback(ctx context.Context) error { return t.tx.Rollback() }
 
 // savepointTx: nested transaction backed by SAVEPOINT / RELEASE / ROLLBACK TO

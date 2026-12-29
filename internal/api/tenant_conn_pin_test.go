@@ -345,7 +345,7 @@ func TestContentStream_EndsWhenItsReadRuleIsWithdrawn(t *testing.T) {
 		require.NoError(t, err)
 
 		rules := &ruleTableChecker{pool: pool}
-		rig := newPinRig(t, pool, WithPermissionChecker(rules))
+		rig := newPinRig(t, pool, WithPermissionChecker(rules), WithSchemaSource(newFakeSchemaSource(&core.Schema{Name: "notes"})))
 		_, tok := rig.sessionAs(t, "pin_a", "editor")
 		stream := rig.open(t, "/api/v1/content/notes/stream", tok)
 		change := func(title string) {

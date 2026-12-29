@@ -110,14 +110,14 @@ func TestContentStore_PopulateSkipsBelowAHiddenEntry_AllDialects(t *testing.T) {
 		}
 		cfg := domain.PopulateConfig{Paths: []string{"author.notes"}}
 
-		published := func(context.Context, domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+		published := func(context.Context, domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 			mask := func(data map[string]any) map[string]any {
 				if !core.ContentPublished(data) {
 					return nil
 				}
 				return data
 			}
-			return mask, nil, false, true
+			return mask, nil, false, core.RowReach{All: true}, true
 		}
 		reader := post()
 		require.NoError(t, store.PopulateStrict(ctx, []*domain.Content{reader}, cfg, nil, published))
@@ -179,11 +179,11 @@ func TestContentStore_PopulateSkipsAHiddenRelationField_AllDialects(t *testing.T
 		cfg := domain.PopulateConfig{Paths: []string{"author.notes"}}
 
 		hidden := core.HiddenFields{"notes": {}}
-		gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+		gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 			if f.RelationTo == "masked_authors" {
-				return hidden.Apply, hidden.Names, true, true
+				return hidden.Apply, hidden.Names, true, core.RowReach{All: true}, true
 			}
-			return nil, nil, true, true
+			return nil, nil, true, core.RowReach{All: true}, true
 		}
 		reader := post()
 		require.NoError(t, store.PopulateStrict(ctx, []*domain.Content{reader}, cfg, nil, gate))
@@ -247,14 +247,14 @@ func TestContentStore_PopulateSkipsBelowAHiddenManyToManyEntry_AllDialects(t *te
 		require.NoError(t, store.SetRelations(ctx, "draft_tag_posts", post.ID, tagsField, []uuid.UUID{tag.ID}))
 		cfg := domain.PopulateConfig{Paths: []string{"tags.notes"}}
 
-		published := func(context.Context, domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+		published := func(context.Context, domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 			mask := func(data map[string]any) map[string]any {
 				if !core.ContentPublished(data) {
 					return nil
 				}
 				return data
 			}
-			return mask, nil, false, true
+			return mask, nil, false, core.RowReach{All: true}, true
 		}
 		reader := &domain.Content{ID: post.ID, SchemaName: "draft_tag_posts", Data: map[string]any{}}
 		require.NoError(t, store.PopulateStrict(ctx, []*domain.Content{reader}, cfg, nil, published))

@@ -123,7 +123,7 @@ func TestMFAVerify_StampsTheSignInTime(t *testing.T) {
 	require.NoError(t, err)
 
 	refresh := auth.NewRefreshTokenStore(auth.NewMemoryBackend(), "cms-test")
-	h := NewAuthHandler(nil, &dekMFAStore{encSecret: encSecret}, nil, signInTimeSecret, 3600, false)
+	h := NewAuthHandler(oneAccount(userID, "stamped@test.com", "editor"), &dekMFAStore{encSecret: encSecret}, nil, signInTimeSecret, 3600, false)
 	h.WithKeyStore(ks)
 	h.WithRefreshTokenStore(refresh, 15*time.Minute)
 

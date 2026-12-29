@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -162,6 +164,7 @@ type deliveryQuery struct {
 	populate domain.PopulateConfig
 	fields   []string
 	sort     db.ListSort
+	locale   string
 }
 
 // parseDeliveryQuery holds the query to the delivery grammar, answering 400
@@ -169,8 +172,9 @@ type deliveryQuery struct {
 // parameter, a number out of range or not written plainly, more than four
 // filters or eight populate paths, a populate path past two segments or with
 // a wildcard or a field mask, a filter value over 255 characters, or a name in
-// fields that deliveryFieldNames refuses. A read by id takes populate, depth
-// and fields only. Whether
+// fields that deliveryFieldNames refuses, or a locale that is not a language
+// tag as written. A read by id takes populate, depth, fields and locale only.
+// Whether
 // each path names a relation delivery follows is checked against the
 // definition, by deliveryPaths, and each name in fields by resolveFields.
 func parseDeliveryQuery(w http.ResponseWriter, r *http.Request, list bool) (deliveryQuery, bool) {
@@ -231,6 +235,11 @@ func parseDeliveryQuery(w http.ResponseWriter, r *http.Request, list bool) (deli
 				return refuse(fieldsRefused)
 			}
 			q.fields = names
+		case key == "locale":
+			if !core.ValidLocaleTag(v) {
+				return refuse("invalid query parameter: locale")
+			}
+			q.locale = v
 		case list && key == "limit":
 			n, ok := plainInt(v, contentListMinLimit, contentListMaxLimit)
 			if !ok {
@@ -308,23 +317,52 @@ func (h *ContentHandler) deliveryReader(ctx context.Context) *deliveryReader {
 
 // schema returns the tenant's definition of name when delivery serves it,
 // and nil when it does not: no such type, a name spelled otherwise than it
-// is stored, a type its tenant has not marked, or one REST does not read. A
-// definition that cannot be read is an error, so the path fails closed.
+// is stored, a type its tenant has not marked, one REST does not read, or one
+// some rule narrows to a caller's rows, because delivery knows no caller to
+// hold them to. A definition or a rule that cannot be read is an error, so
+// the path fails closed.
 func (d *deliveryReader) schema(name string) (*core.Schema, error) {
 	if sc, seen := d.open[name]; seen {
 		return sc, nil
 	}
 	sc, err := d.h.schemas.GetByName(d.ctx, name)
 	switch {
-	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, domain.ErrNotFound):
+	case errors.Is(err, core.ErrSchemaNotFound) || errors.Is(err, core.ErrNotFound) || errors.Is(err, domain.ErrNotFound):
 		sc = nil
 	case err != nil:
 		return nil, fmt.Errorf("delivery schema %s: %w", name, err)
 	case sc == nil || sc.Name != name || !sc.PublicDelivery || !sc.Transports.CanRead(core.TransportREST):
 		sc = nil
 	}
+	if sc != nil {
+		whole, err := d.servesEveryRow(sc)
+		if err != nil {
+			return nil, fmt.Errorf("delivery schema %s: %w", name, err)
+		}
+		if !whole {
+			sc = nil
+		}
+	}
 	d.open[name] = sc
 	return sc, nil
+}
+
+// servesEveryRow reports whether a caller nobody knows reaches every row of
+// sc. A type with an owner is never served, whatever the rules answer. For a
+// type without one, rules that know about rows are asked, because a checker may
+// narrow even a caller nobody knows. The rules that ship with the product give
+// a caller with no role and no person every row, so under them this narrows
+// nothing.
+func (d *deliveryReader) servesEveryRow(sc *core.Schema) (bool, error) {
+	if sc.WithOwner {
+		return false, nil
+	}
+	scoper, ok := d.h.checker().(core.RowScoper)
+	if !ok {
+		return true, nil
+	}
+	scope, err := scoper.RowScope(d.ctx, &core.AuthClaims{}, sc.Name, core.ActionRead)
+	return scope.All, err
 }
 
 // hiddenFields is what delivery leaves out of an entry of sc: every field
@@ -632,21 +670,21 @@ func (h *ContentHandler) deliveryPopulate(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	var gateErr error
-	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, bool) {
+	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 		if f.RelationType != core.RelBelongsTo && f.RelationType != "" {
-			return nil, nil, false, false
+			return nil, nil, false, core.RowReach{}, false
 		}
 		sc, err := d.schema(f.RelationTo)
 		if err != nil || sc == nil {
 			gateErr = errors.Join(gateErr, err)
-			return nil, nil, false, false
+			return nil, nil, false, core.RowReach{}, false
 		}
 		hidden, err := d.hiddenFields(sc)
 		if err != nil {
 			gateErr = errors.Join(gateErr, err)
-			return nil, nil, false, false
+			return nil, nil, false, core.RowReach{}, false
 		}
-		return publishedOnly(hidden.Apply), hidden.Names, false, true
+		return publishedOnly(hidden.Apply), hidden.Names, false, core.RowReach{All: true}, true
 	}
 	err := h.store.PopulateStrict(r.Context(), items, cfg, hidden.Names, gate)
 	if gateErr == nil && errors.Is(err, db.ErrPopulateTooLarge) {
@@ -658,6 +696,131 @@ func (h *ContentHandler) deliveryPopulate(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	return true
+}
+
+// deliveryLocalizer returns the localizer that serves locale on delivery,
+// and nil when the request names no locale. A request that names one is
+// answered 404 when no localizer is registered or the registered one does
+// not serve delivery, and false is returned after answering.
+func (h *ContentHandler) deliveryLocalizer(w http.ResponseWriter, r *http.Request, locale string) (core.DeliveryLocalizer, bool) {
+	if locale == "" {
+		return nil, true
+	}
+	var loc core.ContentLocalizer
+	if h.localizer != nil {
+		loc = h.localizer.ContentLocalizer()
+	}
+	dl, ok := loc.(core.DeliveryLocalizer)
+	if !ok {
+		httpx.ErrorReq(w, r, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	return dl, true
+}
+
+// deliveryLocalize serves a page of sc's entries in locale through loc, once
+// for the page, an empty one included. A locale the tenant does not serve
+// answers 404. A localizer error, a page that does not line up with the
+// entries it was given, and a resolved locale that is not a language tag
+// answer 503, logged here and never relayed. Each entry keeps its source row
+// but for the fields deliveryLocalized takes from the localizer. The
+// localizer gets copies of the rows, so one that writes into them cannot
+// reach the row the guard starts from, and a context without the
+// Accept-Language preference, so nothing it does can follow the header.
+// Returns false after answering.
+func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request, loc core.DeliveryLocalizer, locale string, sc *core.Schema, hidden core.HiddenFields, items []*domain.Content) bool {
+	if loc == nil {
+		return true
+	}
+	ids := make([]string, len(items))
+	data := make([]map[string]any, len(items))
+	for i, item := range items {
+		ids[i] = item.ID.String()
+		data[i] = deepCopyRow(item.Data)
+	}
+	ctx := core.WithContentLocale(r.Context(), "")
+	out, resolved, served, err := loc.LocalizeDelivery(ctx, sc.Name, ids, locale, data)
+	if err == nil && served && (len(out) != len(items) || len(resolved) != len(items)) {
+		err = fmt.Errorf("localizer answered %d entries and %d locales for %d", len(out), len(resolved), len(items))
+	}
+	if err == nil && served {
+		for _, tag := range resolved {
+			if !core.ValidLocaleTag(tag) {
+				err = fmt.Errorf("localizer resolved a locale that is not a language tag: %q", tag)
+				break
+			}
+		}
+	}
+	if err != nil {
+		slog.WarnContext(r.Context(), "delivery: localizer failed", "schema", sc.Name, "locale", locale, "err", err)
+		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "localization unavailable")
+		return false
+	}
+	if !served {
+		httpx.ErrorReq(w, r, http.StatusNotFound, "not found")
+		return false
+	}
+	for i, item := range items {
+		item.Data = deliveryLocalized(sc, hidden, item.Data, out[i])
+		item.ResolvedLocale = resolved[i]
+	}
+	return true
+}
+
+// deepCopyRow copies row and every map and slice of maps inside it, such as a
+// populated related record, so nothing written into the copy reaches row.
+// Every other value is shared, because a scalar cannot be written through.
+func deepCopyRow(row map[string]any) map[string]any {
+	if row == nil {
+		return nil
+	}
+	out := make(map[string]any, len(row))
+	for k, v := range row {
+		out[k] = deepCopyValue(v)
+	}
+	return out
+}
+
+// deepCopyValue copies v when it is a map or a slice that can hold one, and
+// returns it as is otherwise.
+func deepCopyValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return deepCopyRow(t)
+	case []map[string]any:
+		out := make([]map[string]any, len(t))
+		for i, m := range t {
+			out[i] = deepCopyRow(m)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = deepCopyValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+// deliveryLocalized copies row and lays over it, from localized, each field
+// sc marks localized that is not a system field, not a relation and not
+// hidden from delivery, and nothing else. A localizer answers whole rows, and
+// a translation can carry keys the type never marked: a status, a foreign key
+// column, a private field or a key the type does not have. A marked field the
+// localizer left out keeps its source value.
+func deliveryLocalized(sc *core.Schema, hidden core.HiddenFields, row, localized map[string]any) map[string]any {
+	out := make(map[string]any, len(row))
+	maps.Copy(out, row)
+	for _, f := range sc.Fields {
+		if !f.Localized || f.System || f.FieldType == "relation" || hidden.Names(f.Name) {
+			continue
+		}
+		if v, ok := localized[f.Name]; ok {
+			out[f.Name] = v
+		}
+	}
+	return out
 }
 
 // DeliveryList serves the published entries of a type its tenant marked for
@@ -692,17 +855,25 @@ func (h *ContentHandler) DeliveryList(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, fieldsRefused)
 		return
 	}
+	loc, ok := h.deliveryLocalizer(w, r, q.locale)
+	if !ok {
+		return
+	}
 	if !h.deliveryBeforeRequest(w, r, sc.Name, "list") {
 		return
 	}
 	items, err := h.store.ListPage(r.Context(), sc.Name, db.ListQuery{
 		Limit: q.limit, Offset: q.offset, Filters: filters, Ranges: ranges, Conditions: conds, Sort: q.sort,
+		Rows: core.RowReach{All: true},
 	})
 	if err != nil {
 		storeError(w, r, err, "failed to list content")
 		return
 	}
 	if !h.deliveryPopulate(w, r, d, items, q.populate, hidden) {
+		return
+	}
+	if !h.deliveryLocalize(w, r, loc, q.locale, sc, hidden, items) {
 		return
 	}
 	for _, item := range items {
@@ -742,6 +913,10 @@ func (h *ContentHandler) DeliveryGet(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, fieldsRefused)
 		return
 	}
+	loc, ok := h.deliveryLocalizer(w, r, q.locale)
+	if !ok {
+		return
+	}
 	if !h.deliveryBeforeRequest(w, r, sc.Name, "get") {
 		return
 	}
@@ -757,7 +932,11 @@ func (h *ContentHandler) DeliveryGet(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, err, "failed to get content")
 		return
 	}
-	if !h.deliveryPopulate(w, r, d, []*domain.Content{item}, q.populate, hidden) {
+	items := []*domain.Content{item}
+	if !h.deliveryPopulate(w, r, d, items, q.populate, hidden) {
+		return
+	}
+	if !h.deliveryLocalize(w, r, loc, q.locale, sc, hidden, items) {
 		return
 	}
 	item.Data = hidden.Apply(item.Data)

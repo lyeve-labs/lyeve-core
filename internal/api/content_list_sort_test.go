@@ -420,17 +420,17 @@ func TestContentCursor_RefusesACursorTheCallerCannotRead(t *testing.T) {
 
 		sort := db.ListSort{Column: "created_at", Desc: true}
 		for name, cursor := range map[string]string{"made up": uuid.NewString(), "draft": draft, "deleted": deleted} {
-			_, err := store.ListCursorSorted(fx.ctx, "drafts", cursor, 10, false, sort)
+			_, err := store.ListCursorSorted(fx.ctx, "drafts", cursor, 10, false, sort, core.RowReach{All: true})
 			require.Error(t, err, name)
 			assert.Equal(t, http.StatusBadRequest, httpStatus(err), "%s: %v", name, err)
 		}
-		_, err := store.ListCursorSorted(fx.ctx, "drafts", deleted, 10, true, sort)
+		_, err := store.ListCursorSorted(fx.ctx, "drafts", deleted, 10, true, sort, core.RowReach{All: true})
 		require.Error(t, err, "a reader of drafts is still not served a deleted entry")
 		assert.Equal(t, http.StatusBadRequest, httpStatus(err))
 
-		_, err = store.ListCursorSorted(fx.ctx, "drafts", draft, 10, true, sort)
+		_, err = store.ListCursorSorted(fx.ctx, "drafts", draft, 10, true, sort, core.RowReach{All: true})
 		assert.NoError(t, err, "a reader of drafts continues from a draft")
-		_, err = store.ListCursorSorted(fx.ctx, "drafts", published, 10, false, sort)
+		_, err = store.ListCursorSorted(fx.ctx, "drafts", published, 10, false, sort, core.RowReach{All: true})
 		assert.NoError(t, err)
 	})
 }

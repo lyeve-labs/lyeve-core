@@ -1040,7 +1040,7 @@ func TestContentHandler_PermissionChecks(t *testing.T) {
 		// without one is closed, not open.
 		h := &ContentHandler{store: nil, schemas: nil, hooks: hooks.NewRegistry(), perms: nil}
 		rr := httptest.NewRecorder()
-		if h.checkPermission(rr, withRoles("editor"), "posts", "read") {
+		if _, ok := h.checkPermission(rr, withRoles("editor"), "posts", "read"); ok {
 			t.Error("editor allowed with no rule engine")
 		}
 		if rr.Code != http.StatusForbidden {
@@ -1054,7 +1054,7 @@ func TestContentHandler_PermissionChecks(t *testing.T) {
 		h := &ContentHandler{store: nil, schemas: nil, hooks: hooks.NewRegistry(), perms: nil}
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		rr := httptest.NewRecorder()
-		if h.checkPermission(rr, r, "posts", "delete") {
+		if _, ok := h.checkPermission(rr, r, "posts", "delete"); ok {
 			t.Error("allowed a request with no caller")
 		}
 		if rr.Code != http.StatusUnauthorized {

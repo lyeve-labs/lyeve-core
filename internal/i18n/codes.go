@@ -85,6 +85,12 @@ const (
 	// from the unauthorized codes on purpose: a client must retry rather than
 	// discard the session.
 	CodeSessionStoreUnavailable Code = "SESSION_STORE_UNAVAILABLE"
+	// CodeSignInBusy tells a client its password was not checked because the
+	// engine had no capacity to check it. It comes with Retry-After.
+	CodeSignInBusy Code = "AUTH_SIGN_IN_BUSY"
+	// CodeDatabaseBusy tells a client no database connection came free in
+	// time to serve its request. It comes with Retry-After.
+	CodeDatabaseBusy Code = "DATABASE_BUSY"
 
 	// Validation
 	CodeValidationRequired       Code = "VALIDATION_REQUIRED"
@@ -111,6 +117,12 @@ const (
 	// CodeValidationRelationSelfLink refuses a value for a many_to_many from a
 	// content type to itself, which has no pivot and so keeps no links.
 	CodeValidationRelationSelfLink Code = "VALIDATION_RELATION_SELF_LINK"
+	// CodeValidationOwnerNotWritable refuses an owner in an entry's body. The
+	// engine records the account that created the entry.
+	CodeValidationOwnerNotWritable Code = "VALIDATION_OWNER_NOT_WRITABLE"
+	// CodeValidationStatusNotWritable refuses a publication status in the body
+	// of a person signed in to a built site. Only staff publish.
+	CodeValidationStatusNotWritable Code = "VALIDATION_STATUS_NOT_WRITABLE"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"

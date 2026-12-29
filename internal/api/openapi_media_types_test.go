@@ -160,6 +160,7 @@ func TestOpenAPI_ContentStreamMatchesTheWire(t *testing.T) {
 
 	h := &ContentHandler{
 		hooks:              hooks.NewRegistry(),
+		schemas:            newFakeSchemaSource(&core.Schema{Name: "notes"}),
 		perms:              fakeProvider{fakeChecker{allow: true}},
 		streamHeartbeat:    50 * time.Millisecond,
 		streamDeadlineWarn: new(sync.Once),

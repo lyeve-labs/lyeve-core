@@ -55,12 +55,14 @@ type routerOptions struct {
 	tenantLimits         apimw.TenantLimitSource                // nil -> every request spends the global per-address limit
 	defaultTenant        core.DefaultTenantFunc                 // nil -> first-run setup registers no tenant
 	memberships          core.MembershipReader                  // nil -> every session acts in its home tenant only
+	memberTypes          core.MemberTypeSource                  // nil -> a site member reaches no content type
 	adminTokens          core.AdminTokenStore                   // nil -> every admin token is refused and no token route is served
 	requestCapture       observability.CaptureSink              // nil -> no request capture
 	capturePolicy        core.CapturePolicy                     // nil -> every request captured for core.DefaultCaptureTTL
 	dsarAuditWriter      compliance.DSARAuditWriter             // nil -> no DSAR audit logging
 	dsarTenants          compliance.TenantLister                // nil -> a cross-tenant DSAR export is refused
 	dsarTenantScope      compliance.TenantScopeFunc             // nil -> tenants are scoped by context value only
+	dsarSweepSlots       *compliance.TenantSlots                // nil -> a cross-tenant export visits one tenant at a time
 	healthProbes         *ProbeRegistry                         // nil -> probes not configured
 	latencyTracker       *apimw.LatencyTracker                  // nil -> latency tracking disabled
 	scalingHost          core.Host                              // the engine host: goroutine tracker, and the audit writer's database
@@ -398,6 +400,14 @@ func WithMembershipStore(m core.MembershipReader) RouterOption {
 	}
 }
 
+// WithMemberTypes injects the source a plugin supplied for the content types
+// each built site opens to its members. Without it a member reaches none.
+func WithMemberTypes(src core.MemberTypeSource) RouterOption {
+	return func(o *routerOptions) {
+		o.memberTypes = src
+	}
+}
+
 // WithAdminTokenStore injects the admin token store a plugin supplied. When
 // set, the admin router authenticates admin tokens and serves the routes that
 // issue, rotate, revoke and audit them.
@@ -472,10 +482,14 @@ func WithDSARAudit(w compliance.DSARAuditWriter) RouterOption {
 // absent the endpoint refuses a cross-tenant request rather than falling back
 // to a single tenant, because a bundle that silently covers one tenant while
 // the caller asked for all of them is wrong.
-func WithDSARTenants(list compliance.TenantLister, scope compliance.TenantScopeFunc) RouterOption {
+//
+// slots bounds how many tenants every sweep in the process exports at once,
+// so the runtime makes it once and every router it builds shares it.
+func WithDSARTenants(list compliance.TenantLister, scope compliance.TenantScopeFunc, slots *compliance.TenantSlots) RouterOption {
 	return func(o *routerOptions) {
 		o.dsarTenants = list
 		o.dsarTenantScope = scope
+		o.dsarSweepSlots = slots
 	}
 }
 
@@ -687,6 +701,12 @@ func applyBuiltinMiddleware(r *chi.Mux, cfg *config.Config, bodyOverrides map[st
 	// Applied early so all handlers benefit, but after rate limiter so
 	// 429 responses are not compressed (small, no benefit).
 	r.Use(apimw.CompressWithLevelFunc(apimw.ContentTypeLevelFunc))
+
+	// A request waits at most db.AcquireWaitLimit for a database connection,
+	// and one the pool refused answers 503 with Retry-After on every route.
+	// Mounted ahead of the session check and every handler, which are where
+	// a request borrows its connections.
+	r.Use(apimw.DatabaseBusy)
 }
 
 // applyRouterFallbacks replaces the router's own two responses with the error
@@ -1340,6 +1360,7 @@ func engineOwnedRoutes(prefix string) map[string]struct{} {
 			"GET /api/v1/delivery/{schema}/{id}",
 			"GET /api/v1/content/{schema}",
 			"GET /api/v1/content/{schema}/cursor",
+			"GET /api/v1/content/{schema}/aggregate",
 			"GET /api/v1/content/{schema}/stream",
 			"GET /api/v1/content/{schema}/{id}",
 			"GET /api/v1/content/{schema}/{id}/relations/{field}",

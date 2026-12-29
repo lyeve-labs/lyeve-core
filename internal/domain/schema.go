@@ -66,3 +66,25 @@ func TableName(schemaName string) string { return core.TableName(schemaName) }
 
 // RelationFields returns the names of every relation-type field in a schema.
 func RelationFields(fields []SchemaField) []string { return core.RelationFields(fields) }
+
+// EmptyIsNull reports whether a write stores an empty string in f as NULL.
+// Only an optional field does.
+//
+// No address, URL, id or date is an empty string, and the databases disagree
+// about storing one there: PostgreSQL refuses it for all but a URL, and SQL
+// Server keeps it in a date column as the first day of 1900. In a unique text
+// field the second entry left empty would be refused as a duplicate, where
+// any number of NULLs may stand. Other text keeps its empty string, and a
+// number refuses one on every dialect.
+func EmptyIsNull(f SchemaField) bool {
+	if f.Required {
+		return false
+	}
+	switch f.FieldType {
+	case "email", "url", "uid", "date", "datetime":
+		return true
+	case "text", "slug", "rich_text", "media":
+		return f.Unique
+	}
+	return false
+}

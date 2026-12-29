@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 var conditionSchema = &domain.Schema{Fields: []domain.SchemaField{
@@ -189,7 +191,7 @@ func TestConditionClause_RefusesAnUnknownOperator(t *testing.T) {
 // Two lists that differ only in a condition are two cache entries, and a
 // list with none keeps the key it had.
 func TestCacheListKey_CarriesConditions(t *testing.T) {
-	base := ListQuery{Limit: 10, Filters: map[string]any{"title": "a"}}
+	base := ListQuery{Rows: everyRow, Limit: 10, Filters: map[string]any{"title": "a"}}
 	assert.Equal(t, `t1:posts:l=10:o=0:f={"title":"a"}`, cacheListKey("t1", "posts", base))
 
 	in := base
@@ -199,8 +201,17 @@ func TestCacheListKey_CarriesConditions(t *testing.T) {
 	keys := map[string]bool{cacheListKey("t1", "posts", base): true, cacheListKey("t1", "posts", in): true, cacheListKey("t1", "posts", nin): true}
 	assert.Len(t, keys, 3)
 
-	strict := ListQuery{Limit: 10, Ranges: map[string]ListRange{"rank": {GT: int64(1)}}}
-	inclusive := ListQuery{Limit: 10, Ranges: map[string]ListRange{"rank": {GTE: int64(1)}}}
+	strict := ListQuery{Rows: everyRow, Limit: 10, Ranges: map[string]ListRange{"rank": {GT: int64(1)}}}
+	inclusive := ListQuery{Rows: everyRow, Limit: 10, Ranges: map[string]ListRange{"rank": {GTE: int64(1)}}}
 	assert.NotEqual(t, cacheListKey("t1", "posts", strict), cacheListKey("t1", "posts", inclusive))
 	assert.Equal(t, `t1:posts:l=10:o=0:r={"rank":{"gte":1}}`, cacheListKey("t1", "posts", inclusive))
+}
+
+// Callers who reach different rows never share a cached page.
+func TestCacheListKey_CarriesTheRowsReached(t *testing.T) {
+	keys := map[string]bool{}
+	for _, rows := range []core.RowReach{everyRow, {}, {Owner: uuid.New()}, {Owner: uuid.New()}} {
+		keys[cacheListKey("t1", "posts", ListQuery{Rows: rows, Limit: 10})] = true
+	}
+	assert.Len(t, keys, 4)
 }

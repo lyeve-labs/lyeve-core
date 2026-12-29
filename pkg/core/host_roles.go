@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lyeve-labs/lyeve-core/pkg/engine"
@@ -143,6 +144,23 @@ type ContentCacheFlusher interface {
 // write content implements it.
 type ContentUpdater interface {
 	UpdateContent(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any) error
+}
+
+// ContentConditionalUpdater writes to a content row only while it is still the
+// row the caller judged. UpdateContentAt is ContentUpdater.UpdateContent with
+// the updated_at the caller read. The row is compared in the statement that
+// writes it, so a write that lands after the caller's read answers ErrConflict
+// with nothing written, and the caller reads the row again. A zero updatedAt
+// is ErrValidation, because it would compare nothing.
+//
+// The caller holds no lock. The host runs the before_update subscribers inside
+// the call, and one that takes a serialized write lock of its own is refused
+// under a caller's SerializeWrite.
+//
+// It is an interface of its own, so a host or a fake that implements
+// ContentUpdater keeps compiling and keeps satisfying it.
+type ContentConditionalUpdater interface {
+	UpdateContentAt(ctx context.Context, schemaName string, id uuid.UUID, data map[string]any, updatedAt time.Time) error
 }
 
 // ContentReader pages through a schema's generated content table, every row

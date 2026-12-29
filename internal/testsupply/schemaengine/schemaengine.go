@@ -201,6 +201,10 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 		// scan rather than reading every row as live.
 		cols = append(cols, "deleted_at "+tsType)
 	}
+	if sc.WithOwner {
+		// Null for a row written with no person behind it.
+		cols = append(cols, core.ContentOwnerKey+" "+uuidType)
+	}
 	if sc.WithDraftPublish {
 		// published, not draft. A row written without a status is visible,
 		// and the read path defaults to published, so defaulting the column
@@ -212,7 +216,7 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 	}
 
 	var pivots []string
-	var uniques []string
+	var indexes []string
 	var constraints []string
 	for _, f := range sc.Fields {
 		if f.System {
@@ -303,15 +307,32 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 		if f.Unique && colType == unboundedText {
 			colType = boundedText
 		}
-		cols = append(cols, e.quote(f.Name)+" "+colType)
+		col := e.quote(f.Name) + " " + colType
+		if f.FieldType == "email" && e.host.Dialect() == "postgres" {
+			// The check a shipped install puts on the column. It refuses
+			// the empty string too.
+			col += fmt.Sprintf(` CHECK (%s ~* '^[^@\s]+@[^@\s]+\.[^@\s]+$')`, e.quote(f.Name))
+		}
+		cols = append(cols, col)
 		if f.Unique {
 			// Scoped by tenant, the way the engine does it: the same value in
 			// two tenants is two rows, not a conflict.
-			uniques = append(uniques, fmt.Sprintf(
+			unique := fmt.Sprintf(
 				"CREATE UNIQUE INDEX %s ON %s (tenant_id, %s)",
 				e.quote("ux_"+core.TableName(sc.Name)+"_"+f.Name),
-				e.quote(core.TableName(sc.Name)), e.quote(f.Name)))
+				e.quote(core.TableName(sc.Name)), e.quote(f.Name))
+			if e.host.Dialect() == "mssql" {
+				// SQL Server counts two NULLs as one value, so the index
+				// leaves them out, as a shipped install's does.
+				unique += " WHERE " + e.quote(f.Name) + " IS NOT NULL"
+			}
+			indexes = append(indexes, unique)
 		}
+	}
+	if sc.WithOwner {
+		// A list of one person's rows reads by both columns.
+		indexes = append(indexes, fmt.Sprintf("CREATE INDEX %s ON %s (tenant_id, %s)",
+			e.quote("ix_"+core.TableName(sc.Name)+core.ContentOwnerKey), e.quote(core.TableName(sc.Name)), e.quote(core.ContentOwnerKey)))
 	}
 	stmt := e.createTableSQL(core.TableName(sc.Name), strings.Join(append(cols, constraints...), ", "))
 	if err := q.exec(ctx, stmt); err != nil {
@@ -322,14 +343,14 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 			return fmt.Errorf("create pivot for %s: %w", sc.Name, err)
 		}
 	}
-	for _, stmt := range uniques {
+	for _, stmt := range indexes {
 		// A second Apply of the same definition re-runs this, and MySQL has no
 		// CREATE INDEX IF NOT EXISTS, so an index that is already there is not
 		// an error here. The engine reads the driver's code for this. A
 		// fixture that may import only pkg/core reads the message, which is
 		// weaker and enough: the only statement here is one CREATE INDEX.
 		if err := q.exec(ctx, stmt); err != nil && !alreadyExists(err) {
-			return fmt.Errorf("create unique index for %s: %w", sc.Name, err)
+			return fmt.Errorf("create index for %s: %w", sc.Name, err)
 		}
 	}
 	return nil

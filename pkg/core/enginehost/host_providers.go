@@ -470,6 +470,8 @@ func (h *engineHost) SignSessionToken(ctx context.Context, userID uuid.UUID, ema
 			return "", err
 		}
 	}
+	// Sign refuses an account holding only the site member role with
+	// core.ErrAccountInactive.
 	return auth.Sign(h.cfg.JWTSecret, expiry, userID, email, roles, facts.tenantID, facts.tokenVersion, time.Now())
 }
 

@@ -493,31 +493,6 @@ func TestDelivery_IfNoneMatchAnswersNotModified(t *testing.T) {
 	})
 }
 
-// Localized delivery is not served yet, so locale is outside the grammar
-// even with a localizer registered, and Accept-Language is not read, so the
-// answer does not vary by it.
-func TestDelivery_LocaleIsRefused(t *testing.T) {
-	forEachDialectWithSchemas(t, []string{"delivery"}, func(t *testing.T, fx schemaContentFixture) {
-		rg := newDeliveryRig(t, fx, nil, WithContentLocalizer(&localizerProvider{l: &recordingLocalizer{}}))
-		id := rg.post(t, "t1", "dl_posts", "published", map[string]any{"title": "pub", "body": "first"})
-		french := func(r *http.Request) { r.Header.Set("Accept-Language", "fr") }
-
-		for _, path := range []string{deliveryPostsPath, deliveryPostsPath + "/" + id} {
-			stored := rg.get(t, deliveryHostA, path, french)
-			require.Equal(t, http.StatusOK, stored.Code, stored.Body.String())
-			assert.Contains(t, stored.Body.String(), "first", path)
-			assert.NotContains(t, stored.Body.String(), "premier", path)
-			assert.NotContains(t, strings.ToLower(strings.Join(stored.Header().Values("Vary"), ",")), "accept-language", path)
-
-			for _, q := range []string{"?locale=fr", "?locale=not%20a%20tag"} {
-				rr := rg.get(t, deliveryHostA, path+q, nil)
-				assert.Equal(t, http.StatusBadRequest, rr.Code, path+q)
-				assert.NotContains(t, rr.Body.String(), "premier", path+q)
-			}
-		}
-	})
-}
-
 // A parameter outside the grammar, or one sent twice, is refused rather than
 // ignored, because each would be a second URL for one body.
 func TestDelivery_UnknownParameterIsRefused(t *testing.T) {

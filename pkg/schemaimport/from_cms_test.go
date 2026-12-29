@@ -356,9 +356,13 @@ func TestFromContentful_LocalizedMarksTheField(t *testing.T) {
 	assert.False(t, fieldByName(t, s, "summary").Localized)
 
 	assert.False(t, fieldByName(t, s, "slug").Localized)
-	assert.Contains(t, noteFor(conv, "article", "slug"), "unique")
+	// The note names the cause and leaves out the refusal's advice, which is
+	// to turn localization off, as the import already did.
+	assert.Equal(t, "Localized in Contentful and imported unlocalized. A unique field cannot be localized, "+
+		"because each language would hold its own value under one constraint.", noteFor(conv, "article", "slug"))
 	assert.False(t, fieldByName(t, s, "rank").Localized)
-	assert.Contains(t, noteFor(conv, "article", "rank"), "integer")
+	assert.Equal(t, `Localized in Contentful and imported unlocalized. A field of type "integer" cannot be localized.`,
+		noteFor(conv, "article", "rank"))
 }
 
 func TestFromContentful_OmittedFieldsAreSkipped(t *testing.T) {

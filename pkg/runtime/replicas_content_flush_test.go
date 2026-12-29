@@ -58,14 +58,14 @@ func held[V any](c *cache.MemoryCache[string, V]) []string {
 	return out
 }
 
-// A write on another replica drops the items of the tenant and schema it
-// names and every list of that tenant, since a list can filter through
-// another type. Every other tenant's entries stay cached here.
+// A write on another replica drops the items and lists of the tenant and
+// schema it names, the scope the writing replica dropped. Every other
+// tenant's entries and the tenant's other types stay cached here.
 func TestReplicaSync_ContentFlushDropsOnlyTheNamedTenant(t *testing.T) {
 	r, items, lists := contentFlushFixture(t)
 	r.flushContent(context.Background(), flushMessage(t, contentFlushKey(db.Invalidation{Tenant: "t1", Schema: "posts"})))
 	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3], cachedKeys[4], cachedKeys[5]}, held(items))
-	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3]}, held(lists))
+	assert.Equal(t, []string{cachedKeys[2], cachedKeys[3], cachedKeys[4], cachedKeys[5]}, held(lists))
 }
 
 // A write that changed several types of one tenant, such as a delete, drops

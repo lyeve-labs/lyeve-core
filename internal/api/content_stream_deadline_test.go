@@ -33,6 +33,7 @@ func TestContentHandler_StreamOutlivesTheServerWriteTimeout(t *testing.T) {
 
 	h := &ContentHandler{
 		hooks:              hooks.NewRegistry(),
+		schemas:            newFakeSchemaSource(&core.Schema{Name: "notes"}),
 		perms:              fakeProvider{fakeChecker{allow: true}},
 		streamHeartbeat:    200 * time.Millisecond,
 		streamDeadlineWarn: new(sync.Once),
@@ -73,6 +74,7 @@ func TestContentHandler_StreamWarnsOnceWhenTheDeadlineCannotMove(t *testing.T) {
 
 	h := &ContentHandler{
 		hooks:              hooks.NewRegistry(),
+		schemas:            newFakeSchemaSource(&core.Schema{Name: "notes"}),
 		perms:              fakeProvider{fakeChecker{allow: true}},
 		streamDeadlineWarn: new(sync.Once),
 	}

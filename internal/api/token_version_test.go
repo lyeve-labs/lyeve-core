@@ -17,6 +17,8 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Token version invalidation tests
@@ -566,4 +568,23 @@ func TestTokenVersionCheck_StatusByCause(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A demoted account's open session kept its old roles until its token
+// expired. The change ends it, and the account signs in again as what it is.
+func TestUsersHandler_UpdateRoles_EndsTheAccountsSessions(t *testing.T) {
+	rg := newTokenRig(t)
+	_, super := rg.user("super_admin")
+	member, session := rg.user("admin")
+	require.Equal(t, http.StatusOK, rg.get("/api/admin/auth/me", session))
+	save := func(role string) {
+		rec := rg.do(tokenCall{method: http.MethodPut, path: "/api/admin/users/" + member.ID.String() + "/roles", bearer: super,
+			body: map[string]any{"roles": []string{role}}})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	save("admin")
+	assert.Equal(t, http.StatusOK, rg.get("/api/admin/auth/me", session), "saving the roles it holds ends nothing")
+	save("editor")
+	assert.Equal(t, http.StatusUnauthorized, rg.get("/api/admin/auth/me", session))
+	assert.Equal(t, http.StatusOK, rg.get("/api/admin/auth/me", super), "only the changed account's sessions end")
 }

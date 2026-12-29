@@ -116,7 +116,9 @@ func logSubjectEraserRoster(ctx context.Context, logger *slog.Logger) {
 // bumps token_version so every previously issued JWT is rejected immediately.
 // Clears erasure_pending_at, which EndSessions set, so the account is no
 // longer held by a pending erasure. Skips rows already marked anonymized, so
-// a second erasure is a no-op. It returns the number of rows erased.
+// a second erasure is a no-op. Clears the accounts' ids from the plugin
+// configuration rows they last saved. It returns the number of rows erased
+// and cleared.
 func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (int64, error) {
 	if strings.TrimSpace(identifier) == "" {
 		return 0, nil
@@ -178,6 +180,16 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 		return 0, err
 	}
 
+	// A plugin configuration row keeps the id of the admin who last saved it.
+	// The row stays and loses the id. It runs before the account is erased,
+	// because a retry resolves only unerased accounts and would never return
+	// to a row this left behind.
+	// lyeve:cross-tenant sys_plugin_config clears the erased accounts' ids wherever they saved a configuration, which a super admin does in any tenant
+	cleared, err := execByIDs(ctx, q, `UPDATE sys_plugin_config SET updated_by = NULL WHERE updated_by IN `, ids)
+	if err != nil {
+		return 0, fmt.Errorf("plugin config author: %w", err)
+	}
+
 	// token_version is bumped so the tokenVersionCheck middleware rejects every
 	// access token issued before the erasure, without waiting for natural
 	// expiry. anonymized is set so a post-erase export (which matches by the
@@ -206,7 +218,7 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 
 	n, err := execByIDs(ctx, q, update, ids)
 	if err != nil {
-		return n, err
+		return n + cleared, err
 	}
 
 	// The accounts erased can be any tenant's, so the lines below are about
@@ -219,7 +231,7 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 	if n > 0 {
 		slog.InfoContext(logCtx, "sys_users erased", "subject_ref", compliance.SubjectRef(identifier), "rows", n)
 	}
-	return n, nil
+	return n + cleared, nil
 }
 
 // eraseIDBatch is how many ids one UPDATE names, well under the 2100

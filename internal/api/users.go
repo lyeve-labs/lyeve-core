@@ -560,5 +560,5 @@ func (h *UsersHandler) audit(r *http.Request, action string, id uuid.UUID, tenan
 		a = after
 	}
 	compliance.RecordAuditWithState(core.WithTenantID(r.Context(), tenantID), h.host, action, "user", id.String(),
-		clientIP(r), r.UserAgent(), b, a, opts...)
+		reqparse.RemoteIP(r), r.UserAgent(), b, a, opts...)
 }
