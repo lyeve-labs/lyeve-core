@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -303,14 +305,34 @@ func readProvenance(t *testing.T) map[string]configSettingResponse {
 	return byKey
 }
 
+// When two plugins declare one key, in any spelling, the first in name order
+// describes it, and one that says nothing about it is passed over.
+func TestPluginSettingDocs_TheFirstPluginToDescribeAKeyIsHeard(t *testing.T) {
+	withResolver(t, nil)
+	declares := func(key, description string) map[string]any {
+		return map[string]any{"properties": map[string]any{
+			key: map[string]any{"description": description, "default": description + " default"},
+		}}
+	}
+	docs := pluginSettingDocs(schemaFor{
+		"alpha": declares("shared.mode", ""),
+		"beta":  declares("shared_mode", "beta"),
+		"gamma": declares("SHARED_MODE", "gamma"),
+	})
+	assert.Equal(t, map[string]config.SettingDoc{
+		"SHARED_MODE": {Description: "beta", Default: "beta default"},
+	}, docs)
+	assert.Empty(t, pluginSettingDocs(nil))
+}
+
 type schemaFor map[string]map[string]any
 
 func (s schemaFor) PluginSchema(name string) map[string]any { return s[name] }
 
 func (s schemaFor) PluginSchemas() []map[string]any {
 	out := make([]map[string]any, 0, len(s))
-	for _, schema := range s {
-		out = append(out, schema)
+	for _, name := range slices.Sorted(maps.Keys(s)) {
+		out = append(out, s[name])
 	}
 	return out
 }
