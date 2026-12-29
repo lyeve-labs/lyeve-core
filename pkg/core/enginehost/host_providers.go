@@ -439,6 +439,24 @@ func (h *engineHost) Secrets(key string) (vals []string, found bool) {
 	return vals, true
 }
 
+var _ core.TokenVerifier = (*engineHost)(nil)
+
+// VerifyToken implements core.TokenVerifier with the parser and the rotation
+// list the engine's own routes verify a request's token with.
+func (h *engineHost) VerifyToken(token string) (*core.AuthClaims, error) {
+	secrets, _ := h.Secrets("jwt_secrets")
+	if len(secrets) == 0 {
+		if s, ok := h.Secret("jwt_secret"); ok {
+			secrets = []string{s}
+		}
+	}
+	claims, err := auth.ParseMulti(secrets, token)
+	if err != nil {
+		return nil, err
+	}
+	return claims.AuthClaims(), nil
+}
+
 // SignSessionToken implements SessionTokenSigner. Signs using the host's
 // internal signing key (EdDSA when wired, else HMAC-SHA256 with the first
 // configured secret). The host controls the signing material so compromised
