@@ -619,6 +619,23 @@ func (a *Activator) PluginSchema(name string) map[string]any {
 	return nil
 }
 
+// PluginSchemas returns the configuration schema of each running plugin that
+// declares one, in plugin name order. Safe to call from any goroutine. Takes a
+// read lock.
+func (a *Activator) PluginSchemas() []map[string]any {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var out []map[string]any
+	for _, name := range a.runningNames() {
+		if csp, ok := a.active[name].plugin.(ConfigSchemaProvider); ok {
+			if schema := csp.ConfigSchema(); schema != nil {
+				out = append(out, schema)
+			}
+		}
+	}
+	return out
+}
+
 // Status returns a snapshot of current plugin state. Safe to call from any
 // goroutine. Takes a read lock.
 func (a *Activator) Status() PluginStatusReport {

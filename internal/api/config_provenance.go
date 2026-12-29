@@ -2,8 +2,10 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -45,7 +47,8 @@ type configSettingResponse struct {
 	ReadAtStart bool `json:"read_at_start,omitempty"`
 
 	// Description says what the setting does, and Default what applies when
-	// no layer sets it. Both are empty for a key the engine does not describe.
+	// no layer sets it. Both are empty for a key that neither the engine nor a
+	// running plugin describes.
 	Description string `json:"description,omitempty"`
 	Default     string `json:"default,omitempty"`
 }
@@ -61,17 +64,18 @@ type configProvenanceResponse struct {
 
 // configProvenanceHandler reports where every known setting comes from.
 // GET /api/admin/config
-func configProvenanceHandler() http.HandlerFunc {
+func configProvenanceHandler(schemas PluginSchemaProvider) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		resolver := config.ActiveResolver()
 
 		resolutions := resolver.Provenance()
+		declared := pluginSettingDocs(schemas)
 		out := configProvenanceResponse{
 			Settings: make([]configSettingResponse, 0, len(resolutions)),
 			Counts:   map[string]int{},
 		}
 		for _, res := range resolutions {
-			item := settingResponse(res)
+			item := settingResponse(res, declared)
 			out.Settings = append(out.Settings, item)
 			out.Counts[item.Source]++
 		}
@@ -83,8 +87,9 @@ func configProvenanceHandler() http.HandlerFunc {
 }
 
 // settingResponse renders one resolution, withholding the value of a
-// credential so a read never discloses one.
-func settingResponse(res config.Resolution) configSettingResponse {
+// credential so a read never discloses one. The engine's own description
+// stands for a key it describes, and declared answers for the rest.
+func settingResponse(res config.Resolution, declared map[string]config.SettingDoc) configSettingResponse {
 	secret := core.IsSecretKey(res.Key)
 	item := configSettingResponse{
 		Key:         res.Key,
@@ -97,11 +102,50 @@ func settingResponse(res config.Resolution) configSettingResponse {
 	if !secret {
 		item.Value = res.Value
 	}
-	if doc, ok := config.DescribeSetting(res.Key); ok {
-		item.Description = doc.Description
-		item.Default = doc.Default
+	doc, ok := config.DescribeSetting(res.Key)
+	if !ok {
+		doc = declared[res.Key]
 	}
+	item.Description = doc.Description
+	item.Default = doc.Default
 	return item
+}
+
+// pluginSettingDocs is what running plugins say about their own settings,
+// keyed by the name each one resolves to. When two plugins declare one key, the
+// first to describe it is heard.
+func pluginSettingDocs(schemas PluginSchemaProvider) map[string]config.SettingDoc {
+	if schemas == nil {
+		return nil
+	}
+	resolver := config.ActiveResolver()
+	docs := map[string]config.SettingDoc{}
+	for _, schema := range schemas.PluginSchemas() {
+		props, _ := schema["properties"].(map[string]any)
+		for name, raw := range props {
+			prop, _ := raw.(map[string]any)
+			description, _ := prop["description"].(string)
+			key := resolver.Resolve(name).Key
+			if _, taken := docs[key]; taken || description == "" {
+				continue
+			}
+			docs[key] = config.SettingDoc{Description: description, Default: defaultText(prop["default"])}
+		}
+	}
+	return docs
+}
+
+// defaultText is a schema's default as an operator would type it.
+func defaultText(v any) string {
+	switch d := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return d
+	case float64:
+		return strconv.FormatFloat(d, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
 }
 
 // configSaveRequest is a set of engine settings to store in the admin layer.
@@ -119,7 +163,7 @@ type configSaveRequest struct {
 //
 // Each save is audited with the stored settings before and after it, as the
 // store reads them, so a credential appears as the mask.
-func configSaveHandler(store *db.PluginConfigStore, reloader PluginConfigReloader, host core.Host) http.HandlerFunc {
+func configSaveHandler(store *db.PluginConfigStore, schemas PluginSchemaProvider, reloader PluginConfigReloader, host core.Host) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if store == nil {
 			httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "configuration store unavailable")
@@ -180,8 +224,9 @@ func configSaveHandler(store *db.PluginConfigStore, reloader PluginConfigReloade
 		// Report where each saved key now resolves from. A key that still reads
 		// from a higher layer would otherwise look applied.
 		out := configSaveResponse{Refused: refused}
+		declared := pluginSettingDocs(schemas)
 		for key := range accepted {
-			out.Saved = append(out.Saved, settingResponse(config.ActiveResolver().Resolve(key)))
+			out.Saved = append(out.Saved, settingResponse(config.ActiveResolver().Resolve(key), declared))
 		}
 		sort.Slice(out.Saved, func(i, j int) bool { return out.Saved[i].Key < out.Saved[j].Key })
 

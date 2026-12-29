@@ -472,7 +472,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// Plugin configuration JSON Schema for auto-generated admin forms.
 			// Returns 404 when the plugin is not active or has no config schema.
 			r.With(requireRole("admin", "super_admin")).Get("/plugins/{name}/schema", pluginSchemaHandler(o.pluginSchema))
-			r.With(requireRole("super_admin")).Get("/config", configProvenanceHandler())
+			r.With(requireRole("super_admin")).Get("/config", configProvenanceHandler(o.pluginSchema))
 			// Every route an API key can be scoped to, for the key form. An
 			// admin manages keys too, and the OpenAPI spec already lists these
 			// routes to one.
@@ -481,7 +481,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// protections are enforcing, which are compiled and off, and
 			// what turns each one on.
 			r.With(requireRole("super_admin")).Get("/security/controls", securityControlsHandler(o.securityControls))
-			r.With(requireRole("super_admin")).Put("/config", configSaveHandler(pluginConfigStore, o.pluginReloader, o.scalingHost))
+			r.With(requireRole("super_admin")).Put("/config", configSaveHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
 			r.With(requireRole("admin", "super_admin")).Get("/plugins/{name}/config", pluginConfigHandler(pluginConfigStore))
 			r.With(requireRole("super_admin")).Put("/plugins/{name}/config", pluginConfigSaveHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
 			r.With(requireRole("super_admin")).Post("/plugins/{name}/config/reset", pluginConfigResetHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))

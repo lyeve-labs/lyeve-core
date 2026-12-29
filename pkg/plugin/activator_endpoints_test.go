@@ -80,3 +80,26 @@ func TestActivator_DocumentedEndpointsLeavesAFailingPluginOut(t *testing.T) {
 	require.Len(t, eps, 1)
 	assert.Equal(t, "/hooks/x", eps[0].Path)
 }
+
+type schemaPlugin struct {
+	plainPlugin
+	schema map[string]any
+}
+
+func (p *schemaPlugin) ConfigSchema() map[string]any { return p.schema }
+
+func TestActivator_PluginSchemasListsRunningPluginsInNameOrder(t *testing.T) {
+	a := activatorWith(
+		&schemaPlugin{plainPlugin: plainPlugin{name: "zeta"}, schema: map[string]any{"title": "zeta"}},
+		&schemaPlugin{plainPlugin: plainPlugin{name: "alpha"}, schema: map[string]any{"title": "alpha"}},
+		&schemaPlugin{plainPlugin: plainPlugin{name: "gamma"}},
+		&plainPlugin{name: "beta"},
+	)
+	a.active["nil-slot"] = nil
+	a.active["never-started"] = &activatedPlugin{}
+
+	for range 5 {
+		assert.Equal(t, []map[string]any{{"title": "alpha"}, {"title": "zeta"}}, a.PluginSchemas())
+	}
+	assert.Empty(t, activatorWith().PluginSchemas())
+}
