@@ -11,6 +11,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lyeve-labs/lyeve-core/internal/logstream"
 )
 
 // A trace backend groups spans by name, and an exporter queues every span it
@@ -54,19 +56,45 @@ func TestHTTPMiddleware_SpanNamesTheRouteAndClipsTheURL(t *testing.T) {
 	}
 }
 
-func TestHTTPMiddleware_SpansDoNotKeepTheRequestLine(t *testing.T) {
-	const (
-		requests  = 1000
-		querySize = 256 << 10
-	)
+// The host and the user agent are the client's as well, and nothing in front of
+// the span bounds either one short of the header limit.
+func TestHTTPMiddleware_SpanClipsTheHostAndTheUserAgent(t *testing.T) {
 	exp, tp := testTraceProvider()
 	defer tp.Shutdown(context.Background())
 	defer resetTracing()
 
-	r := chi.NewRouter()
-	r.Use(HTTPMiddleware("test-service"))
-	r.Get("/items/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	h := HTTPMiddleware("test-service")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	long := strings.Repeat("a", logstream.MaxValueBytes+1)
+	for _, tc := range []struct {
+		name, host, agent   string
+		wantHost, wantAgent string
+	}{
+		{"short values stay whole", "api.example.com:8443", "TestAgent/1.0", "api.example.com:8443", "TestAgent/1.0"},
+		{"long values are cut", long, long, long[:logstream.MaxValueBytes], long[:logstream.MaxValueBytes]},
+		{"absent values stay empty", "", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp.Reset()
+			req := httptest.NewRequest(http.MethodGet, "/items/42", nil)
+			req.Host = tc.host
+			req.Header.Set("User-Agent", tc.agent)
+			h.ServeHTTP(httptest.NewRecorder(), req)
 
+			spans := exp.GetSpans()
+			require.Len(t, spans, 1)
+			attrs := spanAttrs(spans[0])
+			assert.Equal(t, tc.wantHost, attrs["server.address"])
+			assert.Equal(t, tc.wantAgent, attrs["user_agent.original"])
+		})
+	}
+}
+
+func TestHTTPMiddleware_SpansDoNotKeepTheRequest(t *testing.T) {
+	const (
+		requests = 1000
+		// The server refuses a request whose line and headers pass this.
+		size = 64 << 10
+	)
 	heapInUse := func() uint64 {
 		runtime.GC()
 		runtime.GC()
@@ -74,20 +102,44 @@ func TestHTTPMiddleware_SpansDoNotKeepTheRequestLine(t *testing.T) {
 		runtime.ReadMemStats(&ms)
 		return ms.HeapInuse
 	}
+	long := strings.Repeat("a", size)
 
-	before := heapInUse()
-	query := strings.Repeat("a", querySize)
-	for range requests {
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items/42?q="+query, nil))
-	}
-	after := heapInUse()
-	require.Len(t, exp.GetSpans(), requests, "the exporter keeps every span")
+	for _, tc := range []struct {
+		name, target string
+		agent        string
+	}{
+		{"long query", "/items/42?q=" + long, ""},
+		// An absolute target gives the request its host from the request line.
+		{"long query on an absolute target", "http://example.com/items/42?q=" + long, ""},
+		{"long user agent", "/items/42", long},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, tp := testTraceProvider()
+			defer tp.Shutdown(context.Background())
+			defer resetTracing()
 
-	var grown uint64
-	if after > before {
-		grown = after - before
+			r := chi.NewRouter()
+			r.Use(HTTPMiddleware("test-service"))
+			r.Get("/items/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+			before := heapInUse()
+			for range requests {
+				req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+				// The server allocates each header it reads, so no two requests
+				// share one.
+				req.Header.Set("User-Agent", strings.Clone(tc.agent))
+				r.ServeHTTP(httptest.NewRecorder(), req)
+			}
+			after := heapInUse()
+			require.Len(t, exp.GetSpans(), requests, "the exporter keeps every span")
+
+			var grown uint64
+			if after > before {
+				grown = after - before
+			}
+			t.Logf("heap in use grew by %d bytes over %d requests of %d bytes", grown, requests, size)
+			// Keeping what every request sent would be about 64 MiB.
+			assert.LessOrEqual(t, grown, uint64(16<<20), "the spans keep the requests")
+		})
 	}
-	t.Logf("heap in use grew by %d bytes over %d requests with %d byte queries", grown, requests, querySize)
-	// One request line is 256 KiB, so keeping them all would be about 256 MiB.
-	assert.LessOrEqual(t, grown, uint64(16<<20), "the spans keep the request lines")
 }

@@ -21,7 +21,7 @@ import (
 // context propagation and per-request tracing. On each request it:
 //
 //  1. Extracts incoming trace context (traceparent, tracestate) from request headers
-//  2. Creates a SERVER span named "{METHOD} {path}"
+//  2. Creates a SERVER span named "{METHOD} {route}"
 //  3. Records standard HTTP semantic conventions + user agent on the span
 //  4. Injects the span context into response headers for downstream propagation
 //  5. Records the HTTP status code and sets span error status on 4xx/5xx
@@ -52,8 +52,11 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 					// query string, which can carry a token.
 					attribute.String("url.path", logstream.Clip(r.URL.Path, maxSpanURLBytes)),
 					attribute.String("url.scheme", schemeFromReq(r)),
-					attribute.String("server.address", r.Host),
-					attribute.String("user_agent.original", r.UserAgent()),
+					// An absolute target gives the request its host as part of
+					// the request line, and a user agent can fill the header
+					// limit.
+					attribute.String("server.address", logstream.Clip(r.Host, logstream.MaxValueBytes)),
+					attribute.String("user_agent.original", logstream.Clip(r.UserAgent(), logstream.MaxValueBytes)),
 				),
 			)
 			defer span.End()

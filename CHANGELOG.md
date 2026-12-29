@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A plugin route with a path parameter can declare a request body limit up to `MAX_BODY_BYTES`, 10 MiB by default. The engine already honored it, but logged an error at boot that it was ignored, and `plugintest.AssertRouteContract` refused it. Both now object only to a limit past that figure.
 - On SQL Server, a content list sorted by an indexed field takes the time its own rows need, whichever tenant or filter value was listed before it. Before, SQL Server kept the plan of the first list it ran, so a filter value or a tenant with few entries could read every entry in the table. On 400,000 entries such a page took 1.2 s, and now takes about 13 ms. A page whose kept plan already suited it takes 5 to 10 ms longer when the list cache does not hold it.
+- With tracing on, a request's span records the host and the user agent as copies cut to 1 KiB. Before, a request whose target was an absolute URL kept its whole request line in memory until the span was exported, and a long user agent was kept in full, about 70 MB for 1,000 requests at the 64 KiB limit on a request's headers.
 
 ## [0.70.0] - 2026-12-28
 
