@@ -31,6 +31,7 @@ var outsideNames = regexp.MustCompile(`[^a-z0-9_.-]+`)
 // the branch out, and outside a repository "testdb" stands in for both.
 func containerName(dir, dialect, run string) string {
 	folder, branch := checkout(dir)
+	folder = namePart(folder)
 	if folder == "" {
 		folder = "testdb"
 	}
@@ -40,7 +41,7 @@ func containerName(dir, dialect, run string) string {
 	branch = namePart(branch)
 	branch = strings.TrimRight(branch[:min(len(branch), maxBranchPart)], "._-")
 
-	name := namePart(folder)
+	name := folder
 	if branch != "" {
 		name += "-" + branch
 	}

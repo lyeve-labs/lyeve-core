@@ -47,7 +47,7 @@ type harness struct {
 	// named adds the name a session shows itself under to a DSN.
 	named func(dsn, name string) string
 	locks lockSQL
-	// drop removes a test database and ends the sessions still in it.
+	// drop removes a test database.
 	drop func(ctx context.Context, c execer, name string) error
 	// setup prepares a server once, before the first database. Nil for none.
 	setup func(ctx context.Context, s *server) error
@@ -71,9 +71,9 @@ type server struct {
 	// the entries registered later.
 	tplName    string
 	ddlApplied int
-	// unmark ends the session that marks this run as alive. It is nil on the
+	// mark keeps this run alive in the eyes of the others. It is nil on the
 	// binary's own container, which no other run looks at.
-	unmark func() error
+	mark *mark
 	// ctr is the binary's own container. It stays referenced because the
 	// goroutine that keeps the container alive reads as leaked without it.
 	ctr testcontainers.Container
@@ -123,20 +123,46 @@ func (h *harness) pick(ctx context.Context) (*server, error) {
 			h.picked.s, h.picked.err = h.startOwn(ctx)
 			return
 		}
-		name, addr, err := h.find(ctx)
-		switch {
-		case err != nil:
-			h.picked.err = err
-		case name == "":
-			h.picked.s, h.picked.err = h.startOwn(ctx)
-		default:
-			h.picked.s, h.picked.err = h.join(ctx, addr)
-			if h.picked.err != nil {
-				h.picked.err = fmt.Errorf("container %s: %w", name, h.picked.err)
-			}
+		s, err := h.joinRunning(ctx)
+		if s == nil && err == nil {
+			s, err = h.startOwn(ctx)
 		}
+		h.picked.s, h.picked.err = s, err
 	})
 	return h.picked.s, h.picked.err
+}
+
+// joinRunning makes this run a user of the labeled server. It returns nil
+// when there is none. A server that started a moment ago refuses connections
+// until it is ready, and one that goes away stops being listed, so each
+// attempt looks for the container again.
+func (h *harness) joinRunning(ctx context.Context) (*server, error) {
+	var s *server
+	wait, cancel := context.WithTimeout(ctx, h.wait)
+	defer cancel()
+	err := retry(wait, func() (bool, error) {
+		id, name, err := h.find(wait)
+		if err != nil || id == "" {
+			return true, err
+		}
+		addr, err := h.addrOf(wait, id)
+		if err == nil {
+			s, err = h.join(wait, addr)
+		}
+		if err != nil {
+			err = fmt.Errorf("container %s gave no connection within %s: %w", name, h.wait, err)
+		}
+		return false, err
+	})
+	if err != nil || s == nil {
+		return nil, err
+	}
+	// What a dead run left costs memory and breaks nothing, so a database
+	// that cannot be dropped is reported and fails no test.
+	if err := h.sweep(ctx, s.serverAddr); err != nil {
+		slog.Warn("test databases of runs that ended were not all dropped", "dialect", h.dialect, "error", err)
+	}
+	return h.prepare(ctx, s)
 }
 
 func (h *harness) startOwn(ctx context.Context) (*server, error) {
@@ -146,12 +172,7 @@ func (h *harness) startOwn(ctx context.Context) (*server, error) {
 			if err != nil {
 				return nil, err
 			}
-			docker, err := testcontainers.NewDockerProvider()
-			if err != nil {
-				return nil, err
-			}
-			defer docker.Close()
-			addr, err := h.addrOf(ctx, docker, ctr.GetContainerID())
+			addr, err := h.addrOf(ctx, ctr.GetContainerID())
 			if err != nil {
 				return nil, err
 			}
@@ -169,11 +190,11 @@ func (h *harness) prepare(ctx context.Context, s *server) (*server, error) {
 }
 
 // find looks for the running container labeled for this dialect and returns
-// its name and address. The name is empty when there is none.
-func (h *harness) find(ctx context.Context) (string, serverAddr, error) {
+// its id and name. Both are empty when there is none.
+func (h *harness) find(ctx context.Context) (id, name string, err error) {
 	docker, err := testcontainers.NewDockerProvider()
 	if err != nil {
-		return "", serverAddr{}, err
+		return "", "", err
 	}
 	defer docker.Close()
 	label := h.label + "=" + h.dialect
@@ -181,30 +202,31 @@ func (h *harness) find(ctx context.Context) (string, serverAddr, error) {
 		Filters: make(client.Filters).Add("label", label),
 	})
 	if err != nil {
-		return "", serverAddr{}, fmt.Errorf("list containers labeled %s: %w", label, err)
+		return "", "", fmt.Errorf("list containers labeled %s: %w", label, err)
 	}
 	if len(list.Items) == 0 {
-		return "", serverAddr{}, nil
+		return "", "", nil
 	}
 	names := make([]string, 0, len(list.Items))
 	for _, c := range list.Items {
 		names = append(names, strings.TrimPrefix(strings.Join(c.Names, " "), "/"))
 	}
 	if len(names) > 1 {
-		return "", serverAddr{}, fmt.Errorf("%d running containers are labeled %s, and only one may be: %s",
+		return "", "", fmt.Errorf("%d running containers are labeled %s, and only one may be: %s",
 			len(names), label, strings.Join(names, ", "))
 	}
-	addr, err := h.addrOf(ctx, docker, list.Items[0].ID)
-	if err != nil {
-		return "", serverAddr{}, fmt.Errorf("container %s: %w", names[0], err)
-	}
-	return names[0], addr, nil
+	return list.Items[0].ID, names[0], nil
 }
 
 // addrOf reads a container's published address and its administrator's
 // account. A port published on every address is reached at the Docker
 // daemon's host, which in a CI job is not this one.
-func (h *harness) addrOf(ctx context.Context, docker *testcontainers.DockerProvider, id string) (serverAddr, error) {
+func (h *harness) addrOf(ctx context.Context, id string) (serverAddr, error) {
+	docker, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		return serverAddr{}, err
+	}
+	defer docker.Close()
 	res, err := docker.Client().ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return serverAddr{}, err
@@ -238,63 +260,26 @@ func (h *harness) addrOf(ctx context.Context, docker *testcontainers.DockerProvi
 	return serverAddr{}, fmt.Errorf("port %s is not published", h.port)
 }
 
-// join makes this run a user of a server other runs share: it waits until the
-// server answers, marks the run alive and drops what dead runs left.
+// join connects to a server other runs share and marks this run alive there.
 func (h *harness) join(ctx context.Context, addr serverAddr) (*server, error) {
-	admin, err := sql.Open(h.driver, h.named(h.adminDSN(addr), ownContainerName(h.dialect)))
+	pool, err := sql.Open(h.driver, h.named(h.adminDSN(addr), ownContainerName(h.dialect)))
 	if err != nil {
 		return nil, err
 	}
-	conn, err := h.answered(ctx, admin)
-	if err != nil {
-		_ = admin.Close()
-		return nil, err
+	m := &mark{h: h, pool: pool}
+	if err := m.take(ctx); err != nil {
+		return nil, errors.Join(err, pool.Close())
 	}
-	// A pool leaves a connection in use open when it closes.
-	unmark := func() error { return errors.Join(conn.Close(), admin.Close()) }
-	if err := h.markAlive(ctx, conn); err != nil {
-		return nil, errors.Join(err, unmark())
-	}
-	// What a dead run left costs memory and breaks nothing, so a database
-	// that cannot be dropped is reported and fails no test.
-	if err := h.sweep(ctx, addr); err != nil {
-		slog.Warn("test databases of runs that ended were not all dropped", "dialect", h.dialect, "error", err)
-	}
-	return h.prepare(ctx, &server{serverAddr: addr, run: h.run, unmark: unmark})
-}
-
-// answered returns a connection once the server gives one. A server that
-// started a moment ago refuses connections until it is ready.
-func (h *harness) answered(ctx context.Context, admin *sql.DB) (*sql.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, h.wait)
-	defer cancel()
-	var last error
-	for {
-		conn, err := admin.Conn(ctx)
-		if err == nil {
-			if err = conn.PingContext(ctx); err == nil {
-				return conn, nil
-			}
-			_ = conn.Close()
-		}
-		if last == nil || ctx.Err() == nil {
-			last = err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("no connection within %s: %w", h.wait, last)
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
+	return &server{serverAddr: addr, run: h.run, mark: m}, nil
 }
 
 // leave closes the connection that marks this run as alive, after which
 // another run may drop its databases.
 func (h *harness) leave() error {
-	if h.picked.s == nil || h.picked.s.unmark == nil {
+	if h.picked.s == nil || h.picked.s.mark == nil {
 		return nil
 	}
-	return h.picked.s.unmark()
+	return h.picked.s.mark.end()
 }
 
 // LeaveServers ends this run's use of any server it shares with other runs,

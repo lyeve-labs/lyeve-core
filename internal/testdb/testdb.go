@@ -164,8 +164,9 @@ func newPostgres(label, run string) *harness {
 			return dsn + "&application_name=" + url.QueryEscape(name)
 		},
 		locks: lockSQL{
-			take:      "SELECT CASE WHEN pg_try_advisory_lock(hashtextextended($1, 0)) THEN 1 ELSE 0 END",
-			databases: "SELECT datname FROM pg_database",
+			take: "SELECT CASE WHEN pg_try_advisory_lock(hashtextextended($1, 0)) THEN 1 ELSE 0 END",
+			databases: `SELECT datname, CASE WHEN EXISTS (SELECT 1 FROM pg_stat_activity a
+				WHERE a.datname = d.datname AND a.backend_type = 'client backend') THEN 1 ELSE 0 END FROM pg_database d`,
 		},
 		drop:  dropPostgres,
 		setup: buildTemplate,
@@ -239,6 +240,9 @@ func buildTemplate(ctx context.Context, s *server) error {
 // Returns the database name.
 func pgNewDB(t testing.TB, s *server) string {
 	t.Helper()
+	if err := s.alive(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	dbName := s.dbName("pgtest")
 
 	admin, err := sql.Open("pgx", pgDSN(s.serverAddr, "postgres"))
@@ -358,8 +362,9 @@ func newMySQL(label, run string) *harness {
 			return dsn + "&connectionAttributes=" + url.QueryEscape("program_name:"+name)
 		},
 		locks: lockSQL{
-			take:      "SELECT GET_LOCK(?, 0)",
-			databases: "SELECT schema_name FROM information_schema.schemata",
+			take: "SELECT GET_LOCK(?, 0)",
+			databases: `SELECT schema_name, EXISTS (SELECT 1 FROM performance_schema.threads
+				WHERE processlist_db = schema_name) FROM information_schema.schemata`,
 		},
 		drop: dropMySQL,
 	}
@@ -505,6 +510,9 @@ func mysqlOn(t testing.TB, s *server, maxConns int) (db.DB, string) {
 // prepareMySQL creates a test database on s, runs core migrations and the
 // registered DDL in it, and returns it for a test to take.
 func prepareMySQL(s *server) readyDB {
+	if err := s.alive(context.Background()); err != nil {
+		return readyDB{err: err}
+	}
 	dbName := s.dbName("mysqltest")
 	adminDB, err := sql.Open("mysql", mysqlDSN(s.serverAddr, ""))
 	if err != nil {
@@ -537,6 +545,9 @@ func MySQLStockDatabase(t *testing.T) string {
 	t.Helper()
 	s := mysqlDB.shared(t)
 	ctx := context.Background()
+	if err := s.alive(ctx); err != nil {
+		t.Fatal(err)
+	}
 	dbName := s.dbName("mysqlstock")
 
 	adminDB, err := sql.Open("mysql", mysqlDSN(s.serverAddr, ""))
@@ -575,7 +586,8 @@ func newMSSQL(label, run string) *harness {
 			take: `DECLARE @got int;
 				EXEC @got = sp_getapplock @Resource = @p1, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0;
 				SELECT CASE WHEN @got >= 0 THEN 1 ELSE 0 END`,
-			databases: "SELECT name FROM sys.databases",
+			databases: `SELECT name, CASE WHEN EXISTS (SELECT 1 FROM sys.dm_exec_sessions s
+				WHERE s.database_id = d.database_id AND s.is_user_process = 1) THEN 1 ELSE 0 END FROM sys.databases d`,
 		},
 		drop: dropMSSQL,
 	}
@@ -614,12 +626,14 @@ func startMSSQL(ctx context.Context) (testcontainers.Container, error) {
 		append(mssqlContainerOptions(), testcontainers.WithName(ownContainerName("mssql")))...)
 }
 
+// dropMSSQL ends the sessions in a database and drops it. It drops nothing
+// when another run's sweep was first.
 func dropMSSQL(ctx context.Context, c execer, name string) error {
-	if _, err := c.ExecContext(ctx,
-		fmt.Sprintf("ALTER DATABASE [%s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE", name)); err != nil {
-		return err
-	}
-	_, err := c.ExecContext(ctx, fmt.Sprintf("DROP DATABASE [%s]", name))
+	_, err := c.ExecContext(ctx, fmt.Sprintf(`IF DB_ID('%[1]s') IS NOT NULL
+		BEGIN
+			ALTER DATABASE [%[1]s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+			DROP DATABASE [%[1]s];
+		END`, name))
 	return err
 }
 
@@ -699,6 +713,9 @@ func mssqlOn(t testing.TB, s *server, maxConns int) (db.DB, string) {
 // prepareMSSQL creates a test database on s, runs core migrations and the
 // registered DDL in it, and returns it for a test to take.
 func prepareMSSQL(s *server) readyDB {
+	if err := s.alive(context.Background()); err != nil {
+		return readyDB{err: err}
+	}
 	dbName := s.dbName("mssqltest")
 	adminDB, err := sql.Open("sqlserver", mssqlAdminDSN(s.serverAddr))
 	if err != nil {

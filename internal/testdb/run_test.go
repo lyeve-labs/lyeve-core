@@ -18,6 +18,7 @@ func TestContainerName_NamesTheCheckout(t *testing.T) {
 		{"a branch with no slash", "example-plugin", "ref: refs/heads/dev\n", "example-plugin-dev-postgres-7f3a2c01"},
 		{"a branch past the bound", "example-plugin", "ref: refs/heads/feat/a-branch-name-that-is-cut-at-forty-letters-in-all\n", "example-plugin-a-branch-name-that-is-cut-at-forty-lette-postgres-7f3a2c01"},
 		{"characters Docker refuses", ".Example Plugin", "ref: refs/heads/fix/a/b+c\n", "example-plugin-a-b-c-postgres-7f3a2c01"},
+		{"a folder with no letter Docker takes", "データ", "ref: refs/heads/dev\n", "testdb-dev-postgres-7f3a2c01"},
 		{"a detached HEAD", "example-plugin", "0ffe75a1c2d3e4f5061728394a5b6c7d8e9f0a1b\n", "example-plugin-postgres-7f3a2c01"},
 	}
 	for _, c := range cases {
