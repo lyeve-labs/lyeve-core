@@ -1,9 +1,14 @@
 // Package testdb provides testcontainers-backed database helpers for
 // integration tests. Each helper returns a db.DB backed by a fresh database
-// within a shared container (one per dialect per test binary). The container
-// is started once via sync.Once. Each test gets its own database for
-// isolation. Postgres uses TEMPLATE for instant DB creation, while MySQL and
-// MSSQL create and migrate each one, a few ahead of the tests that take them.
+// on a shared server. Each test gets its own database for isolation. Postgres
+// uses TEMPLATE for instant DB creation, while MySQL and MSSQL create and
+// migrate each one, a few ahead of the tests that take them.
+//
+// The server is a running container labeled com.lyeve.testdb.server=<dialect>
+// when there is one, so many test binaries can use one server. With none, each
+// test binary starts its own container, once. A test that changes or reads
+// state the whole server holds takes its database from OwnServer, which never
+// uses the labeled one.
 //
 // A helper skips its test when CI_DIALECT names another dialect, before any
 // container starts or any database is prepared. A run limited to one dialect
@@ -16,10 +21,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,15 +56,18 @@ func migrationsRoot() string {
 	return filepath.Join(filepath.Dir(f), "..", "..", "migrations")
 }
 
-// containerImage resolves the Docker image to use for a given adapter. If the
-// CI_IMAGE_<ADAPTER> environment variable is set it overrides the default,
+// containerImage resolves the Docker image to use for a given dialect. If the
+// CI_IMAGE_<DIALECT> environment variable is set it overrides the default,
 // allowing the CI matrix to inject different versions without code changes.
-func containerImage(adapter, defaultImage string) string {
-	envKey := "CI_IMAGE_" + adapter
-	if img := os.Getenv(envKey); img != "" {
+func containerImage(dialect, defaultImage string) string {
+	if img := os.Getenv(imageVariable(dialect)); img != "" {
 		return img
 	}
 	return defaultImage
+}
+
+func imageVariable(dialect string) string {
+	return "CI_IMAGE_" + strings.ToUpper(dialect)
 }
 
 // ShouldTest returns true when the current runner should execute tests for the
@@ -86,21 +95,37 @@ func Open(tb testing.TB, dialect string) db.DB {
 	return d
 }
 
-// Shared container management
-//
-// Each dialect has a sync.Once-guarded container that lives for the entire
-// test binary process. Per-test databases are created within the shared
-// container and dropped on cleanup. This eliminates the dominant cost
-// (container startup: 10-30s each) while preserving test isolation.
+// OwnServer is Open on the container this test binary started itself, with
+// the database's DSN, for a test that changes or reads state the whole server
+// holds: a global setting, an account with a fixed name, a count of every
+// session. On a server other runs share, such a test breaks them or reads
+// their work.
+func OwnServer(t testing.TB, dialect string) (db.DB, string) {
+	t.Helper()
+	switch dialect {
+	case "postgres":
+		return postgresOn(t, pg.owned(t), DefaultMaxConns)
+	case "mysql":
+		return mysqlOn(t, mysqlDB.owned(t), DefaultMaxConns)
+	case "mssql":
+		return mssqlOn(t, mssqlDB.owned(t), DefaultMaxConns)
+	}
+	t.Fatalf("unknown dialect %q", dialect)
+	return nil, ""
+}
+
+// errNotCovered refuses a container of a dialect the run leaves out. The
+// helpers skip their test first, so no test sees it.
+var errNotCovered = errors.New("CI_DIALECT names another dialect")
 
 var dbSeq atomic.Int64 // monotonic counter for unique DB names
 
 // DefaultMaxConns is the pool size every test database gets unless the test
 // asks for more.
 //
-// It is deliberately small. Every suite in a test run shares one container
-// per dialect, so a large default multiplies across every package running at
-// once and starves them: Postgres ships 100 connection slots and a handful of
+// It is deliberately small. Every suite in a test run can share one server per
+// dialect, so a large default multiplies across every package running at once
+// and starves them: Postgres ships 100 connection slots and a handful of
 // parallel suites would exhaust them.
 //
 // A test whose subject is concurrency has to ask, because the cap silently
@@ -110,24 +135,47 @@ var dbSeq atomic.Int64 // monotonic counter for unique DB names
 // the WithMaxConns constructors for those.
 const DefaultMaxConns = 4
 
-func nextDBName(prefix string) string {
-	return fmt.Sprintf("%s_%d", prefix, dbSeq.Add(1))
+// dbName returns a database name no other test and no other run uses. A sweep
+// finds a run's databases by these names, so ownNames lists every prefix.
+func (s *server) dbName(prefix string) string {
+	return fmt.Sprintf("%s_%s_%d", prefix, s.run, dbSeq.Add(1))
 }
 
 // Postgres
 
-var pgShared struct {
-	once     sync.Once
-	ctr      *postgres.PostgresContainer
-	host     string
-	port     string
-	adminDSN string // DSN to "postgres" maintenance database (for CREATE/DROP DATABASE)
-	tplName  string // template database name (migrations pre-applied)
-	// ddlApplied counts the registered DDL entries the template carries.
-	// A database cloned from it runs only the entries registered later.
-	ddlApplied int
-	err        error
+var pg = newPostgres(serverLabel, runID)
+
+func newPostgres(label, run string) *harness {
+	return &harness{
+		dialect:   "postgres",
+		driver:    "pgx",
+		port:      "5432",
+		label:     label,
+		run:       run,
+		wait:      postgresStartupWait,
+		user:      "POSTGRES_USER",
+		admin:     "postgres",
+		passwords: []string{"POSTGRES_PASSWORD"},
+		start:     startPostgres,
+		// The maintenance database, because nobody may be connected to a
+		// template while it is cloned.
+		adminDSN: func(a serverAddr) string { return pgDSN(a, "postgres") },
+		named: func(dsn, name string) string {
+			return dsn + "&application_name=" + url.QueryEscape(name)
+		},
+		locks: lockSQL{
+			take: "SELECT CASE WHEN pg_try_advisory_lock(hashtextextended($1, 0)) THEN 1 ELSE 0 END",
+			databases: `SELECT datname, CASE WHEN EXISTS (SELECT 1 FROM pg_stat_activity a
+				WHERE a.datname = d.datname AND a.backend_type = 'client backend') THEN 1 ELSE 0 END FROM pg_database d`,
+		},
+		drop:  dropPostgres,
+		setup: buildTemplate,
+	}
 }
+
+// postgresStartupWait bounds how long a PostgreSQL server may take to accept
+// connections.
+const postgresStartupWait = 60 * time.Second
 
 // postgresContainerOptions are the options the shared PostgreSQL container
 // starts with.
@@ -152,117 +200,98 @@ func postgresContainerOptions() []testcontainers.ContainerCustomizer {
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
 				WithOccurrence(2).
-				WithStartupTimeout(60 * time.Second),
+				WithStartupTimeout(postgresStartupWait),
 		),
 	}
 }
 
-func ensurePostgres(t testing.TB) {
-	t.Helper()
-	testdialect.Require(t, "postgres")
-	pgShared.once.Do(func() {
-		ctx := context.Background()
-		pgShared.ctr, pgShared.err = postgres.Run(ctx,
-			containerImage("POSTGRES", "postgres:16-alpine"), postgresContainerOptions()...)
-		if pgShared.err != nil {
-			return
-		}
-
-		pgShared.host, pgShared.err = pgShared.ctr.Host(ctx)
-		if pgShared.err != nil {
-			return
-		}
-		mp, err := pgShared.ctr.MappedPort(ctx, "5432")
-		if err != nil {
-			pgShared.err = err
-			return
-		}
-		pgShared.port = mp.Port()
-
-		// Run core migrations on lyeve_test: this becomes a template.
-		dsn, err := pgShared.ctr.ConnectionString(ctx, "sslmode=disable")
-		if err != nil {
-			pgShared.err = err
-			return
-		}
-		pgShared.tplName = "lyeve_test"
-
-		n, err := db.Migrate(dsn, migrationsRoot(), nil)
-		if err != nil {
-			pgShared.err = fmt.Errorf("migrate template db: %w", err)
-			return
-		}
-		_ = n // logged once here. Individual tests don't need migration counts
-
-		// The tables suites registered, applied once here so every clone
-		// carries them.
-		applied, err := applyRegisteredDDLAt("pgx", dsn, "postgres")
-		if err != nil {
-			pgShared.err = err
-			return
-		}
-		pgShared.ddlApplied = applied
-
-		// Admin DSN targets the "postgres" maintenance database so we can
-		// CREATE DATABASE ... TEMPLATE lyeve_test without conflicting connections.
-		pgShared.adminDSN = fmt.Sprintf(
-			"postgres://lyeve:secret@%s:%s/postgres?sslmode=disable",
-			pgShared.host, pgShared.port,
-		)
-	})
-	if pgShared.err != nil {
-		t.Fatalf("shared postgres container: %v", pgShared.err)
+func startPostgres(ctx context.Context) (testcontainers.Container, error) {
+	if !testdialect.Enabled("postgres") {
+		return nil, errNotCovered
 	}
+	return postgres.Run(ctx, containerImage("postgres", "postgres:16-alpine"),
+		append(postgresContainerOptions(), testcontainers.WithName(ownContainerName("postgres")))...)
 }
 
-// pgNewDB creates a fresh Postgres database within the shared container. It
-// uses CREATE DATABASE ... TEMPLATE for near-instant creation, with the
-// migrations already applied. Returns the database name.
-func pgNewDB(t testing.TB) string {
-	t.Helper()
-	ctx := context.Background()
-	dbName := nextDBName("pgtest")
+// buildTemplate creates the database every test database is cloned from, with
+// the migrations and the registered DDL applied.
+func buildTemplate(ctx context.Context, s *server) error {
+	s.tplName = "pgtpl_" + s.run
+	admin, err := sql.Open("pgx", pgDSN(s.serverAddr, "postgres"))
+	if err != nil {
+		return err
+	}
+	defer admin.Close()
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+s.tplName); err != nil {
+		return fmt.Errorf("create template db: %w", err)
+	}
+	dsn := pgDSN(s.serverAddr, s.tplName)
+	if _, err := db.Migrate(dsn, migrationsRoot(), nil); err != nil {
+		return fmt.Errorf("migrate template db: %w", err)
+	}
+	// The tables suites registered, applied once here so every clone carries
+	// them.
+	s.ddlApplied, err = applyRegisteredDDLAt("pgx", dsn, "postgres")
+	return err
+}
 
-	adminDB, err := sql.Open("pgx", pgShared.adminDSN)
+// pgNewDB creates a fresh Postgres database on s. It uses CREATE DATABASE ...
+// TEMPLATE for near-instant creation, with the migrations already applied.
+// Returns the database name.
+func pgNewDB(t testing.TB, s *server) string {
+	t.Helper()
+	if err := s.alive(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dbName := s.dbName("pgtest")
+
+	admin, err := sql.Open("pgx", pgDSN(s.serverAddr, "postgres"))
 	if err != nil {
 		t.Fatalf("pg admin open: %v", err)
 	}
-	defer adminDB.Close()
-
-	_, err = adminDB.ExecContext(ctx,
-		fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", dbName, pgShared.tplName))
-	if err != nil {
+	defer admin.Close()
+	if _, err := admin.ExecContext(context.Background(),
+		fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", dbName, s.tplName)); err != nil {
 		t.Fatalf("CREATE DATABASE %s: %v", dbName, err)
 	}
-
-	t.Cleanup(func() {
-		cleanupDB, err2 := sql.Open("pgx", pgShared.adminDSN)
-		if err2 != nil {
-			t.Logf("pg cleanup open: %v", err2)
-			return
-		}
-		defer cleanupDB.Close()
-		// Terminate lingering connections before dropping.
-		_, _ = cleanupDB.ExecContext(context.Background(), // err suppressed: best-effort test cleanup
-			`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, dbName)
-		_, _ = cleanupDB.ExecContext(context.Background(), // err suppressed: best-effort test cleanup
-			fmt.Sprintf("DROP DATABASE IF EXISTS %s", dbName))
-	})
-
+	dropAfter(t, pg, s, dbName)
 	return dbName
 }
 
-// pgDSN builds a Postgres DSN for the given database name within the shared
-// container.
-func pgDSN(dbName string) string {
-	return fmt.Sprintf("postgres://lyeve:secret@%s:%s/%s?sslmode=disable",
-		pgShared.host, pgShared.port, dbName)
+// dropAfter drops a test's database when the test ends.
+func dropAfter(t testing.TB, h *harness, s *server, dbName string) {
+	t.Helper()
+	t.Cleanup(func() {
+		admin, err := sql.Open(h.driver, h.adminDSN(s.serverAddr))
+		if err != nil {
+			return
+		}
+		defer admin.Close()
+		_ = h.drop(context.Background(), admin, dbName) // err suppressed: best-effort test cleanup
+	})
 }
 
-// Postgres starts a shared postgres:16-alpine container (once per process),
-// creates a fresh database from a pre-migrated template, and returns a db.DB
-// connected to it. The database and connection are cleaned up when the test
-// finishes.
+func dropPostgres(ctx context.Context, c execer, name string) error {
+	if _, err := c.ExecContext(ctx,
+		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, name); err != nil {
+		return err
+	}
+	_, err := c.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name)
+	return err
+}
+
+// pgDSN is the administrator's DSN for one database.
+func pgDSN(a serverAddr, dbName string) string {
+	u := url.URL{
+		Scheme: "postgres", User: url.UserPassword(a.user, a.password),
+		Host: a.hostPort(), Path: "/" + dbName, RawQuery: "sslmode=disable",
+	}
+	return u.String()
+}
+
+// Postgres creates a fresh database from a pre-migrated template on the shared
+// server and returns a db.DB connected to it. The database and connection are
+// cleaned up when the test finishes.
 func Postgres(t *testing.T) db.DB {
 	t.Helper()
 	return PostgresWithMaxConns(t, DefaultMaxConns)
@@ -288,13 +317,17 @@ func PostgresWithDSN(t *testing.T) (db.DB, string) {
 
 func postgresWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	t.Helper()
-	ensurePostgres(t)
+	return postgresOn(t, pg.shared(t), maxConns)
+}
 
+func postgresOn(t testing.TB, s *server, maxConns int) (db.DB, string) {
+	t.Helper()
 	if maxConns < 1 {
 		maxConns = DefaultMaxConns
 	}
-	dbName := pgNewDB(t) // TEMPLATE: migrations already applied
-	d, err := db.Connect(context.Background(), pgDSN(dbName), int32(maxConns))
+	dbName := pgNewDB(t, s) // TEMPLATE: migrations already applied
+	dsn := pgDSN(s.serverAddr, dbName)
+	d, err := db.Connect(context.Background(), dsn, int32(maxConns))
 	if err != nil {
 		t.Fatalf("connect to %s: %v", dbName, err)
 	}
@@ -302,22 +335,39 @@ func postgresWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 
 	// The template carries what was registered before it was built. Anything
 	// registered since goes on this database alone.
-	if _, err := applyRegisteredDDL(context.Background(), d.SQLDB(), "postgres", pgShared.ddlApplied); err != nil {
+	if _, err := applyRegisteredDDL(context.Background(), d.SQLDB(), "postgres", s.ddlApplied); err != nil {
 		t.Fatal(err)
 	}
 
-	return d, pgDSN(dbName)
+	return d, dsn
 }
 
 // MySQL
 
-var mysqlShared struct {
-	once  sync.Once
-	ctr   *mysql.MySQLContainer
-	host  string
-	port  string
-	err   error
-	ready readyQueue
+var mysqlDB = newMySQL(serverLabel, runID)
+
+func newMySQL(label, run string) *harness {
+	return &harness{
+		dialect:   "mysql",
+		driver:    "mysql",
+		port:      "3306",
+		label:     label,
+		run:       run,
+		wait:      mysqlStartupWait,
+		admin:     "root",
+		passwords: []string{"MYSQL_ROOT_PASSWORD"},
+		start:     startMySQL,
+		adminDSN:  func(a serverAddr) string { return mysqlDSN(a, "") },
+		named: func(dsn, name string) string {
+			return dsn + "&connectionAttributes=" + url.QueryEscape("program_name:"+name)
+		},
+		locks: lockSQL{
+			take: "SELECT GET_LOCK(?, 0)",
+			databases: `SELECT schema_name, EXISTS (SELECT 1 FROM performance_schema.threads
+				WHERE processlist_db = schema_name) FROM information_schema.schemata`,
+		},
+		drop: dropMySQL,
+	}
 }
 
 // mysqlStartupWait bounds how long the shared MySQL container may take to
@@ -361,39 +411,22 @@ func mysqlContainerOptions() []testcontainers.ContainerCustomizer {
 	}
 }
 
-func ensureMySQL(t testing.TB) {
-	t.Helper()
-	testdialect.Require(t, "mysql")
-	mysqlShared.once.Do(func() {
-		ctx := context.Background()
-		mysqlShared.ctr, mysqlShared.err = mysql.Run(ctx,
-			containerImage("MYSQL", "mysql:8"), mysqlContainerOptions()...)
-		if mysqlShared.err != nil {
-			return
-		}
-		mysqlShared.host, mysqlShared.err = mysqlShared.ctr.Host(ctx)
-		if mysqlShared.err != nil {
-			return
-		}
-		mp, err := mysqlShared.ctr.MappedPort(ctx, "3306")
-		if err != nil {
-			mysqlShared.err = err
-			return
-		}
-		mysqlShared.port = mp.Port()
-	})
-	if mysqlShared.err != nil {
-		t.Fatalf("shared mysql container: %v", mysqlShared.err)
+func startMySQL(ctx context.Context) (testcontainers.Container, error) {
+	if !testdialect.Enabled("mysql") {
+		return nil, errNotCovered
 	}
+	return mysql.Run(ctx, containerImage("mysql", "mysql:8"),
+		append(mysqlContainerOptions(), testcontainers.WithName(ownContainerName("mysql")))...)
 }
 
-// mysqlRootDSN returns a go-sql-driver/mysql DSN as root for the given
-// database (empty string = no database).
-func mysqlRootDSN(dbName string) string {
-	dbPart := "/"
-	if dbName != "" {
-		dbPart = "/" + dbName
-	}
+func dropMySQL(ctx context.Context, c execer, name string) error {
+	_, err := c.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name)
+	return err
+}
+
+// mysqlDSN is the administrator's go-sql-driver/mysql DSN for one database
+// (empty string = no database).
+func mysqlDSN(a serverAddr, dbName string) string {
 	// No sql_mode override: the harness has to be the server an operator runs.
 	//
 	// ANSI_QUOTES, for one, makes MySQL read " as an identifier quote the way
@@ -406,18 +439,18 @@ func mysqlRootDSN(dbName string) string {
 	// counts matched ones, so an idempotent update looks like a missing row
 	// here and not there, or the reverse, which is the same class of mistake
 	// as the sql_mode note above.
-	return fmt.Sprintf("root:secret@tcp(%s:%s)%s?parseTime=true&multiStatements=true&clientFoundRows=true",
-		mysqlShared.host, mysqlShared.port, dbPart)
+	return fmt.Sprintf("%s:%s@tcp(%s)/%s?parseTime=true&multiStatements=true&clientFoundRows=true",
+		a.user, a.password, a.hostPort(), dbName)
 }
 
-// mysqlMigrateDSN returns a golang-migrate DSN for the given database.
-func mysqlMigrateDSN(dbName string) string {
-	return fmt.Sprintf("mysql://root:secret@tcp(%s:%s)/%s?multiStatements=true",
-		mysqlShared.host, mysqlShared.port, dbName)
+// mysqlURL is the administrator's DSN for one database as an operator writes
+// it: the mysql:// scheme and no driver parameters.
+func mysqlURL(a serverAddr, dbName string) string {
+	return fmt.Sprintf("mysql://%s@tcp(%s)/%s", url.UserPassword(a.user, a.password), a.hostPort(), dbName)
 }
 
-// MySQL starts a shared mysql:8 container (once per process), creates a fresh
-// database, runs core migrations, and returns a db.DB.
+// MySQL creates a fresh database on the shared server, runs core migrations,
+// and returns a db.DB.
 func MySQL(t *testing.T) db.DB {
 	t.Helper()
 	return MySQLWithMaxConns(t, DefaultMaxConns)
@@ -440,29 +473,26 @@ func MySQLWithDSN(t *testing.T) (db.DB, string) {
 
 func mysqlWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	t.Helper()
-	ensureMySQL(t)
+	return mysqlOn(t, mysqlDB.shared(t), maxConns)
+}
 
+func mysqlOn(t testing.TB, s *server, maxConns int) (db.DB, string) {
+	t.Helper()
 	if maxConns < 1 {
 		maxConns = DefaultMaxConns
 	}
 	ctx := context.Background()
-	r := mysqlShared.ready.take(prepareMySQL)
+	r := s.ready.take(func() readyDB { return prepareMySQL(s) })
 	dbName := r.name
 	if dbName != "" {
-		t.Cleanup(func() {
-			d, err2 := sql.Open("mysql", mysqlRootDSN(""))
-			if err2 != nil {
-				return
-			}
-			defer d.Close()
-			_, _ = d.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+dbName) // err suppressed: best-effort test cleanup
-		})
+		dropAfter(t, mysqlDB, s, dbName)
 	}
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
 
-	d, err := db.Connect(ctx, mysqlRootDSN(dbName), int32(maxConns))
+	dsn := mysqlDSN(s.serverAddr, dbName)
+	d, err := db.Connect(ctx, dsn, int32(maxConns))
 	if err != nil {
 		t.Fatalf("connect to mysql %s: %v", dbName, err)
 	}
@@ -474,14 +504,17 @@ func mysqlWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 		t.Fatal(err)
 	}
 
-	return d, mysqlRootDSN(dbName)
+	return d, dsn
 }
 
-// prepareMySQL creates a test database on the shared container, runs core
-// migrations and the registered DDL in it, and returns it for a test to take.
-func prepareMySQL() readyDB {
-	dbName := nextDBName("mysqltest")
-	adminDB, err := sql.Open("mysql", mysqlRootDSN(""))
+// prepareMySQL creates a test database on s, runs core migrations and the
+// registered DDL in it, and returns it for a test to take.
+func prepareMySQL(s *server) readyDB {
+	if err := s.alive(context.Background()); err != nil {
+		return readyDB{err: err}
+	}
+	dbName := s.dbName("mysqltest")
+	adminDB, err := sql.Open("mysql", mysqlDSN(s.serverAddr, ""))
 	if err != nil {
 		return readyDB{err: fmt.Errorf("mysql admin open: %w", err)}
 	}
@@ -489,11 +522,11 @@ func prepareMySQL() readyDB {
 	if _, err := adminDB.ExecContext(context.Background(), "CREATE DATABASE "+dbName); err != nil {
 		return readyDB{err: fmt.Errorf("mysql CREATE DATABASE %s: %w", dbName, err)}
 	}
-	n, err := db.Migrate(mysqlMigrateDSN(dbName), migrationsRoot(), nil)
+	n, err := db.Migrate(mysqlURL(s.serverAddr, dbName)+"?multiStatements=true", migrationsRoot(), nil)
 	if err != nil {
 		return readyDB{name: dbName, err: fmt.Errorf("migrate mysql %s: %w", dbName, err)}
 	}
-	ddl, err := applyRegisteredDDLAt("mysql", mysqlRootDSN(dbName), "mysql")
+	ddl, err := applyRegisteredDDLAt("mysql", mysqlDSN(s.serverAddr, dbName), "mysql")
 	if err != nil {
 		return readyDB{name: dbName, err: err}
 	}
@@ -510,11 +543,14 @@ func prepareMySQL() readyDB {
 // which also hides the database an operator actually starts from.
 func MySQLStockDatabase(t *testing.T) string {
 	t.Helper()
-	ensureMySQL(t)
+	s := mysqlDB.shared(t)
 	ctx := context.Background()
-	dbName := nextDBName("mysqlstock")
+	if err := s.alive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dbName := s.dbName("mysqlstock")
 
-	adminDB, err := sql.Open("mysql", mysqlRootDSN(""))
+	adminDB, err := sql.Open("mysql", mysqlDSN(s.serverAddr, ""))
 	if err != nil {
 		t.Fatalf("mysql admin open: %v", err)
 	}
@@ -523,27 +559,38 @@ func MySQLStockDatabase(t *testing.T) string {
 		"CREATE DATABASE "+dbName+" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"); err != nil {
 		t.Fatalf("mysql CREATE DATABASE %s: %v", dbName, err)
 	}
-	t.Cleanup(func() {
-		d, err2 := sql.Open("mysql", mysqlRootDSN(""))
-		if err2 != nil {
-			return
-		}
-		defer d.Close()
-		_, _ = d.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+dbName) // err suppressed: best-effort test cleanup
-	})
-	return fmt.Sprintf("mysql://root:secret@tcp(%s:%s)/%s", mysqlShared.host, mysqlShared.port, dbName)
+	dropAfter(t, mysqlDB, s, dbName)
+	return mysqlURL(s.serverAddr, dbName)
 }
 
 // MSSQL
 
-var mssqlShared struct {
-	once     sync.Once
-	ctr      *tcmssql.MSSQLServerContainer
-	host     string
-	port     string
-	adminDSN string // DSN to master (no database specified)
-	err      error
-	ready    readyQueue
+var mssqlDB = newMSSQL(serverLabel, runID)
+
+func newMSSQL(label, run string) *harness {
+	return &harness{
+		dialect:   "mssql",
+		driver:    "sqlserver",
+		port:      "1433",
+		label:     label,
+		run:       run,
+		wait:      mssqlStartupWait,
+		admin:     "sa",
+		passwords: []string{"MSSQL_SA_PASSWORD", "SA_PASSWORD"},
+		start:     startMSSQL,
+		adminDSN:  mssqlAdminDSN,
+		named: func(dsn, name string) string {
+			return dsn + "&app+name=" + url.QueryEscape(name)
+		},
+		locks: lockSQL{
+			take: `DECLARE @got int;
+				EXEC @got = sp_getapplock @Resource = @p1, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0;
+				SELECT CASE WHEN @got >= 0 THEN 1 ELSE 0 END`,
+			databases: `SELECT name, CASE WHEN EXISTS (SELECT 1 FROM sys.dm_exec_sessions s
+				WHERE s.database_id = d.database_id AND s.is_user_process = 1) THEN 1 ELSE 0 END FROM sys.databases d`,
+		},
+		drop: dropMSSQL,
+	}
 }
 
 // mssqlStartupWait bounds how long the shared SQL Server container may take
@@ -571,46 +618,42 @@ func mssqlContainerOptions() []testcontainers.ContainerCustomizer {
 	}
 }
 
-func ensureMSSQL(t testing.TB) {
-	t.Helper()
-	testdialect.Require(t, "mssql")
-	mssqlShared.once.Do(func() {
-		ctx := context.Background()
-		mssqlShared.ctr, mssqlShared.err = tcmssql.Run(ctx,
-			containerImage("MSSQL", testdialect.MSSQLImage), mssqlContainerOptions()...)
-		if mssqlShared.err != nil {
-			return
-		}
-		mssqlShared.host, mssqlShared.err = mssqlShared.ctr.Host(ctx)
-		if mssqlShared.err != nil {
-			return
-		}
-		mp, err := mssqlShared.ctr.MappedPort(ctx, "1433")
-		if err != nil {
-			mssqlShared.err = err
-			return
-		}
-		mssqlShared.port = mp.Port()
-
-		// Store admin DSN (connects to master by default). The password is
-		// already URL-encoded by testcontainers.
-		mssqlShared.adminDSN, mssqlShared.err = mssqlShared.ctr.ConnectionString(
-			ctx, "encrypt=disable", "TrustServerCertificate=true",
-		)
-	})
-	if mssqlShared.err != nil {
-		t.Fatalf("shared mssql container: %v", mssqlShared.err)
+func startMSSQL(ctx context.Context) (testcontainers.Container, error) {
+	if !testdialect.Enabled("mssql") {
+		return nil, errNotCovered
 	}
+	return tcmssql.Run(ctx, containerImage("mssql", testdialect.MSSQLImage),
+		append(mssqlContainerOptions(), testcontainers.WithName(ownContainerName("mssql")))...)
 }
 
-// mssqlDSN returns a SQL Server DSN for the given database within the shared
-// container. It appends the database parameter to the admin DSN.
-func mssqlDSN(dbName string) string {
-	return mssqlShared.adminDSN + "&database=" + dbName
+// dropMSSQL ends the sessions in a database and drops it. It drops nothing
+// when another run's sweep was first.
+func dropMSSQL(ctx context.Context, c execer, name string) error {
+	_, err := c.ExecContext(ctx, fmt.Sprintf(`IF DB_ID('%[1]s') IS NOT NULL
+		BEGIN
+			ALTER DATABASE [%[1]s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+			DROP DATABASE [%[1]s];
+		END`, name))
+	return err
 }
 
-// MSSQL starts a shared Azure SQL Edge container (once per process), creates
-// a fresh database, runs core migrations, and returns a db.DB.
+// mssqlAdminDSN is the administrator's DSN with no database named, which
+// connects to master.
+func mssqlAdminDSN(a serverAddr) string {
+	u := url.URL{
+		Scheme: "sqlserver", User: url.UserPassword(a.user, a.password),
+		Host: a.hostPort(), RawQuery: "encrypt=disable&TrustServerCertificate=true",
+	}
+	return u.String()
+}
+
+// mssqlDSN is the administrator's DSN for one database.
+func mssqlDSN(a serverAddr, dbName string) string {
+	return mssqlAdminDSN(a) + "&database=" + dbName
+}
+
+// MSSQL creates a fresh database on the shared server, runs core migrations,
+// and returns a db.DB.
 func MSSQL(t *testing.T) db.DB {
 	t.Helper()
 	return MSSQLWithMaxConns(t, DefaultMaxConns)
@@ -633,32 +676,25 @@ func MSSQLWithDSN(t *testing.T) (db.DB, string) {
 
 func mssqlWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	t.Helper()
-	ensureMSSQL(t)
+	return mssqlOn(t, mssqlDB.shared(t), maxConns)
+}
 
+func mssqlOn(t testing.TB, s *server, maxConns int) (db.DB, string) {
+	t.Helper()
 	if maxConns < 1 {
 		maxConns = DefaultMaxConns
 	}
 	ctx := context.Background()
-	r := mssqlShared.ready.take(prepareMSSQL)
+	r := s.ready.take(func() readyDB { return prepareMSSQL(s) })
 	dbName := r.name
 	if dbName != "" {
-		t.Cleanup(func() {
-			d, err2 := sql.Open("sqlserver", mssqlShared.adminDSN)
-			if err2 != nil {
-				return
-			}
-			defer d.Close()
-			_, _ = d.ExecContext(context.Background(), // err suppressed: best-effort test cleanup
-				fmt.Sprintf("ALTER DATABASE [%s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE", dbName))
-			_, _ = d.ExecContext(context.Background(), // err suppressed: best-effort test cleanup
-				fmt.Sprintf("DROP DATABASE [%s]", dbName))
-		})
+		dropAfter(t, mssqlDB, s, dbName)
 	}
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
 
-	testDSN := mssqlDSN(dbName)
+	testDSN := mssqlDSN(s.serverAddr, dbName)
 	d, err := db.Connect(ctx, testDSN, int32(maxConns))
 	if err != nil {
 		t.Fatalf("connect to mssql %s: %v", dbName, err)
@@ -674,11 +710,14 @@ func mssqlWithDSN(t testing.TB, maxConns int) (db.DB, string) {
 	return d, testDSN
 }
 
-// prepareMSSQL creates a test database on the shared container, runs core
-// migrations and the registered DDL in it, and returns it for a test to take.
-func prepareMSSQL() readyDB {
-	dbName := nextDBName("mssqltest")
-	adminDB, err := sql.Open("sqlserver", mssqlShared.adminDSN)
+// prepareMSSQL creates a test database on s, runs core migrations and the
+// registered DDL in it, and returns it for a test to take.
+func prepareMSSQL(s *server) readyDB {
+	if err := s.alive(context.Background()); err != nil {
+		return readyDB{err: err}
+	}
+	dbName := s.dbName("mssqltest")
+	adminDB, err := sql.Open("sqlserver", mssqlAdminDSN(s.serverAddr))
 	if err != nil {
 		return readyDB{err: fmt.Errorf("mssql admin open: %w", err)}
 	}
@@ -686,7 +725,7 @@ func prepareMSSQL() readyDB {
 	if err := createMSSQLDatabase(context.Background(), adminDB, dbName); err != nil {
 		return readyDB{err: fmt.Errorf("mssql CREATE DATABASE %s: %w", dbName, err)}
 	}
-	testDSN := mssqlDSN(dbName)
+	testDSN := mssqlDSN(s.serverAddr, dbName)
 	n, err := db.Migrate(testDSN, migrationsRoot(), nil)
 	if err != nil {
 		return readyDB{name: dbName, err: fmt.Errorf("migrate mssql %s: %w", dbName, err)}

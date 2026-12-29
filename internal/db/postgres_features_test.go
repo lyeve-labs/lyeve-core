@@ -985,7 +985,7 @@ func TestPostgresRLS(t *testing.T) {
 		t.Skip("CI_DIALECT excludes postgres")
 	}
 
-	pool := testdb.Postgres(t)
+	pool, _ := testdb.OwnServer(t, "postgres") // it creates a role with a fixed name
 	ctx := context.Background()
 
 	// Clean up any leftover role from a prior interrupted test run.

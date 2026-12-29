@@ -23,6 +23,9 @@ func TestMain(m *testing.M) {
 		// the background, and a preparation can still be running when the
 		// tests end. Its connections are not leaks, so wait for it.
 		testdb.StopPreparation()
+		if err := testdb.LeaveServers(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		err := goleak.Find(
 			// Shared test databases: their containers and the preparation
 			// loops, now parked, outlive any one test by design.

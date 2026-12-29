@@ -48,9 +48,9 @@ func TestCreateMSSQLDatabase_WaitsWhileModelIsInUse(t *testing.T) {
 	if !ShouldTest("mssql") {
 		t.Skip("CI_DIALECT != mssql")
 	}
-	ensureMSSQL(t)
+	s := mssqlDB.owned(t) // the lock stops every create on the server
 	ctx := context.Background()
-	admin, err := sql.Open("sqlserver", mssqlShared.adminDSN)
+	admin, err := sql.Open("sqlserver", mssqlAdminDSN(s.serverAddr))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = admin.Close() })
 
@@ -67,7 +67,7 @@ func TestCreateMSSQLDatabase_WaitsWhileModelIsInUse(t *testing.T) {
 	}()
 	t.Cleanup(func() { <-released })
 
-	name := nextDBName("mssqlmodel")
+	name := s.dbName("mssqltest")
 	start := time.Now()
 	err = createMSSQLDatabase(ctx, admin, name)
 	t.Logf("create took %s", time.Since(start))
