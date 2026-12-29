@@ -98,7 +98,7 @@ func routeTenantsFirst(sub chi.Routes, prefix string, routes map[string]func(*ht
 			}
 			tenant, err := tenantOf(req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
 			if err != nil {
-				httpx.ErrorReq(w, req, httpx.StoreStatusFor(err), "The request could not be served, try again shortly.")
+				httpx.StoreError(w, req, err, "The request could not be served, try again shortly.")
 				return
 			}
 			named, ok := withPathTenant(req, tenant)

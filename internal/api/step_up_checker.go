@@ -13,6 +13,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
 // A plugin asks the handler the token routes ask, so its checks count
@@ -109,6 +110,9 @@ func (h *AuthHandler) stepUpAccount(r *http.Request) (*domain.User, error) {
 		return nil, core.ErrStepUpUnavailable
 	}
 	if err != nil {
+		// Logged here once for every plugin that asks: each answers 503, and some
+		// log nothing of their own.
+		httpx.LogStoreFailure(r, http.StatusServiceUnavailable, err)
 		return nil, fmt.Errorf("step-up account: %w", errors.Join(err, core.ErrServiceUnavailable))
 	}
 	tenant := core.TenantIDFromCtx(r.Context())

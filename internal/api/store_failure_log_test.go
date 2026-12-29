@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -139,4 +140,27 @@ func TestContentHandler_ListRevisions_StoreFailureLogsOnceWithItsRequestID(t *te
 			rr.Body.String())
 		assertOneStoreFailureLine(t, buf, "rid-revisions")
 	})
+}
+
+// A route that names its own tenant reads it before the tenant is resolved,
+// so a failed read there is answered ahead of every handler.
+func TestRouteTenantsFirst_StoreFailureLogsOnceWithItsRequestID(t *testing.T) {
+	sub := chi.NewRouter()
+	sub.Get("/hooks/{id}", func(http.ResponseWriter, *http.Request) {})
+	root := chi.NewRouter()
+	root.Mount("/api/public", routeTenantsFirst(sub, "/api/public", map[string]func(*http.Request) (string, error){
+		"GET /api/public/hooks/{id}": func(*http.Request) (string, error) {
+			return "", errors.New(storeFailureDriverText)
+		},
+	})(sub))
+
+	buf := storeFailureLog(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/public/hooks/7", nil)
+	req = req.WithContext(withRequestID(core.WithTenantID(req.Context(), "acme"), "rid-route-tenant"))
+	rec := httptest.NewRecorder()
+	root.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"error":"The request could not be served, try again shortly.","code":"service_unavailable","request_id":"rid-route-tenant"}`, rec.Body.String())
+	assertOneStoreFailureLine(t, buf, "rid-route-tenant")
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -234,4 +235,16 @@ func TestCheckStepUp_TenantOverrideThroughTheRouter(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, post("wrong").Code, "attempt %d", i)
 	}
 	assert.Equal(t, http.StatusTooManyRequests, post(tokenTestPassword).Code, "the super admin's own lockout")
+}
+
+// The plugin that asked answers 503 without the cause, so the read logs it.
+func TestCheckStepUp_AFailedAccountReadIsLogged(t *testing.T) {
+	h := &AuthHandler{users: lostAccounts{err: errors.New(storeFailureDriverText)}}
+	req := stepUpRequest(&domain.User{ID: uuid.New(), Roles: []string{"user"}})
+	req = req.WithContext(withRequestID(req.Context(), "rid-step-up"))
+
+	buf := storeFailureLog(t)
+	_, err := h.stepUpAccount(req)
+	require.ErrorIs(t, err, core.ErrServiceUnavailable)
+	assertOneStoreFailureLine(t, buf, "rid-step-up")
 }
