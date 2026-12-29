@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,8 +33,8 @@ func (c quietConn) PrepareContext(context.Context, string) (driver.Stmt, error) 
 	return quietStmt{}, nil
 }
 
-func (c quietConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
-	if c.skipText {
+func (c quietConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.skipText && !strings.Contains(query, "@@character_set") {
 		return nil, driver.ErrSkip
 	}
 	return &oneRow{}, nil

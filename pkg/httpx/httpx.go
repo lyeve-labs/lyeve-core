@@ -494,6 +494,7 @@ func callerErrorStatus(err error) (int, bool) {
 			1406, // data too long for column
 			1451, // cannot delete, a child row references this
 			1452, // cannot add, no matching parent row
+			1525, // text that is no date compared with one
 			3819: // check constraint violated
 			return http.StatusUnprocessableEntity, true
 		}

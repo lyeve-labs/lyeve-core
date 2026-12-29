@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"time"
 
@@ -68,3 +69,6 @@ var (
 	TenantConnForStatement = tenantConn
 	StatementSent          = (*LazyTenantConn).sent
 )
+
+// ReplicaDB is the read replica's own pool.
+func ReplicaDB(pool DB) *sql.DB { return pool.(*sqlDB).replica }

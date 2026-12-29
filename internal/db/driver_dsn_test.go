@@ -110,3 +110,22 @@ func TestDriverDSN_OtherEnginesUntouched(t *testing.T) {
 		})
 	}
 }
+
+// The driver refuses the flag beside a collation it cannot escape for, and a
+// DSN that connected without the flag has to keep connecting.
+func TestWithInterpolation_KeepsADSNThatDecides(t *testing.T) {
+	const base = "user:pw@tcp(db:3306)/lyeve"
+	for _, tt := range []struct{ name, dsn, want string }{
+		{"no parameters", base, base + "?interpolateParams=true"},
+		{"other parameters", base + "?collation=utf8mb4_bin", base + "?collation=utf8mb4_bin&interpolateParams=true"},
+		{"turned off", base + "?interpolateParams=false", base + "?interpolateParams=false"},
+		{"turned on", base + "?interpolateParams=true", base + "?interpolateParams=true"},
+		{"a collation the driver refuses", base + "?collation=gbk_chinese_ci", base + "?collation=gbk_chinese_ci"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := withInterpolation(tt.dsn); got != tt.want {
+				t.Errorf("withInterpolation() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
