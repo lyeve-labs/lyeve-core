@@ -1191,6 +1191,7 @@ var (
 	_ EngineRateLimitsProvider         = (*ScopedHost)(nil)
 	_ APIRoutesProvider                = (*ScopedHost)(nil)
 	_ PasswordPolicyValidator          = (*ScopedHost)(nil)
+	_ TokenVerifier                    = (*ScopedHost)(nil)
 )
 
 // APIRoutes forwards to inner if it implements APIRoutesProvider. Nil
@@ -1214,6 +1215,17 @@ func (h *ScopedHost) ValidatePassword(password string) error {
 		return p.ValidatePassword(password)
 	}
 	return ErrHostRoleUnsupported
+}
+
+// VerifyToken forwards to inner if it implements TokenVerifier. It needs no
+// capability: the answer holds the claims of a token the plugin already has,
+// and never the secret that signs one. A host without the role answers
+// ErrHostRoleUnsupported.
+func (h *ScopedHost) VerifyToken(token string) (*AuthClaims, error) {
+	if v, ok := h.inner.(TokenVerifier); ok {
+		return v.VerifyToken(token)
+	}
+	return nil, ErrHostRoleUnsupported
 }
 
 // GoroutineTunables forwards to inner if it implements
