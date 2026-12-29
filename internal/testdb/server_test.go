@@ -336,6 +336,15 @@ func TestSweep_LeavesALiveRunThatLostItsLock(t *testing.T) {
 			require.NoError(t, next.sweep(ctx, addr))
 			require.NoError(t, d.PingContext(ctx), "the sweep dropped the database a test works in")
 
+			// A sweep that listed the databases before the test came back
+			// looks again before it drops one, and gives the lock back.
+			sweeper, err := sql.Open(c.own.driver, c.own.adminDSN(addr))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sweeper.Close() })
+			sweeper.SetMaxIdleConns(-1)
+			require.NoError(t, next.sweepRun(ctx, sweeper, "a11fe002"))
+			require.NoError(t, d.PingContext(ctx), "the sweep trusted its old list")
+
 			// The next database the run creates takes the lock back.
 			require.NoError(t, live.alive(ctx))
 			require.NoError(t, d.Close())
@@ -344,6 +353,36 @@ func TestSweep_LeavesALiveRunThatLostItsLock(t *testing.T) {
 			assert.Equal(t, []string{name}, left(), "the run holds its lock again")
 		})
 	}
+}
+
+// A run whose lock stays away fails the test that needs it, asks once for
+// each test after that, and goes on when it gets the lock back.
+func TestHold_GoesOnOnceTheLockIsBack(t *testing.T) {
+	ctx := context.Background()
+	addr := pg.owned(t).serverAddr
+	join := runsOn(t, pg, newPostgres)
+	h, live, err := join("a11fe003")
+	require.NoError(t, err)
+	h.wait = 1500 * time.Millisecond
+	admin, err := sql.Open(pg.driver, pg.adminDSN(addr))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = admin.Close() })
+	endSession(t, pg, admin, live.mark.conn)
+	var other *server
+	require.Eventually(t, func() bool {
+		_, other, err = join("a11fe003")
+		return err == nil
+	}, 30*time.Second, 50*time.Millisecond, "the ended session still holds the lock")
+
+	began := time.Now()
+	require.ErrorContains(t, live.alive(ctx), "another run holds the id a11fe003")
+	assert.GreaterOrEqual(t, time.Since(began), h.wait, "it gave up before the deadline")
+	began = time.Now()
+	require.Error(t, live.alive(ctx))
+	assert.Less(t, time.Since(began), h.wait, "it waited the whole time again")
+
+	require.NoError(t, other.mark.end())
+	require.Eventually(t, func() bool { return live.alive(ctx) == nil }, 30*time.Second, 50*time.Millisecond)
 }
 
 // inDatabase opens a pool on one database of a server.

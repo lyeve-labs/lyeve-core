@@ -57,7 +57,7 @@ type mark struct {
 
 	mu   sync.Mutex
 	conn *sql.Conn
-	lost error // why the lock could not be taken again
+	late bool // the server did not give the lock back in time
 }
 
 // take opens a session and takes the run's lock on it.
@@ -77,30 +77,34 @@ func (m *mark) take(ctx context.Context) error {
 	return nil
 }
 
-// markWait bounds how long a run that lost its lock tries to take it again.
-const markWait = 15 * time.Second
+// markPing bounds how long the session that holds a run's lock may take to
+// answer.
+const markPing = 5 * time.Second
 
 // hold makes sure the run still has its lock. A server that recovers from a
 // crash ends every session and keeps the databases, and the pools of the
 // tests connect again by themselves. The run would go on without its lock,
-// and the next one would drop its databases.
+// and the next one would drop its databases. The server gets the time a
+// starting one gets, once: after that each call asks it one time, so a
+// server that stays away fails the tests quickly and one that comes back
+// serves the rest.
 func (m *mark) hold(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.lost != nil {
-		return m.lost
-	}
-	ctx, cancel := context.WithTimeout(ctx, markWait)
+	ping, cancel := context.WithTimeout(ctx, markPing)
 	defer cancel()
-	if m.conn.PingContext(ctx) == nil {
+	if m.conn.PingContext(ping) == nil {
 		return nil
 	}
-	_ = m.conn.Close() // the session is gone already
-	err := retry(ctx, func() (bool, error) { return false, m.take(ctx) })
+	_ = m.conn.Close() // its session is gone or does not answer
+	wait, cancel := context.WithTimeout(ctx, m.h.wait)
+	defer cancel()
+	err := retry(wait, func() (bool, error) { return m.late, m.take(wait) })
+	m.late = err != nil
 	if err != nil {
-		m.lost = fmt.Errorf("the shared %s server ended this run's session: %w", m.h.dialect, err)
+		return fmt.Errorf("the shared %s server ended this run's session: %w", m.h.dialect, err)
 	}
-	return m.lost
+	return nil
 }
 
 // end gives up the lock. A pool leaves a connection in use open when it
@@ -137,10 +141,9 @@ func (s *server) alive(ctx context.Context) error {
 	return s.mark.hold(ctx)
 }
 
-// sweep drops the databases of every run that ended. It works on a
-// connection of its own, whose end frees every lock it took, so a sweep that
-// is cut short costs this run nothing. Two sweeps at once share the work,
-// because one run's lock goes to one of them.
+// sweep drops the databases of every run that ended. It works on connections
+// of its own, so a sweep that is cut short costs this run nothing. Two sweeps
+// at once share the work, because one run's lock goes to one of them.
 func (h *harness) sweep(ctx context.Context, addr serverAddr) error {
 	ctx, cancel := context.WithTimeout(ctx, sweepWait)
 	defer cancel()
@@ -149,38 +152,53 @@ func (h *harness) sweep(ctx context.Context, addr serverAddr) error {
 		return err
 	}
 	defer admin.Close()
+	admin.SetMaxIdleConns(-1) // a closed connection ends its session and frees its lock
+
+	left, err := h.leftBehind(ctx, admin)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for run := range left {
+		failed = append(failed, h.sweepRun(ctx, admin, run))
+	}
+	return errors.Join(failed...)
+}
+
+// sweepRun drops one run's databases when the run has ended. It lists them
+// again under the run's lock, because the drops before this one took time and
+// a run that lost its lock may be back in its databases.
+func (h *harness) sweepRun(ctx context.Context, admin *sql.DB, run string) error {
 	conn, err := admin.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-
+	free, err := h.takeLock(ctx, conn, runLock(run))
+	if err != nil || !free {
+		return err
+	}
 	left, err := h.leftBehind(ctx, conn)
 	if err != nil {
 		return err
 	}
 	var failed []error
-	for run, names := range left {
-		dead, err := h.takeLock(ctx, conn, runLock(run))
-		if err != nil {
-			return errors.Join(append(failed, err)...)
-		}
-		if !dead {
-			continue
-		}
-		for _, name := range names {
-			if err := h.drop(ctx, conn, name); err != nil {
-				failed = append(failed, fmt.Errorf("drop %s: %w", name, err))
-			}
+	for _, name := range left[run] {
+		if err := h.drop(ctx, conn, name); err != nil {
+			failed = append(failed, fmt.Errorf("drop %s: %w", name, err))
 		}
 	}
 	return errors.Join(failed...)
 }
 
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // leftBehind lists the databases of every other run, by run. It leaves out a
 // run with a session in any of them, which is alive even when it lost its
 // lock.
-func (h *harness) leftBehind(ctx context.Context, conn *sql.Conn) (map[string][]string, error) {
+func (h *harness) leftBehind(ctx context.Context, conn queryer) (map[string][]string, error) {
 	rows, err := conn.QueryContext(ctx, h.locks.databases)
 	if err != nil {
 		return nil, fmt.Errorf("list databases: %w", err)

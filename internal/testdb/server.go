@@ -143,7 +143,7 @@ func (h *harness) joinRunning(ctx context.Context) (*server, error) {
 	err := retry(wait, func() (bool, error) {
 		id, name, err := h.find(wait)
 		if err != nil || id == "" {
-			return true, err
+			return wait.Err() == nil, err
 		}
 		addr, err := h.addrOf(wait, id)
 		if err == nil {
