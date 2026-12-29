@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -15,7 +16,10 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
+	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
+	"github.com/lyeve-labs/lyeve-core/internal/tenant"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
@@ -304,5 +308,65 @@ func TestWriteBound_WriteCutBeforeItsCommitStoresNothing(t *testing.T) {
 		n, err := rig.count(ctx, id)
 		require.NoError(t, err)
 		assert.Zero(t, n, "a write answered 503 stored its row")
+	})
+}
+
+// The first write to a type in a process checks that its table has a tenant
+// column, in a statement that commits on its own. That commit lifted the
+// request's bound, so the first create waited for a held parent past the
+// write timeout while every later one was refused in time. Both are now
+// refused, and a retry stores its row once the parent is free.
+func TestWriteBound_FirstRelationWriteOfAProcessIsCut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test requires Docker (testcontainers)")
+	}
+	forEachDialectWithSchemas(t, []string{"counted"}, func(t *testing.T, fx schemaContentFixture) {
+		ctx := context.Background()
+		job := createdID(t, fx.create(t, "ct_jobs", map[string]any{"title": "parent"}))
+
+		// A store of its own has checked no table yet, as after a start.
+		src := fx.eng.SchemaSource()
+		h := &ContentHandler{store: newTestContentStore(fx.pool, src).WithValueShaper(fx.rules), schemas: src, rules: fx.rules, hooks: hooks.NewRegistry()}
+		srv := httptest.NewUnstartedServer(apimw.DatabaseBusy(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r = r.WithContext(asSuperAdmin(tenant.WithID(r.Context(), "t1")))
+			h.Create(w, chiCtx(r, map[string]string{"schema": "ct_steps"}))
+		})))
+		srv.Config.WriteTimeout = boundWriteTimeout
+		srv.Start()
+		t.Cleanup(srv.Close)
+		create := func(title string) (int, string, time.Duration) {
+			body, err := json.Marshal(map[string]any{"data": map[string]any{"title": title, "job": job}})
+			require.NoError(t, err)
+			start := time.Now()
+			res, err := srv.Client().Post(srv.URL, "application/json", bytes.NewReader(body))
+			require.NoError(t, err, "the client got no answer")
+			defer res.Body.Close()
+			answer, err := io.ReadAll(res.Body)
+			require.NoError(t, err)
+			return res.StatusCode, string(answer), time.Since(start)
+		}
+
+		for _, title := range []string{"first", "second"} {
+			hold, err := fx.pool.Begin(ctx)
+			require.NoError(t, err)
+			_, err = hold.ExecContext(ctx, `UPDATE `+domain.TableName("ct_jobs")+` SET title = 'held' WHERE id = '`+job+`'`)
+			require.NoError(t, err)
+			released := make(chan struct{})
+			time.AfterFunc(pastTheWriteTimeout, func() {
+				_ = hold.Rollback()
+				close(released)
+			})
+			status, body, elapsed := create(title)
+			<-released
+			t.Logf("the %s create answered %d after %s", title, status, elapsed.Round(time.Millisecond))
+			assert.Equal(t, http.StatusServiceUnavailable, status, "%s: %s", title, body)
+			assert.Contains(t, body, `"code":"DATABASE_BUSY"`, title)
+			assert.Less(t, elapsed, boundWriteTimeout, "%s: answered before the listener's write timeout", title)
+			assert.Zero(t, fx.rowCount(t, "ct_steps"), "%s: a write answered 503 stored its row", title)
+		}
+
+		status, body, _ := create("retry")
+		assert.Equal(t, http.StatusCreated, status, body)
+		assert.Equal(t, 1, fx.rowCount(t, "ct_steps"))
 	})
 }

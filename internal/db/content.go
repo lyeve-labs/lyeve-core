@@ -172,7 +172,7 @@ func (s *ContentStore) ensureTable(ctx context.Context, table string) error {
 	}
 	s.dbNameOnce.Do(func() { s.dbName = DatabaseNameOf(s.pool) })
 	ref := qualifyGeneratedTable(s.pool.Engine(), s.dbName, table)
-	if _, err := s.pool.Exec(ctx, AddTenantColumnIfMissingSQL(s.pool.Engine(), ref, table, s.dbName)); err != nil {
+	if _, err := s.pool.Exec(asTableRepair(ctx), AddTenantColumnIfMissingSQL(s.pool.Engine(), ref, table, s.dbName)); err != nil {
 		if isDuplicateColumnError(err, s.pool.Engine()) {
 			s.ensured.Store(table, struct{}{})
 			return nil
