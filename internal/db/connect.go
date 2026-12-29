@@ -635,8 +635,10 @@ func driverDSN(engine, dsn string) string {
 // MySQL gives a prepared argument the type of the column beside it, and a
 // literal its own. It compares a DECIMAL with an IN list of text literals as
 // doubles, so a statement that lists decimals casts each one. It refuses text
-// that is no date where it is compared with a DATETIME, which a prepared
-// argument only never matched.
+// that is no date where it is compared with a DATETIME, and a zero time.Time
+// too, where a prepared argument matched nothing or everything. Inside BETWEEN
+// such text matches everything instead. A FLOAT column reads back with six
+// digits, a DOUBLE with all of them.
 func withInterpolation(dsn string) string {
 	if strings.Contains(dsn, "interpolateParams=") {
 		return dsn
