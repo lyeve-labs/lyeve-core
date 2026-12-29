@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
+	"fmt"
 	"sync/atomic"
 )
 
@@ -65,7 +67,15 @@ func (r *countedRows) Close() error {
 	return err
 }
 
-// mysqlConnector opens MySQL connections that keep a connUse.
+// mysqlConnector opens MySQL connections that keep a connUse, take bytes as
+// text, and prepare a statement with arguments unless the session is utf8mb4.
+//
+// The driver escapes an argument with a backslash. In GBK, Big5, SJIS and
+// others a backslash can be the second byte of a character, so a value could
+// end its own quotes and multiStatements would run the rest. In utf8mb3 and
+// latin1 the server turns what the charset lacks into a question mark. A DSN,
+// a server option and init_connect can each set the charset, so the
+// connection asks the server which one it got.
 type mysqlConnector struct{ driver.Connector }
 
 func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -77,7 +87,27 @@ func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if !ok {
 		return conn, nil
 	}
-	return &mysqlConn{mysqlDriverConn: mc}, nil
+	utf8mb4, err := isUTF8MB4(ctx, mc)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("read the session charset: %w", err)
+	}
+	return &mysqlConn{mysqlDriverConn: mc, prepares: !utf8mb4}, nil
+}
+
+// isUTF8MB4 reports whether the server reads the session's statements, and
+// the literals in them, as utf8mb4.
+func isUTF8MB4(ctx context.Context, conn driver.QueryerContext) (bool, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT @@character_set_client = 'utf8mb4' AND @@character_set_connection = 'utf8mb4'", nil)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	answer := make([]driver.Value, 1)
+	if err := rows.Next(answer); err != nil {
+		return false, err
+	}
+	return answer[0] == int64(1), nil
 }
 
 // mysqlDriverConn is every interface the driver's connection implements and
@@ -97,6 +127,8 @@ type mysqlDriverConn interface {
 type mysqlConn struct {
 	mysqlDriverConn
 	use connUse
+	// prepares has database/sql prepare each statement with arguments.
+	prepares bool
 }
 
 func (c *mysqlConn) idle() bool { return c.use.open.Load() == 0 && c.IsValid() }
@@ -111,7 +143,29 @@ func (c *mysqlConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.
 }
 
 func (c *mysqlConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	return c.use.result(c.mysqlDriverConn.QueryContext(ctx, query, args))
+	if c.prepares && len(args) > 0 {
+		return nil, driver.ErrSkip
+	}
+	return c.use.result(c.mysqlDriverConn.QueryContext(ctx, query, bytesAsText(args)))
+}
+
+func (c *mysqlConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.prepares && len(args) > 0 {
+		return nil, driver.ErrSkip
+	}
+	return c.mysqlDriverConn.ExecContext(ctx, query, bytesAsText(args))
+}
+
+// bytesAsText has the driver write a []byte as a plain string, as a prepared
+// statement sends it. It marks one as _binary otherwise, and MySQL refuses
+// that in a JSON column.
+func bytesAsText(args []driver.NamedValue) []driver.NamedValue {
+	for i, a := range args {
+		if b, ok := a.Value.([]byte); ok {
+			args[i].Value = json.RawMessage(b)
+		}
+	}
+	return args
 }
 
 func (c *mysqlConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {

@@ -344,6 +344,9 @@ func connectorForDSN(engine, dsn string) (driver.Connector, error) {
 		}
 		return mssqlCancelConnector{c}, nil
 	default:
+		if engine == "mysql" {
+			dsn = withInterpolation(dsn)
+		}
 		// Open a temporary DB to extract the connector from the registered
 		// driver (pgx or mysql). The temp DB is immediately discarded. Only
 		// the connector is kept.
@@ -357,6 +360,10 @@ func connectorForDSN(engine, dsn string) (driver.Connector, error) {
 		if !ok {
 			return nil, fmt.Errorf("dml_guard: driver %q does not implement DriverContext", driverName)
 		}
-		return dc.OpenConnector(dsn)
+		c, err := dc.OpenConnector(dsn)
+		if err != nil || engine != "mysql" {
+			return c, err
+		}
+		return mysqlConnector{c}, nil
 	}
 }

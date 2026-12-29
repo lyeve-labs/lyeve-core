@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql" // MySQL driver registration
+	"github.com/go-sql-driver/mysql"
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/jackc/pgx/v5/stdlib" // PostgreSQL driver registration
 	"github.com/lyeve-labs/lyeve-core/internal/db/dialect"
@@ -68,7 +68,7 @@ func ConnectWithOptions(ctx context.Context, dsn string, opts ConnectOptions) (D
 		if err != nil {
 			return nil, fmt.Errorf("open database: %w", err)
 		}
-		db = sql.OpenDB(mysqlConnector{connector})
+		db = sql.OpenDB(connector)
 	default:
 		db, err = sql.Open(driverNameFor(engine), driverDSN(engine, dsn))
 		if err != nil {
@@ -625,6 +625,29 @@ func driverDSN(engine, dsn string) string {
 	return dsn
 }
 
+// withInterpolation has the driver write a statement's arguments into its
+// text, so the statement is one round trip. Without it the driver prepares,
+// executes and closes each one, which is three. A DSN that sets
+// interpolateParams itself keeps its value, and one whose collation the driver
+// refuses beside it is left alone. mysqlConnector decides per connection
+// whether the session's charset allows it.
+//
+// MySQL gives a prepared argument the type of the column beside it, and a
+// literal its own. It compares a DECIMAL with an IN list of text literals as
+// doubles, so a statement that lists decimals casts each one. It refuses text
+// that is no date where it is compared with a DATETIME, which a prepared
+// argument only never matched.
+func withInterpolation(dsn string) string {
+	if strings.Contains(dsn, "interpolateParams=") {
+		return dsn
+	}
+	with := appendDSNParam(dsn, "interpolateParams=true")
+	if _, err := mysql.ParseDSN(with); err != nil {
+		return dsn
+	}
+	return with
+}
+
 // withClientFoundRows guarantees clientFoundRows=true on a MySQL DSN.
 //
 // MySQL reports the number of rows an UPDATE *changed*. Postgres and SQL Server
@@ -848,11 +871,11 @@ func ConnectReplica(ctx context.Context, pool DB, replicaDSN string, replicaMaxC
 		}
 		db = sql.OpenDB(mssqlCancelConnector{connector})
 	default:
-		var err error
-		db, err = sql.Open(driverNameFor(engine), driverDSN(engine, replicaDSN))
+		connector, err := connectorForDSN(engine, driverDSN(engine, replicaDSN))
 		if err != nil {
 			return fmt.Errorf("open replica: %w", err)
 		}
+		db = sql.OpenDB(connector)
 	}
 	if replicaMaxConns > 0 {
 		db.SetMaxOpenConns(int(replicaMaxConns))

@@ -52,6 +52,7 @@ func TestStoreStatusFor_CallerErrorsAreNot503(t *testing.T) {
 		{"mysql out of range", &mysql.MySQLError{Number: 1264}, http.StatusUnprocessableEntity},
 		{"mysql data too long", &mysql.MySQLError{Number: 1406}, http.StatusUnprocessableEntity},
 		{"mysql no parent row", &mysql.MySQLError{Number: 1452}, http.StatusUnprocessableEntity},
+		{"mysql text that is no date", &mysql.MySQLError{Number: 1525}, http.StatusUnprocessableEntity},
 
 		{"mssql unique constraint", mssqlError{2627}, http.StatusConflict},
 		{"mssql duplicate key index", mssqlError{2601}, http.StatusConflict},
