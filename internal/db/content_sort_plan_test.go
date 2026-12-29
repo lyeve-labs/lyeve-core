@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/tenant"
@@ -32,6 +34,26 @@ func (q *lastQuery) Query(ctx context.Context, query string, args ...any) (*sql.
 }
 
 func (q *lastQuery) DatabaseName() string { return db.DatabaseNameOf(q.DB) }
+
+// mssqlRunPlan runs the statement rec saw last once more on SQL Server and
+// answers the plan it ran with, as XML with the pages each operator read. The
+// server's own statistics keep nothing of a statement with RECOMPILE.
+func mssqlRunPlan(t *testing.T, ctx context.Context, pool db.DB, rec *lastQuery) string {
+	t.Helper()
+	rows, err := pool.Query(ctx, "SET STATISTICS XML ON; "+rec.text, rec.args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	// The rows come first and the plan after them, in a result set of its own.
+	for rows.Next() {
+	}
+	require.NoError(t, rows.Err())
+	require.True(t, rows.NextResultSet(), "the statement answered no plan")
+	require.True(t, rows.Next(), "the statement answered no plan")
+	var plan string
+	require.NoError(t, rows.Scan(&plan))
+	require.Contains(t, plan, "<ShowPlanXML")
+	return plan
+}
 
 // A sort on created_at reads the tenant index the schema engine gives every
 // generated table, in either direction, so a page costs the rows it serves

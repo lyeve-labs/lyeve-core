@@ -57,6 +57,12 @@ type ListQuery struct {
 	Rows       core.RowReach
 }
 
+// narrowed reports whether q, with its conditions on related entries apart in
+// paths, holds the list to fewer rows than the caller's tenant serves.
+func (q ListQuery) narrowed(paths []pathCondition) bool {
+	return len(q.Filters)+len(q.Ranges)+len(q.Conditions)+len(paths) > 0 || !q.Rows.All
+}
+
 // orderBy answers the ORDER BY terms for o over the table aliased r. A row
 // with no value comes last in both directions on every dialect: PostgreSQL
 // puts NULL first in a descending order and MySQL and SQL Server in an
@@ -82,17 +88,34 @@ func (o ListSort) orderBy(d dialect.Dialect) string {
 }
 
 // freshPlan answers the hint a statement that reads a list sorted by o ends
-// with, empty for any other sort. SQL Server keeps one plan for a statement
-// text, compiled for the values it first ran with. For a tenant or a filter
-// value with many rows that plan walks the sort column's index until the page
-// fills, and one with few rows then walked the whole index: at 400,000 rows a
-// page took 1.1 s where its own plan takes 1 ms. So each run compiles its own
-// plan, which costs about 4 ms. Only a sort on an indexed field gets
-// the hint. The default order, the two timestamps and a sort with no index can
-// still reuse another value's plan. more is any further hint, each led by a
-// comma.
-func (o ListSort) freshPlan(d dialect.Dialect, sc *domain.Schema, more string) string {
-	if d.Name() != "mssql" || !indexedField(sc, o.Column) {
+// with. SQL Server keeps one plan for a statement text, compiled for the
+// values it first ran with. For a tenant or a filter value with many rows that
+// plan walks the sort column's index until the page fills, and one with few
+// rows then walked the whole index: at 400,000 rows a page took 1.1 s where
+// its own plan takes 1 ms. So each run compiles its own plan, which costs
+// about 4 ms.
+//
+// The tenant index serves the default order and created_at for every tenant
+// alike, so a list in either order takes the hint only when it is narrowed
+// past its tenant. more is any further hint, each led by a comma. It is for a
+// sort an index serves, and a sort with none does without it.
+func (o ListSort) freshPlan(d dialect.Dialect, sc *domain.Schema, narrowed bool, more string) string {
+	switch {
+	case o.Column == "" || o.Column == "created_at":
+		if !narrowed {
+			return ""
+		}
+	case !indexedField(sc, o.Column):
+		more = ""
+	}
+	return ownPlan(d.Name(), more)
+}
+
+// ownPlan answers the hint that has SQL Server compile a statement for the
+// values of this run and keep no plan of it, with more after it. It is empty
+// on the other engines.
+func ownPlan(engine, more string) string {
+	if engine != "mssql" {
 		return ""
 	}
 	return " OPTION (RECOMPILE" + more + ")"
@@ -111,8 +134,8 @@ const onOneCore = ", MAXDOP 1"
 const planOffset = 200
 
 // pagePlan is freshPlan for a page at offset, which the statement binds as $3.
-func (o ListSort) pagePlan(d dialect.Dialect, sc *domain.Schema, offset int) string {
-	return o.freshPlan(d, sc, fmt.Sprintf("%s, OPTIMIZE FOR ($3 = %d)", onOneCore, min(offset, planOffset)))
+func (o ListSort) pagePlan(d dialect.Dialect, sc *domain.Schema, narrowed bool, offset int) string {
+	return o.freshPlan(d, sc, narrowed, fmt.Sprintf("%s, OPTIMIZE FOR ($3 = %d)", onOneCore, min(offset, planOffset)))
 }
 
 // firstRows answers a derived table to read in place of table: of the rows
@@ -354,7 +377,7 @@ func (s *ContentStore) listCursorSorted(ctx context.Context, sc *domain.Schema, 
 		FROM %s r
 		%s
 		ORDER BY %s
-		%s%s`, dataColumnExpr(engine, sc, "r"), from, where, sort.orderBy(d), limitClause, sort.freshPlan(d, sc, onOneCore)), args...)
+		%s%s`, dataColumnExpr(engine, sc, "r"), from, where, sort.orderBy(d), limitClause, sort.freshPlan(d, sc, !reach.All, onOneCore)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list cursor %s: %w", table, err)
 	}

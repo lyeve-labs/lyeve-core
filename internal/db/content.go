@@ -694,7 +694,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	if err != nil {
 		return nil, err
 	}
-	d := plan.dialect
+	d, narrowed := plan.dialect, q.narrowed(paths)
 	orderBy, pageOrder := "created_at DESC, id DESC", "r.created_at DESC, r.id DESC"
 	if q.Sort.Column != "" {
 		orderBy = q.Sort.orderBy(d)
@@ -718,7 +718,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 			%s
 		) k
 		JOIN %s r ON r.id = k.id AND r.%s
-		ORDER BY %s%s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder, q.Sort.pagePlan(d, sc, offset)),
+		ORDER BY %s%s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder, q.Sort.pagePlan(d, sc, narrowed, offset)),
 			args...,
 		)
 		if err != nil {
@@ -740,7 +740,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// closes with an order and a window that keep its one row.
 	count := func(where string) (int, error) {
 		args[1], args[2] = 1, 0
-		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination+q.Sort.freshPlan(d, sc, ""), args...)
+		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination+q.Sort.freshPlan(d, sc, narrowed, ""), args...)
 		if err != nil {
 			return 0, fmt.Errorf("content list %s: %w", table, err)
 		}
@@ -1663,7 +1663,9 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 	dataExpr := dataColumnExpr(engine, sc, "r")
 	limitClause := "LIMIT $1"
 	if engine == "mssql" {
-		limitClause = "OFFSET 0 ROWS FETCH NEXT $1 ROWS ONLY"
+		// The kept plan of a tenant with few rows looks each up and sorts them,
+		// so one with 400,000 rows took 3.9 s a page. Its own takes 2 ms.
+		limitClause = "OFFSET 0 ROWS FETCH NEXT $1 ROWS ONLY" + ownPlan(engine, "")
 	}
 	tenantID := tenant.ID(ctx)
 	visible := softDeleteWhere(sc) + draftWhere(sc, "r", drafts)

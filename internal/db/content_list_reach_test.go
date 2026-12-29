@@ -5,6 +5,8 @@ package db_test
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -202,14 +204,16 @@ func assertSeeksReach(t *testing.T, ctx context.Context, pool db.DB, name string
 	t.Helper()
 	if pool.Engine() == "mssql" {
 		// No one operator tells the two plans apart, so this reads the pages
-		// the list touched: under 500 by index, and over 8,000 row by row.
-		row, err := pool.QueryRow(ctx, `SELECT TOP 1 qs.last_logical_reads
-			FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
-			WHERE CHARINDEX($1, st.text) > 0 ORDER BY qs.last_execution_time DESC`, rec.text[:strings.Index(rec.text, "$")])
-		require.NoError(t, err)
-		var pages int64
-		require.NoError(t, row.Scan(&pages))
-		assert.Less(t, pages, int64(2000), "%s reads every row of the type", name)
+		// the list touched: up to 607 by index, and 1,914 or more row by row.
+		pages := 0
+		for _, m := range regexp.MustCompile(` ActualLogicalReads="(\d+)"`).FindAllStringSubmatch(mssqlRunPlan(t, ctx, pool, rec), -1) {
+			n, err := strconv.Atoi(m[1])
+			require.NoError(t, err)
+			pages += n
+		}
+		t.Logf("%s: %d pages", name, pages)
+		require.Positive(t, pages, "%s: the plan counts no page", name)
+		assert.Less(t, pages, 1000, "%s reads every row of the type", name)
 		return
 	}
 	explain, perRow := "EXPLAIN ", "SubPlan"

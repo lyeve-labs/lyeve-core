@@ -16,11 +16,13 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
-// A sorted page on SQL Server reads what its own filter value and tenant
+// A list or a count on SQL Server reads what its own filter value and tenant
 // need, whichever value or tenant ran the same statement before it. The kept
-// plan of a list that fills its page early walks the sort column's index, so
-// a value or a tenant with few rows read every row of the table through it.
-func TestContentStore_SortedPageOnSQLServerKeepsNoPlanOfAnotherValue(t *testing.T) {
+// plan of a list that fills its page early walks an index in the list's order,
+// so a value or a tenant with few rows read every row of the table through it.
+// The kept plan of a value or a tenant with few rows looks each of its rows up
+// by key, so one with many rows looked up every row of the table.
+func TestContentStore_ListOnSQLServerKeepsNoPlanOfAnotherValue(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
@@ -33,7 +35,7 @@ func TestContentStore_SortedPageOnSQLServerKeepsNoPlanOfAnotherValue(t *testing.
 	common, small := tenant.WithID(context.Background(), "common"), tenant.WithID(context.Background(), "little")
 	reg := newTestRegistry(t, pool)
 	sc := &domain.Schema{Name: "plan_reuse_posts", WithCreatedAt: true, WithUpdatedAt: true, Fields: []domain.SchemaField{
-		{Name: "state", FieldType: "text", Indexed: true}, {Name: "published_at", FieldType: "datetime", Indexed: true}}}
+		{Name: "state", FieldType: "text", Indexed: true, Options: []string{"live", "rare"}}, {Name: "published_at", FieldType: "datetime", Indexed: true}}}
 	for _, ctx := range []context.Context{common, small} {
 		require.NoError(t, reg.Upsert(ctx, sc))
 		t.Cleanup(func() { _ = reg.Delete(ctx, sc.Name) })
@@ -67,25 +69,28 @@ func TestContentStore_SortedPageOnSQLServerKeepsNoPlanOfAnotherValue(t *testing.
 
 	store := db.NewContentStore(pool, reg.Source())
 	newest := db.ListSort{Column: "published_at", Desc: true}
-	list := func(ctx context.Context, state string) func() ([]*domain.Content, error) {
-		q := db.ListQuery{Rows: core.RowReach{All: true}, Limit: 20, Sort: newest}
+	list := func(ctx context.Context, state string, sort db.ListSort) func() ([]*domain.Content, error) {
+		q := db.ListQuery{Rows: core.RowReach{All: true}, Limit: 20, Sort: sort}
 		if state != "" {
 			q.Filters = map[string]any{"state": state}
 		}
 		return func() ([]*domain.Content, error) { return store.ListPage(ctx, sc.Name, q) }
 	}
-	cursor := func(ctx context.Context) func() ([]*domain.Content, error) {
+	cursor := func(ctx context.Context, sort db.ListSort) func() ([]*domain.Content, error) {
 		return func() ([]*domain.Content, error) {
-			return store.ListCursorSorted(ctx, sc.Name, "", 20, true, newest, core.RowReach{All: true})
+			return store.ListCursorSorted(ctx, sc.Name, "", 20, true, sort, core.RowReach{All: true})
 		}
 	}
+	byID, created, updated := db.ListSort{}, db.ListSort{Column: "created_at"}, db.ListSort{Column: "updated_at", Desc: true}
 	for _, tc := range []struct {
 		name        string
 		first, then func() ([]*domain.Content, error)
 	}{
-		{"a rare filter value after a common one", list(common, "live"), list(common, "rare")},
-		{"a small tenant after a large one", list(common, ""), list(small, "")},
-		{"a small tenant's cursor list after a large one's", cursor(common), cursor(small)},
+		{"a rare filter value after a common one", list(common, "live", newest), list(common, "rare", newest)},
+		{"a small tenant after a large one", list(common, "", newest), list(small, "", newest)},
+		{"a small tenant's cursor list after a large one's", cursor(common, newest), cursor(small, newest)},
+		{"a rare filter value in the default order", list(common, "live", db.ListSort{}), list(common, "rare", db.ListSort{})},
+		{"a rare filter value by created_at", list(common, "live", created), list(common, "rare", created)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items, err := tc.first()
@@ -99,6 +104,55 @@ func TestContentStore_SortedPageOnSQLServerKeepsNoPlanOfAnotherValue(t *testing.
 			t.Logf("%d rows", read)
 			require.Positive(t, read, "the counter saw no read")
 			require.Less(t, read, int64(200), "the page read every row of the table")
+		})
+	}
+
+	// The other way round, the kept plan of few rows looks up every row of many.
+	// The plan each of these needs reads the table in order and looks up at
+	// most the page's own rows.
+	listed := func(read func() ([]*domain.Content, error)) func() (int, error) {
+		return func() (int, error) {
+			items, err := read()
+			return len(items), err
+		}
+	}
+	counted := func(ctx context.Context, state, groupBy string) func() (int, error) {
+		q := db.ListQuery{Rows: core.RowReach{All: true}}
+		if state != "" {
+			q.Filters = map[string]any{"state": state}
+		}
+		return func() (int, error) {
+			out, err := store.Aggregate(ctx, sc.Name, q, groupBy)
+			if err != nil {
+				return 0, err
+			}
+			return int(out.Count), nil
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		first, then func() (int, error)
+		few, many   int
+	}{
+		{"a large tenant's id-order list after a small one's", listed(cursor(small, byID)), listed(cursor(common, byID)), 12, 20},
+		{"a large tenant by updated_at after a small one", listed(list(small, "", updated)), listed(list(common, "", updated)), 12, 20},
+		{"a count of a common value after a rare one", counted(common, "rare", ""), counted(common, "live", ""), 12, 59976},
+		{"a large tenant's groups after a small one's", counted(small, "", "state"), counted(common, "", "state"), 12, 59988},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := lookups()
+			n, err := tc.first()
+			require.NoError(t, err)
+			require.Equal(t, tc.few, n)
+			before := lookups()
+			require.GreaterOrEqual(t, before-start, int64(tc.few), "the first statement looked up no row, so its plan proves nothing")
+			n, err = tc.then()
+			require.NoError(t, err)
+			require.Equal(t, tc.many, n)
+			read := lookups() - before
+			t.Logf("%d rows", read)
+			require.GreaterOrEqual(t, read, int64(0), "the counter was reset")
+			require.Less(t, read, int64(200), "the statement looked up every row it counted or sorted")
 		})
 	}
 
