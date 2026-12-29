@@ -218,7 +218,9 @@ func TestContentStore_BulkInsertMSSQLReadBackSeeks(t *testing.T) {
 		FROM sys.dm_exec_cached_plans cp
 		CROSS APPLY sys.dm_exec_sql_text(cp.plan_handle) st
 		CROSS APPLY sys.dm_exec_query_plan(cp.plan_handle) qp
-		WHERE st.text LIKE $1`, "%FROM%bulk_seek%WHERE tenant_id = @p1 AND id IN%")
+		CROSS APPLY sys.dm_exec_plan_attributes(cp.plan_handle) pa
+		WHERE st.text LIKE $1 AND pa.attribute = 'dbid' AND CAST(pa.value AS INT) = DB_ID()`,
+		"%FROM%bulk_seek%WHERE tenant_id = @p1 AND id IN%")
 	require.NoError(t, err)
 	var plan string
 	require.NoError(t, row.Scan(&plan), "the read-back plan is cached")

@@ -47,7 +47,7 @@ func TestSysTableReachability_FromTenantScopedConn(t *testing.T) {
 			pool := d.pool(t)
 			ctx := context.Background()
 
-			slug := fmt.Sprintf("sysr_%d", time.Now().UnixNano()%100000)
+			slug := testdb.Tenant("sysr")
 			createTenant(t, ctx, pool, slug)
 			t.Cleanup(func() { dropTenant(t, pool, slug) })
 

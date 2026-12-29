@@ -60,28 +60,33 @@ func TestBorrowTenantConn_GoesByTheScopeOfTheConnection(t *testing.T) {
 			scope = "SELECT DATABASE()"
 			tenancy = db.NewMySQLDatabaseTenancy(core.TenantIDFromCtx, db.DatabaseNameOf(pool))
 		}
-		for _, tenant := range []string{"borrow_mine", "borrow_other"} {
+		mine, other := testdb.Tenant("borrow_mine"), testdb.Tenant("borrow_other")
+		for _, tenant := range []string{mine, other} {
 			name := sqlx.TenantSchemaName(tenant)
-			_, err := pool.Exec(ctx, "CREATE "+space+" "+name)
-			require.NoError(t, err)
+			if space == "SCHEMA" {
+				_, err := pool.Exec(ctx, "CREATE SCHEMA "+name)
+				require.NoError(t, err)
+			} else {
+				require.NoError(t, testdb.CreateDatabase(ctx, pool, name))
+			}
 			t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP "+space+" "+name) })
 		}
 
 		lc := db.NewLazyTenantConn(pool.SQLDB(), tenancy)
 		t.Cleanup(func() { lc.Release("") })
 		ctx = db.WithLazyTenantConn(ctx, lc)
-		_, err := pool.Exec(core.WithTenantID(ctx, "borrow_other"), `SELECT 1`)
+		_, err := pool.Exec(core.WithTenantID(ctx, other), `SELECT 1`)
 		require.NoError(t, err)
 
-		assert.False(t, borrowable(ctx, "borrow_mine"))
-		lent, giveBack, ok := db.BorrowTenantConn(ctx, "borrow_other")
+		assert.False(t, borrowable(ctx, mine))
+		lent, giveBack, ok := db.BorrowTenantConn(ctx, other)
 		require.True(t, ok)
 		defer giveBack()
 		row, err := pool.QueryRow(lent, scope)
 		require.NoError(t, err)
 		var in string
 		require.NoError(t, row.Scan(&in))
-		assert.Contains(t, in, sqlx.TenantSchemaName("borrow_other"))
+		assert.Contains(t, in, sqlx.TenantSchemaName(other))
 	})
 }
 

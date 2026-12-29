@@ -30,9 +30,10 @@ func runLock(run string) string { return "testdb_" + run }
 // sweepWait bounds a sweep.
 const sweepWait = 2 * time.Minute
 
-// ownNames matches the names this package gives a database, with the run in
-// one of the two groups. Any other database is left alone.
-var ownNames = regexp.MustCompile(`^(?:(?:pgtest|mysqltest|mysqlstock|mssqltest)_([0-9a-f]{8})_[0-9]+|pgtpl_([0-9a-f]{8}))$`)
+// ownNames matches the names this package gives a database, a tenant's from
+// Tenant included, with the run in one of the two groups. Any other database
+// is left alone.
+var ownNames = regexp.MustCompile(`^(?:(?:pgtest|mysqltest|mysqlstock|mssqltest|tenant_[a-z][a-z_]*)_([0-9a-f]{8})_[0-9]+|pgtpl_([0-9a-f]{8}))$`)
 
 func runOf(database string) string {
 	m := ownNames.FindStringSubmatch(database)

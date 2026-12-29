@@ -4,9 +4,7 @@ package db_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
@@ -39,8 +37,8 @@ func TestTenantIsolation_CrossTenantReads(t *testing.T) {
 			ctx := context.Background()
 
 			// Slugs with underscores exercise the safeSlugRe boundary.
-			slugA := fmt.Sprintf("tz_a_%d", time.Now().UnixNano()%10000)
-			slugB := fmt.Sprintf("tz_b_%d", time.Now().UnixNano()%10000)
+			slugA := testdb.Tenant("tz_a")
+			slugB := testdb.Tenant("tz_b")
 
 			for _, s := range []string{slugA, slugB} {
 				createTenant(t, ctx, pool, s)
@@ -71,7 +69,7 @@ func TestTenantIsolation_CrossTenantReads(t *testing.T) {
 			assertSees(t, pool, ctxB, "alpha", false)
 
 			// Empty tenant: a newly created tenant with no rows.
-			slugEmpty := fmt.Sprintf("tz_e_%d", time.Now().UnixNano()%10000)
+			slugEmpty := testdb.Tenant("tz_e")
 			createTenant(t, ctx, pool, slugEmpty)
 			t.Cleanup(func() { dropTenant(t, pool, slugEmpty) })
 			ctxE, releaseE := acquireTenant(t, ctx, pool, slugEmpty)
@@ -114,7 +112,7 @@ func createTenant(t *testing.T, ctx context.Context, pool db.DB, slug string) {
 		}
 	case "mssql":
 		dbName := "tenant_" + slug
-		_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+		err := testdb.CreateDatabase(ctx, pool, dbName)
 		if err != nil {
 			t.Fatalf("create db %s: %v", dbName, err)
 		}

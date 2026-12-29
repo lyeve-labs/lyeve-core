@@ -4,7 +4,6 @@ package db_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -27,7 +26,7 @@ func TestPostgresTenancy_ApplyAndReset(t *testing.T) {
 	ctx := context.Background()
 
 	// Create the tenant schema.
-	slug := fmt.Sprintf("test_acme_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("test_acme")
 	schema := "tenant_" + slug
 	_, err := pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+schema)
 	if err != nil {
@@ -87,7 +86,7 @@ func TestPostgresTenancy_RequestIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a schema with a test table.
-	slug := fmt.Sprintf("tst_slug_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("tst_slug")
 	schema := "tenant_" + slug
 	_, err := pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+schema)
 	if err != nil {
@@ -157,7 +156,7 @@ func TestMySQLTenancy_ApplyAndReset(t *testing.T) {
 	ctx := context.Background()
 
 	// Create the tenant database.
-	slug := fmt.Sprintf("test_acme_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("test_acme")
 	dbName := "tenant_" + slug
 	_, err := pool.Exec(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`")
 	if err != nil {
@@ -219,7 +218,7 @@ func TestMySQLTenancy_RequestIsolation(t *testing.T) {
 	pool := testdb.MySQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("tst_slug_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("tst_slug")
 	dbName := "tenant_" + slug
 	_, err := pool.Exec(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`")
 	if err != nil {
@@ -287,9 +286,9 @@ func TestMSSQLTenancy_ApplyAndReset(t *testing.T) {
 	ctx := context.Background()
 
 	// Create the tenant database.
-	slug := fmt.Sprintf("test_acme_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("test_acme")
 	dbName := "tenant_" + slug
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbName)
 	if err != nil {
 		t.Fatalf("create tenant database: %v", err)
 	}
@@ -344,9 +343,9 @@ func TestMSSQLTenancy_RequestIsolation(t *testing.T) {
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("tst_slug_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("tst_slug")
 	dbName := "tenant_" + slug
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbName)
 	if err != nil {
 		t.Fatalf("create tenant database: %v", err)
 	}
@@ -413,7 +412,7 @@ func TestPostgresTenancy_Lifecycle(t *testing.T) {
 	pool := testdb.Postgres(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("tenant_life_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("tenant_life")
 	schema := "tenant_" + slug
 
 	// 1. Create tenant schema
@@ -506,7 +505,7 @@ func TestMySQLTenancy_Lifecycle(t *testing.T) {
 	pool := testdb.MySQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("tenant_life_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("tenant_life")
 	dbName := "tenant_" + slug
 
 	// 1. Create tenant database
@@ -597,11 +596,11 @@ func TestMSSQLTenancy_Lifecycle(t *testing.T) {
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("tenant_life_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("tenant_life")
 	dbName := "tenant_" + slug
 
 	// 1. Create tenant database
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbName)
 	if err != nil {
 		t.Fatalf("create tenant database: %v", err)
 	}
@@ -691,7 +690,7 @@ func TestPostgresTenancy_DuplicateSlug_SchemaExists(t *testing.T) {
 	pool := testdb.Postgres(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("dup_slug_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("dup_slug")
 	schema := "tenant_" + slug
 
 	// Create once.
@@ -750,7 +749,7 @@ func TestPostgresTenancy_DuplicateSlug_UniqueConstraint(t *testing.T) {
 		t.Fatalf("create sys_tenants table: %v", err)
 	}
 
-	slug := fmt.Sprintf("unique_slug_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("unique_slug")
 
 	// First insert.
 	_, err = pool.Exec(ctx, `INSERT INTO sys_tenants (slug, name) VALUES ($1, $2)`, slug, "Test")
@@ -796,7 +795,7 @@ func TestTenantCRUD_CRUDLifecycle(t *testing.T) {
 		t.Fatalf("create sys_tenants table: %v", err)
 	}
 
-	slug := fmt.Sprintf("crud_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("crud")
 
 	// CREATE
 	var id, gotSlug, gotName string
@@ -914,7 +913,7 @@ func TestMySQLTenancy_DuplicateDatabase(t *testing.T) {
 	pool := testdb.MySQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("dup_db_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("dup_db")
 	dbName := "tenant_" + slug
 
 	// First create.
@@ -959,11 +958,11 @@ func TestMSSQLTenancy_DuplicateDatabase(t *testing.T) {
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("dup_db_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("dup_db")
 	dbName := "tenant_" + slug
 
 	// First create.
-	_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err := testdb.CreateDatabase(ctx, pool, dbName)
 	if err != nil {
 		t.Fatalf("first create database: %v", err)
 	}
@@ -973,7 +972,7 @@ func TestMSSQLTenancy_DuplicateDatabase(t *testing.T) {
 	})
 
 	// Second create: must fail because database already exists.
-	_, err = pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+	err = testdb.CreateDatabase(ctx, pool, dbName)
 	if err == nil {
 		t.Error("expected error for duplicate CREATE DATABASE on MSSQL, got nil")
 	} else {
@@ -1023,7 +1022,7 @@ func TestMySQLTenancy_DuplicateSlug_UniqueConstraint(t *testing.T) {
 		t.Fatalf("create sys_tenants table: %v", err)
 	}
 
-	slug := fmt.Sprintf("mysql_unique_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mysql_unique")
 
 	// First insert.
 	_, err = pool.Exec(ctx, `INSERT INTO sys_tenants (slug, name) VALUES ($1, $2)`, slug, "Test")
@@ -1068,7 +1067,7 @@ func TestMSSQLTenancy_DuplicateSlug_UniqueConstraint(t *testing.T) {
 		t.Fatalf("create sys_tenants table: %v", err)
 	}
 
-	slug := fmt.Sprintf("mssql_unique_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mssql_unique")
 
 	// First insert.
 	_, err = pool.Exec(ctx, `INSERT INTO sys_tenants (slug, name) VALUES ($1, $2)`, slug, "Test")
@@ -1115,7 +1114,7 @@ func TestMySQLTenantCRUD_CRUDLifecycle(t *testing.T) {
 		t.Fatalf("create sys_tenants table: %v", err)
 	}
 
-	slug := fmt.Sprintf("mysql_crud_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mysql_crud")
 
 	// CREATE
 	var id string
@@ -1223,7 +1222,7 @@ func TestMSSQLTenantCRUD_CRUDLifecycle(t *testing.T) {
 		t.Fatalf("create sys_tenants table: %v", err)
 	}
 
-	slug := fmt.Sprintf("mssql_crud_%d", time.Now().UnixNano()%10000)
+	slug := testdb.Tenant("mssql_crud")
 
 	// CREATE: MSSQL supports OUTPUT so INSERT ... OUTPUT INSERTED.* works.
 	var id string
@@ -1329,8 +1328,8 @@ func TestPostgresTenancy_DualTenantIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	// Create two tenant schemas.
-	slugA := fmt.Sprintf("dual_a_%d", time.Now().UnixNano()%10000)
-	slugB := fmt.Sprintf("dual_b_%d", time.Now().UnixNano()%10000)
+	slugA := testdb.Tenant("dual_a")
+	slugB := testdb.Tenant("dual_b")
 	schemaA := "tenant_" + slugA
 	schemaB := "tenant_" + slugB
 
@@ -1442,8 +1441,8 @@ func TestMySQLTenancy_DualTenantIsolation(t *testing.T) {
 	pool := testdb.MySQL(t)
 	ctx := context.Background()
 
-	slugA := fmt.Sprintf("dual_a_%d", time.Now().UnixNano()%10000)
-	slugB := fmt.Sprintf("dual_b_%d", time.Now().UnixNano()%10000)
+	slugA := testdb.Tenant("dual_a")
+	slugB := testdb.Tenant("dual_b")
 	dbA := "tenant_" + slugA
 	dbB := "tenant_" + slugB
 
@@ -1541,13 +1540,13 @@ func TestMSSQLTenancy_DualTenantIsolation(t *testing.T) {
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
 
-	slugA := fmt.Sprintf("dual_a_%d", time.Now().UnixNano()%10000)
-	slugB := fmt.Sprintf("dual_b_%d", time.Now().UnixNano()%10000)
+	slugA := testdb.Tenant("dual_a")
+	slugB := testdb.Tenant("dual_b")
 	dbA := "tenant_" + slugA
 	dbB := "tenant_" + slugB
 
 	for _, dbName := range []string{dbA, dbB} {
-		_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+		err := testdb.CreateDatabase(ctx, pool, dbName)
 		if err != nil {
 			t.Fatalf("create database %s: %v", dbName, err)
 		}

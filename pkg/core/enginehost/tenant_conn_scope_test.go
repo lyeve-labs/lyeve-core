@@ -4,9 +4,7 @@ package enginehost
 
 import (
 	"context"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -37,9 +35,7 @@ func TestAcquireTenantConn_ScopesToTheArgumentNotTheContext(t *testing.T) {
 	pool := testdb.MySQL(t)
 	ctx := context.Background()
 
-	stamp := time.Now().UnixNano() % 100000
-	asked := fmt.Sprintf("eh_asked_%d", stamp)
-	onCtx := fmt.Sprintf("eh_onctx_%d", stamp)
+	asked, onCtx := testdb.Tenant("eh_asked"), testdb.Tenant("eh_onctx")
 
 	for _, slug := range []string{asked, onCtx} {
 		name := sqlx.TenantSchemaName(slug)
