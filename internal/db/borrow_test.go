@@ -1,3 +1,5 @@
+//go:build !mutest
+
 package db_test
 
 import (
