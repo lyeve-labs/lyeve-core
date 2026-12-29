@@ -272,6 +272,13 @@ func TestBuildInsert_PostgresReservedWordIsOneColumn(t *testing.T) {
 	}
 }
 
+// A batch read for an entry with many links took seconds on every core.
+func TestRelatedPlan_OneCoreOnSQLServerAlone(t *testing.T) {
+	assert.Equal(t, " OPTION (RECOMPILE, MAXDOP 1)", relatedPlan("mssql"))
+	assert.Empty(t, relatedPlan("postgres"))
+	assert.Empty(t, relatedPlan("mysql"))
+}
+
 // Each list on SQL Server takes the hint measured for its order: none where
 // the tenant index serves every tenant alike, one core and a capped offset
 // where an index serves the order, and every core where no index does.
