@@ -933,8 +933,9 @@ func trimSpace(s string) string {
 	return s[start:end]
 }
 
-// Postgres spins up a postgres:16-alpine container, runs core migrations,
-// and returns a core.Host. The container is terminated on test cleanup.
+// Postgres returns a core.Host on a fresh PostgreSQL database with the core
+// migrations applied. The database is dropped when the test ends. Its server
+// stays up for the tests that follow.
 func Postgres(t *testing.T) core.Host {
 	t.Helper()
 	SkipDialect(t, "postgres")
@@ -959,8 +960,9 @@ func PostgresWithOptions(t *testing.T, opts ...HostOption) core.Host {
 	return NewHost(t, testdb.Postgres(t), opts...)
 }
 
-// MySQL spins up a mysql:8 container, runs core migrations, and returns a
-// core.Host. The container is terminated on test cleanup.
+// MySQL returns a core.Host on a fresh MySQL database with the core migrations
+// applied. The database is dropped when the test ends. Its server stays up for
+// the tests that follow.
 func MySQL(t *testing.T) core.Host {
 	t.Helper()
 	SkipDialect(t, "mysql")
@@ -980,8 +982,9 @@ func MySQLWithOptions(t *testing.T, opts ...HostOption) core.Host {
 	return NewHost(t, testdb.MySQL(t), opts...)
 }
 
-// MSSQL spins up an Azure SQL Edge container, runs core migrations, and
-// returns a core.Host. The container is terminated on test cleanup.
+// MSSQL returns a core.Host on a fresh SQL Server database with the core
+// migrations applied. The database is dropped when the test ends. Its server
+// stays up for the tests that follow.
 func MSSQL(t *testing.T) core.Host {
 	t.Helper()
 	SkipDialect(t, "mssql")

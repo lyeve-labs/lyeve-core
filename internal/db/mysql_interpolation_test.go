@@ -236,7 +236,10 @@ func TestMySQL_ACharsetHiddenInTheDSNOpensNoQuote(t *testing.T) {
 // A server can put a session on a charset the driver did not ask for.
 // init_connect does it for every account but an administrator's.
 func TestMySQL_AServerThatForcesACharsetChangesNoValue(t *testing.T) {
-	dsn := mysqlDSN(t)
+	if !testdb.ShouldTest("mysql") {
+		t.Skip("not a MySQL run")
+	}
+	_, dsn := testdb.OwnServer(t, "mysql") // it sets a global variable
 	ctx := context.Background()
 	admin, err := db.Connect(ctx, dsn, 1)
 	require.NoError(t, err)

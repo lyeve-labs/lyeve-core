@@ -354,6 +354,10 @@ make bench-middleware    # HTTP middleware benchmarks only
   ```
 - Use `testify/assert` and `testify/require` for assertions.
 - Database tests use `testcontainers-go` for real PostgreSQL, MySQL and SQL Server servers.
+  Each test binary starts its own container unless a running one is labeled
+  `com.lyeve.testdb.server=postgres` (or `mysql`, or `mssql`). Every binary then
+  uses that server, with databases of its own. A test that changes or reads
+  state the whole server holds takes its database from `testdb.OwnServer`.
 - Non-database boundaries get handwritten fakes. SQL always runs against a real database.
 - Target: test the happy path AND the failure path for every function.
 

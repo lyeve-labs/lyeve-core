@@ -30,7 +30,7 @@ func TestMySQLTenancy_RestrictedUserNamesTheTenantGrant(t *testing.T) {
 	if !testdb.ShouldTest("mysql") {
 		t.Skip("CI_DIALECT != mysql")
 	}
-	adminPool, dsn := testdb.MySQLWithDSN(t)
+	adminPool, dsn := testdb.OwnServer(t, "mysql") // it sets a global variable
 	database := currentDatabase(t, adminPool)
 	name := rightsAccountName()
 	user := "'" + name + "'@'%'"
