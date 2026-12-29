@@ -137,8 +137,10 @@ func (s *sqlDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, er
 		return res, err
 	}
 	// A statement outside a transaction commits on its own.
-	if err := startCommit(ctx); err != nil {
-		return nil, err
+	if !isTableRepair(ctx) {
+		if err := startCommit(ctx); err != nil {
+			return nil, err
+		}
 	}
 	conn, pin, err := tenantConn(ctx)
 	if err != nil {

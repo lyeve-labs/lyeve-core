@@ -117,6 +117,19 @@ func AddTenantColumnIfMissingSQL(engine, ref, bare, dbName string) string {
 	}
 }
 
+type tableRepairKey struct{}
+
+// asTableRepair marks the statement run on the context it returns as a repair
+// of a generated table. The repair commits on its own but stores nothing the
+// request asked for, so it leaves the request's write bound in place. A
+// request cut during or after it still answers truly that nothing was stored,
+// and its retry finds the repair done or runs it again.
+func asTableRepair(ctx context.Context) context.Context {
+	return context.WithValue(ctx, tableRepairKey{}, true)
+}
+
+func isTableRepair(ctx context.Context) bool { return ctx.Value(tableRepairKey{}) != nil }
+
 // EnsureTenantColumn adds the tenant_id column to a generated table when it is
 // missing, on the pool's current scope. Idempotent. Safe to call per request
 // for handlers that touch a table outside the ContentStore paths. Concurrent
