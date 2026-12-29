@@ -363,6 +363,40 @@ func TestContentHandler_RestoreRevision_PublishesAfterUpdate(t *testing.T) {
 	})
 }
 
+// A restore answers with the entry as an update does, so an after_response
+// subscriber sees the restored data and what it removes stays out of the answer.
+func TestContentHandler_RestoreRevision_RunsAfterResponse(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"notes"}, func(t *testing.T, fx schemaContentFixture) {
+		id := createdID(t, fx.create(t, "notes", map[string]any{
+			"title": "First", "body": "first",
+		}))
+		revs := &memRevisions{}
+		h := *fx.content
+		h.revisions = &revisionProvider{s: revs}
+		wired := fx
+		wired.content = &h
+		require.Equal(t, http.StatusOK, wired.update(t, "notes", id, map[string]any{"body": "second"}).Code)
+		require.Len(t, revs.rows, 1)
+
+		var methods []string
+		var bodies []any
+		h.hooks.Register("notes", hooks.AfterResponse, func(_ context.Context, e hooks.Event) error {
+			methods = append(methods, e.Method)
+			bodies = append(bodies, e.Data["body"])
+			delete(e.Data, "body")
+			return nil
+		})
+		rr := fx.restoreRevision(t, &h, "notes", id, revs.rows[0].ID.String())
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		assert.Equal(t, []string{"update"}, methods, "the restore ran no after_response subscriber")
+		assert.Equal(t, []any{"first"}, bodies, "the subscriber sees the restored data")
+		answer := dataOf(t, rr)
+		assert.Equal(t, "First", answer["title"])
+		assert.NotContains(t, answer, "body", "the answer carries a field the subscriber removed")
+	})
+}
+
 // The restore has committed before its after_update subscribers run, so one
 // that fails is logged and the caller still gets the restored entry.
 func TestContentHandler_RestoreRevision_FailingAfterUpdateStillAnswers(t *testing.T) {

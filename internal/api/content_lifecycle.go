@@ -264,6 +264,8 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.publishAfter(r, core.AfterUpdate, schemaName, id.String(), existing.Data, item.Data)
+
+	h.runAfterResponse(r, schemaName, "update", item.Data)
 	item.Data = mask(item.Data)
 	respond(w, http.StatusOK, item)
 }
