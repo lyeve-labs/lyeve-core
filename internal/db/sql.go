@@ -63,10 +63,7 @@ func (s *sqlDB) rewrite(q string, args []any) (string, []any) {
 
 // traceQuery opens a DB span when tracing is enabled, otherwise returns a noop span.
 func (s *sqlDB) traceQuery(ctx context.Context, operation, sql string) (context.Context, trace.Span) {
-	if s.dbTracer != nil {
-		return s.dbTracer.Span(ctx, operation, tracing.SQLSummary(sql))
-	}
-	return ctx, trace.SpanFromContext(ctx)
+	return tracing.DBQuerySpan(ctx, s.dbTracer, operation, sql)
 }
 
 func (s *sqlDB) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, error) {
@@ -281,10 +278,7 @@ func (r *readOnlyQuerier) rewrite(q string, args []any) (string, []any) {
 }
 
 func (r *readOnlyQuerier) traceQuery(ctx context.Context, operation, sql string) (context.Context, trace.Span) {
-	if r.dbTracer != nil {
-		return r.dbTracer.Span(ctx, operation, tracing.SQLSummary(sql))
-	}
-	return ctx, trace.SpanFromContext(ctx)
+	return tracing.DBQuerySpan(ctx, r.dbTracer, operation, sql)
 }
 
 func (r *readOnlyQuerier) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, error) {
