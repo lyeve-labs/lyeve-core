@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The `oauth` and `saml` plugins may ask for that confirmation, so their next releases can require it when an identity provider is saved.
 - `POST /api/admin/gdpr/erase` answers with a `warnings` list when a part of the erasure left something only a person can judge, such as rows whose owner it could not read. A warning alone does not make `complete` false, because the erasure cannot tell whose rows those are. A plugin adds one with `compliance.WarnErasure`.
 - A plugin can tell the engine what else a legal hold may call a person, such as the id of a directory record, through `Names` on `compliance.SubjectErasure`. A hold on one of those then stops the erasure of that person under every other name.
+- A plugin that deletes what a person wrote can ask whether a legal hold covers them under any of their names, through `compliance.CheckDeleteHolds`. `compliance.CheckRetentionHolds` also counts a hold released within the grace window. A check that fails refuses the delete whatever `LYEVE_GDPR_HOLD_CHECK` says, because that setting is about erasure requests.
 
 ### Fixed
 

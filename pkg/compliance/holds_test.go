@@ -249,3 +249,67 @@ func TestCheckSubjectHolds_CheckThatFailedInPart(t *testing.T) {
 		})
 	}
 }
+
+// releasedHold holds one name for retention only, as a hold released within
+// the grace window does.
+type releasedHold struct{ name string }
+
+func (releasedHold) SubjectHolds(context.Context, string) ([]compliance.HoldRef, error) {
+	return nil, nil
+}
+
+func (r releasedHold) RetentionSubjectHolds(ctx context.Context, identifier string) ([]compliance.HoldRef, error) {
+	return answersFor{held: r.name}.SubjectHolds(ctx, identifier)
+}
+
+// A delete of what an account wrote names the account by id, and a hold can
+// name the person by address. The erasure's proceed setting is not the
+// delete's, so a check that fails refuses under it too.
+func TestCheckDeleteHolds_AsksForEveryName(t *testing.T) {
+	t.Cleanup(func() {
+		compliance.ResetHoldChecker()
+		compliance.ResetSubjectErasers()
+	})
+	const address = "subject@example.com"
+	type check = func(context.Context, string) ([]compliance.HoldRef, error)
+	byDelete := map[string]check{"delete": compliance.CheckDeleteHolds}
+	byRetention := map[string]check{"retention": compliance.CheckRetentionHolds}
+	both := map[string]check{"delete": compliance.CheckDeleteHolds, "retention": compliance.CheckRetentionHolds}
+	for _, tc := range []struct {
+		name      string
+		checks    map[string]check
+		accounts  compliance.SubjectEraser
+		checker   compliance.HoldChecker
+		wantHolds int
+		wantErr   error
+	}{
+		{"no checker holds nothing", both, &unreadableAccounts{}, nil, 0, nil},
+		{"a hold on the id", both, &oneAccount{}, answersFor{held: heldAccount}, 1, nil},
+		{"a hold on the address", both, &oneAccount{}, answersFor{held: address}, 1, nil},
+		{"a hold on somebody else", both, &oneAccount{}, answersFor{held: "other@example.com"}, 0, nil},
+		{"accounts unreadable", both, &unreadableAccounts{}, answersFor{}, 0, compliance.ErrHoldCheckUnavailable},
+		{"one name unanswered", both, &oneAccount{}, answersFor{fails: address}, 0, compliance.ErrHoldCheckUnavailable},
+		{"a hold just released is over for a delete", byDelete, &oneAccount{}, releasedHold{address}, 0, nil},
+		{"a hold just released still counts for retention", byRetention, &oneAccount{}, releasedHold{address}, 1, nil},
+	} {
+		for kind, ask := range tc.checks {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				compliance.ResetSubjectErasers()
+				compliance.RegisterSubjectEraser(tc.accounts)
+				compliance.ResetHoldChecker()
+				if tc.checker != nil {
+					compliance.RegisterHoldChecker(tc.checker)
+				}
+				t.Setenv("LYEVE_GDPR_HOLD_CHECK", "proceed")
+
+				holds, err := ask(context.Background(), heldAccount)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if len(holds) != tc.wantHolds {
+					t.Fatalf("holds = %v, want %d", holds, tc.wantHolds)
+				}
+			})
+		}
+	}
+}

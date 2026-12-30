@@ -286,23 +286,7 @@ func CheckSubjectHolds(ctx context.Context, identifier string) ([]HoldRef, error
 	if checker == nil {
 		return nil, nil
 	}
-	names, failed := subjectNames(ctx, identifier, SubjectErasers())
-	if failed != nil {
-		names = []string{identifier}
-	}
-	var holds []HoldRef
-	for _, name := range names {
-		found, err := checker.SubjectHolds(ctx, name)
-		if err != nil {
-			failed = err
-			continue
-		}
-		for _, h := range found {
-			if !slices.Contains(holds, h) {
-				holds = append(holds, h)
-			}
-		}
-	}
+	holds, failed := holdsOnEveryName(ctx, identifier, checker.SubjectHolds)
 	if failed == nil {
 		return holds, nil
 	}
@@ -319,6 +303,30 @@ func CheckSubjectHolds(ctx context.Context, identifier string) ([]HoldRef, error
 		"err", failed,
 	)
 	return nil, ErrHoldCheckUnavailable
+}
+
+// holdsOnEveryName asks which holds cover any name subjectNames finds for
+// identifier. With names that cannot be read it asks for identifier alone.
+// The error is the last failure, and the holds are those found all the same.
+func holdsOnEveryName(ctx context.Context, identifier string, ask func(context.Context, string) ([]HoldRef, error)) ([]HoldRef, error) {
+	names, failed := subjectNames(ctx, identifier, SubjectErasers())
+	if failed != nil {
+		names = []string{identifier}
+	}
+	var holds []HoldRef
+	for _, name := range names {
+		found, err := ask(ctx, name)
+		if err != nil {
+			failed = err
+			continue
+		}
+		for _, h := range found {
+			if !slices.Contains(holds, h) {
+				holds = append(holds, h)
+			}
+		}
+	}
+	return holds, failed
 }
 
 // subjectRef derives a stable reference to a data subject for logging.
