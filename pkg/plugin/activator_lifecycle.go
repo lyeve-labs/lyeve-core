@@ -280,6 +280,18 @@ func safeStart(ctx context.Context, p core.Plugin, host core.Host) (err error) {
 	return p.Start(ctx, host)
 }
 
+// startPlugin starts p on a host scoped to its grant. What it reads until
+// Start returns is counted as read at start, unless the plugin is up and
+// reloads its configuration after a save.
+func (a *Activator) startPlugin(ctx context.Context, name string, p core.Plugin) error {
+	scoped := core.NewScopedHost(a.host, name, CapPolicy(name))
+	started := scoped.TrackStart()
+	err := safeStart(ctx, p, scoped)
+	_, reloads := p.(core.Reloadable)
+	started(err == nil && reloads)
+	return err
+}
+
 // safeStop runs a plugin's Stop with the same panic recovery as safeStart.
 func safeStop(ctx context.Context, p core.Plugin) (err error) {
 	defer func() {

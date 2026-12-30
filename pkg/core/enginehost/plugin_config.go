@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/config"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 // Plugin-declared configuration.
@@ -52,19 +53,41 @@ func pluginEnv(key string) string {
 	return config.ActiveResolver().Get(key)
 }
 
-// pluginEnvBool parses an unknown boolean key. Anything unparseable is false
+// parsePluginBool parses an unknown boolean key. Anything unparseable is false
 // rather than failing a boot on a typo.
-func pluginEnvBool(key string) bool {
-	v, err := strconv.ParseBool(pluginEnv(key))
+func parsePluginBool(raw string) bool {
+	v, err := strconv.ParseBool(raw)
 	return err == nil && v
 }
 
-// pluginEnvDuration parses an unknown duration key. Accepts Go duration syntax
-// ("30s", "5m"). A bare integer is rejected rather than guessed at a unit.
-func pluginEnvDuration(key string) time.Duration {
-	d, err := time.ParseDuration(pluginEnv(key))
+// parsePluginDuration parses an unknown duration key. Accepts Go duration
+// syntax ("30s", "5m"). A bare integer is rejected rather than guessed at a
+// unit.
+func parsePluginDuration(raw string) time.Duration {
+	d, err := time.ParseDuration(raw)
 	if err != nil {
 		return 0
 	}
 	return d
+}
+
+// startSettings is the configuration and the credentials one plugin reads,
+// counted as read at start until its Start has returned.
+type startSettings struct {
+	host  *engineHost
+	reads *config.StartReads
+}
+
+// TrackStart implements core.StartTracker.
+func (h *engineHost) TrackStart() (core.StartSettings, func(reloads bool)) {
+	reads := &config.StartReads{}
+	return startSettings{host: h, reads: reads}, reads.Started
+}
+
+func (s startSettings) Config() core.Config {
+	return &configAdapter{cfg: s.host.cfg, read: s.reads.Get}
+}
+
+func (s startSettings) Secret(key string) (string, bool) {
+	return s.host.secret(key, s.reads.Get)
 }

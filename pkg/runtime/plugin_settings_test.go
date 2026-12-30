@@ -1,0 +1,97 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lyeve-labs/lyeve-core/internal/config"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/internal/hooks"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
+	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
+)
+
+// settingsPlugin reads one setting and one credential of its own in Start.
+type settingsPlugin struct {
+	name     string
+	startErr error
+	host     core.Host
+}
+
+func (p *settingsPlugin) Name() string               { return p.name }
+func (p *settingsPlugin) Stop(context.Context) error { return nil }
+
+func (p *settingsPlugin) Start(_ context.Context, host core.Host) error {
+	p.host = host
+	p.read()
+	return p.startErr
+}
+
+func (p *settingsPlugin) read() {
+	p.host.Config().Strings(p.name + "_mode")
+	core.Secret(p.host, p.name+"_api_key")
+}
+
+// reloadingSettingsPlugin reads them again after each save.
+type reloadingSettingsPlugin struct{ settingsPlugin }
+
+func (p *reloadingSettingsPlugin) ReloadConfig(context.Context) error {
+	p.read()
+	return nil
+}
+
+// startSettingsPlugins starts the plugins on an engine host whose stored layer
+// is already installed, the order boot uses.
+func startSettingsPlugins(t *testing.T, plugins ...core.Plugin) *plugin.Activator {
+	t.Helper()
+	prev := config.SetActiveResolver(config.NewResolver(nil))
+	t.Cleanup(func() { config.SetActiveResolver(prev) })
+	config.ActiveResolver().SetAdminLayer(nil)
+
+	core.ResetPluginRegistry()
+	t.Cleanup(core.ResetPluginRegistry)
+	names := make([]string, len(plugins))
+	for i, p := range plugins {
+		names[i] = p.Name()
+		core.RegisterPluginWithCaps(p.Name(), func() core.Plugin { return p }, core.CapConfigSecret)
+	}
+	host := enginehost.NewHost(db.NoDatabase(), nil, &config.Config{}, hooks.NewRegistry(), "test")
+	a := plugin.NewActivator(host, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a.Resolve(granting(names), "")
+	require.NoError(t, a.Start(context.Background()))
+	t.Cleanup(func() { _ = a.Stop(context.Background()) })
+	return a
+}
+
+// A setting a plugin reads only in Start waits for the next start, and the
+// configuration page has to say so. One the plugin reads again, on a request
+// or in ReloadConfig, applies at once.
+func TestPluginSettings_ReadOnlyInStartIsReportedAsReadAtStart(t *testing.T) {
+	once := &settingsPlugin{name: "once"}
+	later := &settingsPlugin{name: "later"}
+	reloads := &reloadingSettingsPlugin{settingsPlugin{name: "reloads"}}
+	broken := &reloadingSettingsPlugin{settingsPlugin{name: "broken", startErr: errors.New("unknown mode")}}
+	startSettingsPlugins(t, once, later, reloads, broken)
+	later.read()
+
+	for name, want := range map[string]bool{
+		"once":    true,
+		"later":   false,
+		"reloads": false,
+		"broken":  true, // it is not running, so no save reaches it
+	} {
+		for _, key := range []string{name + "_mode", name + "_api_key"} {
+			res := config.ActiveResolver().Resolve(key)
+			assert.Equal(t, want, res.ReadAtStart, key)
+			assert.True(t, res.Overridable, key)
+			assert.Contains(t, config.ActiveResolver().ReadKeys(), res.Key)
+		}
+	}
+}

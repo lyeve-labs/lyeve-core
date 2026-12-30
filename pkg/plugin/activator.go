@@ -413,9 +413,7 @@ func (a *Activator) Start(ctx context.Context) error {
 		}
 		a.recordPhase(name, PhaseStarting)
 		a.logger.Info("starting plugin", "plugin", name)
-		caps := CapPolicy(name)
-		scoped := core.NewScopedHost(a.host, name, caps)
-		if err := safeStart(ctx, p, scoped); err != nil {
+		if err := a.startPlugin(ctx, name, p); err != nil {
 			a.logger.Error("plugin start failed", "plugin", name, "err", err)
 			a.recordFailure(name, err)
 			return
@@ -557,9 +555,7 @@ func (a *Activator) OnDemandStart(ctx context.Context, name string) error {
 	p := factory()
 	a.recordPhase(name, PhaseStarting)
 	a.logger.Info("on-demand starting plugin", "plugin", name)
-	caps := CapPolicy(name)
-	scoped := core.NewScopedHost(a.host, name, caps)
-	if err := safeStart(ctx, p, scoped); err != nil {
+	if err := a.startPlugin(ctx, name, p); err != nil {
 		a.logger.Error("on-demand plugin start failed", "plugin", name, "err", err)
 		a.recordFailure(name, err)
 		return err

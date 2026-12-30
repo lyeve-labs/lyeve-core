@@ -137,10 +137,10 @@ type Resolver struct {
 	mu   sync.RWMutex
 	read map[string]struct{}
 
-	// atStart holds the keys read before the admin layer was offered or while
-	// boot re-reads its settings, and readLive those read after. A key only in
-	// atStart is consumed at boot, so a stored value for it waits for the next
-	// start.
+	// atStart holds the keys read before the admin layer was offered, while
+	// boot re-reads its settings or while a plugin starts, and readLive those
+	// read after. A key only in atStart is consumed at boot, so a stored value
+	// for it waits for the next start.
 	atStart   map[string]struct{}
 	readLive  map[string]struct{}
 	offered   atomic.Bool
@@ -317,16 +317,21 @@ func (r *Resolver) Lookup(key string) (string, bool) {
 
 // Get returns the effective value, or "" when no layer supplies the key.
 func (r *Resolver) Get(key string) string {
+	return r.get(key, false)
+}
+
+func (r *Resolver) get(key string, starting bool) string {
 	res := r.Resolve(key)
 	if res.Key != "" {
-		r.markRead(res.Key)
+		r.markRead(res.Key, starting)
 	}
 	return res.Value
 }
 
-// markRead adds a key to the set this build treats as configuration. A nil
-// resolver is usable for reads, so it accepts one and records nothing.
-func (r *Resolver) markRead(name string) {
+// markRead adds a key to the set this build treats as configuration, and says
+// whether the read is part of starting. A nil resolver is usable for reads, so
+// it accepts one and records nothing.
+func (r *Resolver) markRead(name string, starting bool) {
 	if r == nil {
 		return
 	}
@@ -335,7 +340,7 @@ func (r *Resolver) markRead(name string) {
 		r.read = make(map[string]struct{})
 	}
 	r.read[name] = struct{}{}
-	if r.offered.Load() && !r.rereading.Load() {
+	if r.offered.Load() && !r.rereading.Load() && !starting {
 		if r.readLive == nil {
 			r.readLive = make(map[string]struct{})
 		}
@@ -358,8 +363,8 @@ func (r *Resolver) offerAdminLayer() {
 	}
 }
 
-// readOnlyAtStart reports whether the engine read the key only while it
-// started.
+// readOnlyAtStart reports whether the engine and its plugins read the key only
+// while they started.
 func (r *Resolver) readOnlyAtStart(name string) bool {
 	if r == nil {
 		return false
