@@ -117,8 +117,9 @@ func logSubjectEraserRoster(ctx context.Context, logger *slog.Logger) {
 // Clears erasure_pending_at, which EndSessions set, so the account is no
 // longer held by a pending erasure. Skips rows already marked anonymized, so
 // a second erasure is a no-op. Clears the accounts' ids from the plugin
-// configuration rows they last saved. It returns the number of rows erased
-// and cleared.
+// configuration rows they last saved. An account id that names an account
+// already erased is answered with a warning. It returns the number of rows
+// erased and cleared.
 func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (int64, error) {
 	if strings.TrimSpace(identifier) == "" {
 		return 0, nil
@@ -179,6 +180,9 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 	if err != nil {
 		return 0, err
 	}
+	if len(ids) == 0 {
+		return 0, e.warnErasedBefore(ctx, q, boolTrue, identifier)
+	}
 
 	// A plugin configuration row keeps the id of the admin who last saved it.
 	// The row stays and loses the id. It runs before the account is erased,
@@ -233,6 +237,36 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 	}
 	return n + cleared, nil
 }
+
+// warnErasedBefore warns when identifier is the id of an account an earlier
+// run erased. That run may have kept rows under an address another account
+// holds too. The erased account no longer holds the address, so this run
+// finds neither the rows nor a sign of them, and says so instead of reading as
+// proof that nothing is left. Neither the address nor a count is stored to
+// answer it, because that would be a record about an erased person.
+func (e *sysUserEraser) warnErasedBefore(ctx context.Context, q core.Querier, boolTrue, identifier string) error {
+	id, err := uuid.Parse(identifier)
+	if err != nil {
+		return nil //nolint:nilerr // an identifier that is no account id names no erased account
+	}
+	// lyeve:cross-tenant sys_users asks whether the account the erasure names by id is already erased, in whichever tenant it was
+	rows, err := q.Query(ctx, `SELECT 1 FROM sys_users WHERE id = $1 AND anonymized = `+boolTrue, id)
+	if err != nil {
+		return fmt.Errorf("sys_users erasure: read erased account: %w", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		compliance.WarnErasure(ctx, erasedBeforeWarning)
+		slog.InfoContext(logging.WithoutTenant(ctx), "sys_users erasure: the account was already erased", "subject_ref", compliance.SubjectRef(identifier))
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("sys_users erasure: read erased account: %w", err)
+	}
+	return nil
+}
+
+// erasedBeforeWarning is read by the caller of the erase route.
+const erasedBeforeWarning = "this account was already erased. This request cannot tell whether an earlier one kept rows that could not be told apart from another account's data. If an administrator made that request, its answer and the server log say whether it did"
 
 // eraseIDBatch is how many ids one UPDATE names, well under the 2100
 // parameters SQL Server accepts.

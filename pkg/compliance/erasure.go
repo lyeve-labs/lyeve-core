@@ -136,13 +136,18 @@ func (r *SubjectEraserRegistry) Register(e SubjectEraser) {
 
 // Erasers returns a snapshot copy of registered erasers, in the order the
 // fan-out must call them: everything else first, then the erasures declared
-// Final, then the account erasers.
+// Final, those that declare Addresses after the others, then the account
+// erasers.
 //
 // See AccountEraser. An eraser that rewrites the address the others resolve
 // through has to go last or it takes the key away from them. Registration
 // order would put it first, because the engine registers before the plugin
 // activator runs. A Final erasure goes just before it, because the account
 // eraser resolves nothing once it has run.
+//
+// A Final erasure that declares Addresses erases the rows the next run reads
+// those addresses from. The other Final ones may need them, so it follows
+// them, and it is held back when one of them fails.
 //
 // The rest keep the order they registered in, so this changes nothing for a
 // registry with no account eraser and no Final erasure in it.
@@ -151,19 +156,23 @@ func (r *SubjectEraserRegistry) Erasers() []SubjectEraser {
 	defer r.mu.Unlock()
 
 	out := make([]SubjectEraser, 0, len(r.erasers))
-	var final, last []SubjectEraser
+	var final, keepers, last []SubjectEraser
 	for _, e := range r.erasers {
 		if _, isAccount := e.(AccountEraser); isAccount {
 			last = append(last, e)
 			continue
 		}
 		if d, ok := e.(*DeclaredEraser); ok && d.final {
-			final = append(final, e)
+			if d.addresses != nil {
+				keepers = append(keepers, e)
+			} else {
+				final = append(final, e)
+			}
 			continue
 		}
 		out = append(out, e)
 	}
-	return append(append(out, final...), last...)
+	return slices.Concat(out, final, keepers, last)
 }
 
 // Len returns the number of registered erasers.
@@ -206,7 +215,7 @@ func SubjectErasers() []SubjectEraser {
 // Warnings are what the erasers reported through WarnErasure. One alone does
 // not make the run unfinished. A shared address does, because the run then
 // knows it kept rows under this subject's address, while a warning is about
-// rows it cannot tell the owner of.
+// rows it cannot tell the owner of, or about an account an earlier run erased.
 type ErasureResult struct {
 	Rows   int64
 	Holds  []HoldRef

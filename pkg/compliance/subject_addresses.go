@@ -39,6 +39,19 @@ type SubjectAddressFunc func(ctx context.Context, host core.Host, accountID stri
 // names an account already erased too, where rows under the address are left.
 type SubjectHolderFunc func(ctx context.Context, host core.Host, tenant, address string) ([]SubjectAccount, error)
 
+// SubjectNameFunc returns further names a legal hold can know the subject of
+// identifier by, beside their account ids and addresses, such as the id of a
+// directory record that the audit log names. It is asked for the identifier
+// the request named and for the id of each account that stands for, and
+// SubjectAddresses reads the subject's addresses from ctx. An address another
+// account shares is among them there, because the hold check runs before the
+// erasure leaves it out. So it returns only rows that are the subject's or
+// nobody's, never one that names another account.
+//
+// It never calls CheckSubjectHolds, which asks for these names and would not
+// end.
+type SubjectNameFunc func(ctx context.Context, host core.Host, identifier string) ([]string, error)
+
 // SubjectHolderResolver names the accounts of a tenant that hold an address.
 // ResolveSubjectAddresses asks every one among its erasers, the engine's
 // account eraser and each declared set with Holders, before it lets an
@@ -254,7 +267,8 @@ func subjectReach(ctx context.Context, identifier string, erasers []SubjectErase
 // is among them although the erasure leaves its rows, because the subject's
 // own record holds it and is erased. So is a value with an at sign that
 // core.ValidEmail refuses: no row is reached by it, but the record that holds
-// it is erased. A value without one may be another account's id.
+// it is erased. A value without one may be another account's id. A declared
+// set adds the names only its plugin knows (see SubjectErasure.Names).
 //
 // A hold may spell an address composed or decomposed, so each is named in the
 // forms AddressForms gives.
@@ -289,8 +303,28 @@ func subjectNames(ctx context.Context, identifier string, erasers []SubjectErase
 		if err != nil {
 			return nil, err
 		}
+		asked := []string{subject}
 		for _, a := range accounts {
 			add(a.ID)
+			if a.ID != subject {
+				asked = append(asked, a.ID)
+			}
+		}
+		reached := context.WithValue(ctx, subjectAddressesKey{}, set)
+		for _, e := range erasers {
+			d, ok := e.(*DeclaredEraser)
+			if !ok {
+				continue
+			}
+			for _, asked := range asked {
+				held, err := d.heldNames(reached, asked)
+				if err != nil {
+					return nil, fmt.Errorf("%s subject names: %w", d.name, err)
+				}
+				for _, name := range held {
+					add(name)
+				}
+			}
 		}
 		if _, err := uuid.Parse(subject); err == nil && len(accounts) == 0 {
 			// An account already erased can have rows left in a plugin, and

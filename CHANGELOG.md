@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `httpx.ConfirmStepUp` asks a signed-in person for their authenticator code, or their password when they have no second factor, before a plugin makes a sensitive change. It answers in the words of the token routes. `core.StepUpChecker` answers `core.ErrStepUpPasskeyOnly`, which wraps `core.ErrStepUpUnavailable`, for a code asked of an account whose only second factor is a passkey, so a plugin no longer takes its password in place of that factor.
 - The `oauth` and `saml` plugins may ask for that confirmation, so their next releases can require it when an identity provider is saved.
 - `POST /api/admin/gdpr/erase` answers with a `warnings` list when a part of the erasure left something only a person can judge, such as rows whose owner it could not read. A warning alone does not make `complete` false, because the erasure cannot tell whose rows those are. A plugin adds one with `compliance.WarnErasure`.
+- A plugin can tell the engine what else a legal hold may call a person, such as the id of a directory record, through `Names` on `compliance.SubjectErasure`. A hold on one of those then stops the erasure of that person under every other name.
 
 ### Fixed
 
@@ -44,6 +45,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On MySQL, a filter that compares a date with text that is no date answers 422, as it does on PostgreSQL. Before, it matched nothing and answered 200 with an empty list.
 - The `after_update` event of a publish or an unpublish carries the entry as it was before the change, with the status the change replaced. Before, a replica could send the entry its cache still held, so a webhook or a flow that compares the two statuses could miss the change. The entry after the change is still read once the write is done, so when two changes of one entry arrive together it can already show the later one.
 - On MySQL and SQL Server, a write that carries text that is no date in a date or datetime field answers 422, as it does on PostgreSQL, and so does a comparison with such text on SQL Server. Text that is no UUID in a SQL Server `UNIQUEIDENTIFIER` column answers 422 too. Before, each answered 503, which asks the client to send the same request again.
+- An erasure repeated after a plugin's last step failed still finds the addresses the other plugins keep for the person, unless the failure came after one of those had erased its own. Before, the plugin that keeps a person's linked addresses could erase them before another plugin's last step failed. The repeated request then missed the rows kept under them and still answered `complete`.
+- Repeating an erasure by the id of an account that is already erased answers with a warning. The earlier run may have kept rows under an address another account holds too, and the repeated one can no longer find them, so its `complete` alone is no proof that nothing is left. A repeat by address names no account any more, so it carries no warning.
 
 ## [0.70.0] - 2026-12-28
 
