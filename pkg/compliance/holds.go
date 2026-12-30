@@ -118,11 +118,11 @@ func CheckTenantHolds(ctx context.Context, resourceType string) ([]HoldRef, erro
 	return holds, nil
 }
 
-// retentionHoldChecker is the lookup a HoldChecker can offer a caller that
-// deletes by retention. It also counts a hold released within the checker's
+// RetentionHoldChecker is the optional interface a HoldChecker implements for a
+// caller that deletes by retention. It also counts a hold released within the checker's
 // grace window, so a hold released by mistake and placed again the next day
 // leaves no day in which a prune deletes what the audit log keeps.
-type retentionHoldChecker interface {
+type RetentionHoldChecker interface {
 	RetentionSubjectHolds(ctx context.Context, identifier string) ([]HoldRef, error)
 }
 
@@ -135,7 +135,14 @@ type retentionHoldChecker interface {
 // CheckTenantHolds gives.
 //
 // It reads the person's accounts, so a caller asks once for each person. The
-// id of anything but an account has one name, and SubjectHolds answers it.
+// id of anything but an account has one name, and SubjectHolds answers it. An
+// account whose record was deleted has only the names a plugin still keeps for
+// it.
+//
+// It can run inside the caller's transaction. A failure there ends the
+// transaction on Postgres unless a savepoint is around the call, and a lost
+// deadlock comes back as one, so the caller can start over. The holds can be of
+// any tenant, so their reasons are for a super admin alone.
 func CheckDeleteHolds(ctx context.Context, accountID string) ([]HoldRef, error) {
 	checker := RegisteredHoldChecker()
 	if checker == nil {
@@ -153,16 +160,26 @@ func CheckRetentionHolds(ctx context.Context, accountID string) ([]HoldRef, erro
 		return nil, nil
 	}
 	ask := checker.SubjectHolds
-	if r, ok := checker.(retentionHoldChecker); ok {
+	if r, ok := checker.(RetentionHoldChecker); ok {
 		ask = r.RetentionSubjectHolds
 	}
 	return deleteHolds(ctx, accountID, ask)
 }
 
+// deleteHolds stops at the first name that cannot be read or answered for,
+// because later statements on a transaction that has ended hide why it did.
 func deleteHolds(ctx context.Context, accountID string, ask func(context.Context, string) ([]HoldRef, error)) ([]HoldRef, error) {
-	holds, err := holdsOnEveryName(ctx, canonicalSubject(accountID), ask)
+	names, err := subjectNames(ctx, canonicalSubject(accountID), SubjectErasers())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrHoldCheckUnavailable, err)
+	}
+	var holds []HoldRef
+	for _, name := range names {
+		found, err := ask(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrHoldCheckUnavailable, err)
+		}
+		holds = append(holds, found...)
 	}
 	return holds, nil
 }

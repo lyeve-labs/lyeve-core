@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -160,14 +161,29 @@ func (e *DeclaredEraser) heldNames(ctx context.Context, identifier string) ([]st
 func (e *DeclaredEraser) check(ctx context.Context) (core.TableSetState, error) {
 	// On SQL Server the catalog read takes shared locks that a schema change
 	// running at the same time can deadlock with, and the server may choose
-	// the read as the victim. It runs on the pool, outside any transaction,
-	// and changes nothing, so it is read again.
+	// the read as the victim. It changes nothing, so it is read again. A hold
+	// check can run inside its caller's transaction, which the deadlock has
+	// ended. There only the caller can start over, so the conflict it retries
+	// on comes back, and not what the server says of a transaction that is gone.
 	var state core.TableSetState
-	err := sqlx.RetryOnTxConflict(ctx, e.name+" erasure catalog read", func() error {
+	var first error
+	read := func() error {
 		var err error
 		state, err = e.set.Check(ctx, e.host.Querier(ctx), e.host.Dialect())
+		if first == nil {
+			first = err
+		}
 		return err
-	})
+	}
+	var err error
+	if core.InTransaction(ctx) {
+		err = read()
+	} else {
+		err = sqlx.RetryOnTxConflict(ctx, e.name+" erasure catalog read", read)
+		if err != nil && !sqlx.IsRetryableTxError(err) && sqlx.IsRetryableTxError(first) {
+			err = errors.Join(first, err)
+		}
+	}
 	if err != nil {
 		return state, fmt.Errorf("%s erasure: %w", e.name, err)
 	}

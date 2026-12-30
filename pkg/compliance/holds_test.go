@@ -5,7 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	mssql "github.com/microsoft/go-mssqldb"
+
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/sqlx"
 )
 
 // fakeHoldChecker answers a fixed verdict and records that it was consulted.
@@ -308,6 +312,80 @@ func TestCheckDeleteHolds_AsksForEveryName(t *testing.T) {
 				}
 				if len(holds) != tc.wantHolds {
 					t.Fatalf("holds = %v, want %d", holds, tc.wantHolds)
+				}
+			})
+		}
+	}
+}
+
+// endedTx answers the first statement with a lost deadlock and every later one
+// as SQL Server's driver does on the transaction that deadlock ended.
+type endedTx struct{ asked int }
+
+func (d *endedTx) fail() error {
+	if d.asked++; d.asked == 1 {
+		return mssql.Error{Number: 1205, Message: "deadlock victim"}
+	}
+	return mssql.Error{Number: 0, Message: "server does not have an active transaction"}
+}
+
+type endedQuerier struct {
+	core.Querier
+	tx *endedTx
+}
+
+func (q endedQuerier) Query(context.Context, string, ...any) (core.Rows, error) {
+	return nil, q.tx.fail()
+}
+
+func (q endedQuerier) QueryRow(context.Context, string, ...any) (core.Row, error) {
+	err := q.tx.fail()
+	return core.ErrorRow(err), err
+}
+
+type endedHost struct {
+	core.Host
+	tx *endedTx
+}
+
+func (h endedHost) Dialect() string                      { return "mssql" }
+func (h endedHost) Querier(context.Context) core.Querier { return endedQuerier{tx: h.tx} }
+
+type endedChecker struct{ tx *endedTx }
+
+func (c endedChecker) SubjectHolds(context.Context, string) ([]compliance.HoldRef, error) {
+	return nil, c.tx.fail()
+}
+
+// A delete asks inside its own transaction and starts over when that lost a
+// deadlock. It has to see the deadlock, whether a name's tables were being read
+// or the hold itself, and whether or not the context says a transaction runs.
+func TestCheckDeleteHolds_ALostDeadlockReachesTheCaller(t *testing.T) {
+	t.Cleanup(func() {
+		compliance.ResetHoldChecker()
+		compliance.ResetSubjectErasers()
+	})
+	for name, ctx := range map[string]context.Context{
+		"serialized write": core.WithinTransaction(context.Background()),
+		"plain begin":      context.Background(),
+	} {
+		for _, where := range []string{"a name", "a hold"} {
+			t.Run(name+"/"+where, func(t *testing.T) {
+				tx := &endedTx{}
+				compliance.ResetSubjectErasers()
+				compliance.RegisterSubjectEraser(&oneAccount{})
+				if where == "a name" {
+					compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("links", endedHost{tx: tx}, compliance.SubjectErasure{
+						Tables:    []string{"sys_account_links"},
+						Erase:     func(context.Context, core.Host, string) (int64, error) { return 0, nil },
+						Addresses: func(context.Context, core.Host, string) ([]string, error) { return nil, nil },
+					}))
+				}
+				compliance.RegisterHoldChecker(endedChecker{tx})
+
+				_, err := compliance.CheckDeleteHolds(ctx, heldAccount)
+				if !errors.Is(err, compliance.ErrHoldCheckUnavailable) || !sqlx.IsRetryableTxError(err) {
+					t.Fatalf("err = %v, want an unanswered check the caller can retry", err)
 				}
 			})
 		}
