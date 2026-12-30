@@ -34,6 +34,9 @@ type ScopedHost struct {
 	caps  Capability
 	name  string
 
+	// settings answers Config and Secret when TrackStart installed it.
+	settings StartSettings
+
 	mu     sync.Mutex
 	warned map[string]bool
 }
@@ -44,6 +47,35 @@ type ScopedHost struct {
 // for a plugin that declared nothing.
 func NewScopedHost(inner Host, name string, caps Capability) *ScopedHost {
 	return &ScopedHost{inner: inner, name: name, caps: caps}
+}
+
+// StartSettings is the configuration and the credentials a host answers one
+// plugin with.
+type StartSettings interface {
+	Config() Config
+	Secret(key string) (string, bool)
+}
+
+// StartTracker is implemented by a host that tells the settings a plugin reads
+// while it starts from the ones it reads later. The configuration page says of
+// the first that a save applies at the next restart.
+type StartTracker interface {
+	// TrackStart returns the settings one plugin reads for its whole life, and
+	// a function to call when its Start has returned. reloads says the plugin
+	// started and is asked to read its configuration again after each save.
+	TrackStart() (settings StartSettings, started func(reloads bool))
+}
+
+// TrackStart has the inner host count what the plugin reads as read at start
+// until the returned function is called. Call it before Start. On a host that
+// does not tell the two apart it changes nothing.
+func (h *ScopedHost) TrackStart() (started func(reloads bool)) {
+	t, ok := h.inner.(StartTracker)
+	if !ok {
+		return func(bool) {}
+	}
+	h.settings, started = t.TrackStart()
+	return started
 }
 
 func (h *ScopedHost) has(need Capability) bool {
@@ -483,7 +515,12 @@ var (
 // Config returns the host configuration. Without CapConfigSecret,
 // secret keys return empty strings. All other keys pass through.
 func (h *ScopedHost) Config() Config {
-	inner := h.inner.Config()
+	var inner Config
+	if h.settings != nil {
+		inner = h.settings.Config()
+	} else {
+		inner = h.inner.Config()
+	}
 	if h.has(CapConfigSecret) {
 		return inner
 	}
@@ -1325,6 +1362,9 @@ func (h *ScopedHost) Secret(key string) (string, bool) {
 	if isSessionKey(key) && !h.has(CapSessionKey) {
 		h.warnDenied("Secret", key, CapSessionKey)
 		return "", false
+	}
+	if h.settings != nil {
+		return h.settings.Secret(key)
 	}
 	if p, ok := h.inner.(SecretsProvider); ok {
 		return p.Secret(key)

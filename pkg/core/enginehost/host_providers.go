@@ -388,6 +388,11 @@ func (h *engineHost) Schema() core.SchemaEngine {
 // is known and non-empty, and an empty string and false when the key is
 // unknown or its value is empty.
 func (h *engineHost) Secret(key string) (val string, found bool) {
+	return h.secret(key, pluginEnv)
+}
+
+// secret is Secret with the read of a key core has no field for.
+func (h *engineHost) secret(key string, read func(string) string) (val string, found bool) {
 	if h.cfg == nil {
 		return "", false
 	}
@@ -412,7 +417,7 @@ func (h *engineHost) Secret(key string) (val string, found bool) {
 		// A plugin's own credential, which core has no field for. See
 		// plugin_config.go. Config redacts these by name, so this is the only
 		// channel that can serve them.
-		val = pluginEnv(key)
+		val = read(key)
 	}
 	if val == "" {
 		return "", false

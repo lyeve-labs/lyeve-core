@@ -172,7 +172,19 @@ func nextSavepoint() string {
 
 // configAdapter: wraps *config.Config to implement core.Config
 
-type configAdapter struct{ cfg *config.Config }
+type configAdapter struct {
+	cfg *config.Config
+	// read resolves a key core has no field for. Nil reads the active
+	// resolver.
+	read func(key string) string
+}
+
+func (c *configAdapter) pluginKey(key string) string {
+	if c.read != nil {
+		return c.read(key)
+	}
+	return pluginEnv(key)
+}
 
 // String redacts secret material via the canonical core.SecretKeys set.
 // Escalate to engineHost.Secret() for the real value.
@@ -245,7 +257,7 @@ func (c *configAdapter) String(key string) string {
 	case "otel_service_name":
 		return c.cfg.InstanceID // reused as otel service identifier
 	default:
-		return pluginEnv(key)
+		return c.pluginKey(key)
 	}
 }
 
@@ -266,7 +278,7 @@ func (c *configAdapter) Bool(key string) bool {
 		// message to any caller.
 		return c.cfg.IsProduction()
 	default:
-		return pluginEnvBool(key)
+		return parsePluginBool(c.pluginKey(key))
 	}
 }
 
@@ -277,7 +289,7 @@ func (c *configAdapter) Duration(key string) time.Duration {
 	case "cache_ttl":
 		return c.cfg.CacheTTL
 	default:
-		return pluginEnvDuration(key)
+		return parsePluginDuration(c.pluginKey(key))
 	}
 }
 

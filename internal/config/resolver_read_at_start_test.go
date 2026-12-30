@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -108,4 +109,64 @@ func TestApplyStoredSettings_InvalidStoredValueKeepsTheBootValues(t *testing.T) 
 
 	assert.Equal(t, int64(defaultJWTExpirySecs), cfg.JWTExpirySecs)
 	assert.Empty(t, changed)
+}
+
+// The engine is already running on these when the stored layer loads, so none
+// of them may be offered for a save that no start would use.
+func TestProvenance_NoSettingReadBeforeTheStoredLayerIsEditable(t *testing.T) {
+	bootConfig(t)
+	stored := map[string]any{}
+	for key := range bootKeys {
+		stored[key] = "stored"
+	}
+	storeSettings(t, stored)
+
+	read := ActiveResolver().ReadKeys()
+	for key := range bootKeys {
+		assert.Contains(t, read, key, "the engine reads no such key")
+		res := ActiveResolver().Resolve(key)
+		assert.False(t, res.Overridable, "%s is offered as editable", key)
+		assert.NotEqual(t, SourceAdmin, res.From, "%s reports a stored value the engine does not run on", key)
+	}
+	assert.Subset(t, ActiveResolver().IgnoredAdminKeys(), []string{"DATABASE_MAX_CONNECTIONS", "STORAGE_DRIVER"},
+		"boot names the stored values it ignores")
+}
+
+func TestBootFields_NameTheConfigTheyKeep(t *testing.T) {
+	cfg := reflect.TypeOf(Config{})
+	for name := range bootFields {
+		_, ok := cfg.FieldByName(name)
+		assert.True(t, ok, "Config has no field %s", name)
+	}
+}
+
+// Opening a key hands it to the runtime settings of a running engine. A key
+// read before the stored layer stays closed to that layer all the same.
+func TestResolver_OpeningABootKeyDoesNotOfferItForASave(t *testing.T) {
+	t.Setenv("CPU_QUOTA", "2")
+	t.Setenv("CORS_MAX_AGE", "60")
+	t.Setenv(OverridableEnvKey, "CPU_QUOTA,CORS_MAX_AGE")
+	r := NewResolver(map[string]FileValue{
+		"MEMORY_LIMIT_BYTES":       {Value: "1024", Overridable: true, Origin: "lyeve.yaml:3"},
+		"DATABASE_MAX_CONNECTIONS": {Value: "9", Origin: "lyeve.yaml:4"},
+	})
+	r.SetAdminLayer(map[string]string{"CPU_QUOTA": "8", "MEMORY_LIMIT_BYTES": "2048", "DATABASE_MAX_CONNECTIONS": "3"})
+
+	cpu := r.Resolve("CPU_QUOTA")
+	assert.Equal(t, "2", cpu.Value)
+	assert.Equal(t, SourceEnv, cpu.From)
+	assert.True(t, cpu.Opened)
+	assert.False(t, cpu.Overridable)
+
+	memory := r.Resolve("MEMORY_LIMIT_BYTES")
+	assert.Equal(t, "1024", memory.Value)
+	assert.Equal(t, "lyeve.yaml:3", memory.Origin)
+	assert.True(t, memory.Opened)
+	assert.False(t, memory.Overridable)
+
+	assert.False(t, r.Resolve("DATABASE_MAX_CONNECTIONS").Opened)
+
+	cors := r.Resolve("CORS_MAX_AGE")
+	assert.True(t, cors.Opened)
+	assert.True(t, cors.Overridable)
 }
