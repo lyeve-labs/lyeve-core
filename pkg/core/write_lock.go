@@ -11,14 +11,12 @@ import (
 // limit both pass, and a count read under the lock cannot.
 //
 // fn runs inside one transaction on one connection, and the lock lasts until
-// that transaction commits or rolls back. On MySQL the lock belongs to the
-// session, so it lasts until the work queued with AfterCommit is over. Every
-// query fn makes through Querier with the context it is handed runs in that
-// transaction, so a store needs no change to take part. fn must not open a
-// transaction of its own, and a Begin inside it is refused. fn's error rolls
-// everything back and is returned as it is. A lock that cannot be had in time
-// wraps ErrServiceUnavailable, which httpx.StatusFor and httpx.StoreStatusFor
-// both answer as 503.
+// that transaction commits or rolls back. Every query fn makes through Querier
+// with the context it is handed runs in that transaction, so a store needs no
+// change to take part. fn must not open a transaction of its own, and a Begin
+// inside it is refused. fn's error rolls everything back and is returned as it
+// is. A lock that cannot be had in time wraps ErrServiceUnavailable, which
+// httpx.StatusFor and httpx.StoreStatusFor both answer as 503.
 //
 // Only Querier with the context fn is handed reaches the transaction. These
 // run outside the lock, on connections of their own, and see nothing fn has
