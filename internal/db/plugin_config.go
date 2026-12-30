@@ -126,8 +126,11 @@ func (s *PluginConfigStore) Set(ctx context.Context, pluginName string, cfg map[
 	if err != nil {
 		return fmt.Errorf("marshal plugin config %q: %w", pluginName, err)
 	}
-	_, err = s.pool.Exec(ctx, pluginConfigUpsertQuery(s.pool.Engine()),
-		tenant.ID(ctx), pluginName, string(b), updatedBy)
+	err = retryOwnTx(ctx, "save plugin config", func() error {
+		_, err := s.pool.Exec(ctx, pluginConfigUpsertQuery(s.pool.Engine()),
+			tenant.ID(ctx), pluginName, string(b), updatedBy)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("save plugin config %q: %w", pluginName, err)
 	}
@@ -143,6 +146,11 @@ func (s *PluginConfigStore) Set(ctx context.Context, pluginName string, cfg map[
 // write back the row it read and the later one would drop the earlier one's
 // key.
 //
+// Merges that create the row together can deadlock on MySQL, which rolls one
+// back whole and asks for it to be run again, so a merge that lost runs again
+// from the start. Inside a caller's transaction the deadlock goes to the
+// caller, as retryOwnTx says.
+//
 // It returns the configuration as it stood before the merge, read under the
 // lock and with every top-level credential replaced by SecretMask, as Get does,
 // and an empty map when there was no row. A caller that records what it
@@ -150,28 +158,39 @@ func (s *PluginConfigStore) Set(ctx context.Context, pluginName string, cfg map[
 // concurrent merge has already replaced.
 func (s *PluginConfigStore) Merge(ctx context.Context, pluginName string, values map[string]any, updatedBy *uuid.UUID) (map[string]any, error) {
 	var prior map[string]any
-	err := WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
-		// Created first because a row lock needs a row: two writers that both
-		// found none would each write a row of their own keys alone.
-		if _, err := s.pool.Exec(ctx, PluginConfigCreateSQL(s.pool.Engine()), tenant.ID(ctx), pluginName); err != nil {
-			return fmt.Errorf("create plugin config %q: %w", pluginName, err)
-		}
-		stored, err := s.readRaw(ctx, PluginConfigLockSQL(s.pool.Engine()), pluginName)
-		if err != nil {
+	err := retryOwnTx(ctx, "merge plugin config", func() error {
+		return WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
+			var err error
+			prior, err = s.mergeInTx(ctx, pluginName, values, updatedBy)
 			return err
-		}
-		// Credentials go in masked, and Set keeps the stored value for a mask.
-		prior = maskValues(stored)
-		merged := maskValues(stored)
-		for key, value := range values {
-			merged[key] = value
-		}
-		return s.Set(ctx, pluginName, merged, updatedBy)
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
 	return prior, nil
+}
+
+// mergeInTx is one attempt of Merge. ctx carries the transaction.
+func (s *PluginConfigStore) mergeInTx(ctx context.Context, pluginName string, values map[string]any, updatedBy *uuid.UUID) (map[string]any, error) {
+	// Created first because a row lock needs a row: two writers that both
+	// found none would each write a row of their own keys alone.
+	if _, err := s.pool.Exec(ctx, PluginConfigCreateSQL(s.pool.Engine()), tenant.ID(ctx), pluginName); err != nil {
+		return nil, fmt.Errorf("create plugin config %q: %w", pluginName, err)
+	}
+	stored, err := s.readRaw(ctx, PluginConfigLockSQL(s.pool.Engine()), pluginName)
+	if err != nil {
+		return nil, err
+	}
+	// Credentials go in masked, and Set keeps the stored value for a mask.
+	merged := maskValues(stored)
+	for key, value := range values {
+		merged[key] = value
+	}
+	if err := s.Set(ctx, pluginName, merged, updatedBy); err != nil {
+		return nil, err
+	}
+	return maskValues(stored), nil
 }
 
 // Delete removes a plugin's stored configuration, returning it to schema
