@@ -77,9 +77,10 @@ var ErrSchemaExists = fmt.Errorf("the tenant already holds a content type of tha
 type SchemaRenames interface {
 	// RenamedFrom lists the types of the tenant on ctx that were named origin
 	// before and have another name or table now, and those the tenant deleted
-	// under another name. A type renamed back to origin is not listed, nor is
-	// a deleted name the tenant has given to another type since. A ctx with no
-	// tenant is an error, never every tenant.
+	// under another name. A type renamed back to origin is not listed. The
+	// tenant can have given a deleted name to another type since, so a caller
+	// looks the name up before it takes what is kept there for the deleted
+	// type's. A ctx with no tenant is an error, never every tenant.
 	RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error)
 }
 
