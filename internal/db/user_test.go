@@ -344,3 +344,43 @@ func TestUserStore_GetTokenVersions(t *testing.T) {
 		assert.Empty(t, got)
 	})
 }
+
+// A read that meets a held row ends there without an error. What it answers for
+// is right, and the held account is left out for the caller to ask about alone.
+func TestUserStore_GetTokenVersionsLeavesOutAHeldAccount(t *testing.T) {
+	if !testdb.ShouldTest("mssql") {
+		t.Skip("only SQL Server without row versions waits for a write to read")
+	}
+	pool := testdb.MSSQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := pool.Exec(ctx, `ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT OFF WITH ROLLBACK IMMEDIATE`)
+	require.NoError(t, err)
+	store := db.NewUserStore(pool)
+	suffix := uuid.NewString()[:8]
+	want := map[uuid.UUID]int{}
+	var ids []uuid.UUID
+	for i := range 6 {
+		u, err := store.Create(ctx, fmt.Sprintf("held%d-%s@example.com", i, suffix), "!hash!", []string{"editor"}, "held_"+suffix)
+		require.NoError(t, err)
+		ids = append(ids, u.ID)
+		want[u.ID] = u.TokenVersion
+	}
+	for _, held := range ids {
+		tx, err := pool.SQLDB().BeginTx(ctx, nil)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `UPDATE sys_users SET token_version = token_version + 1 WHERE id = '`+held.String()+`'`)
+		require.NoError(t, err)
+
+		got, err := store.GetTokenVersions(ctx, ids)
+		assert.NoError(t, err)
+		assert.NotContains(t, got, held)
+		for id, version := range got {
+			assert.Equal(t, want[id], version)
+		}
+		require.NoError(t, tx.Rollback())
+	}
+	got, err := store.GetTokenVersions(ctx, ids)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
