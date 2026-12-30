@@ -430,12 +430,19 @@ func TestAcquireTenantConn_DoesNotWaitForAStatementInProgress(t *testing.T) {
 		rig.serve(bg, func(ctx context.Context) {
 			locker, err := rig.pool.Begin(bg)
 			require.NoError(t, err)
+			// A failed assertion leaves here with both transactions open, and
+			// the end of the request waits for the one on its connection.
+			defer func() { _ = locker.Rollback() }()
 			_, err = locker.ExecContext(bg, `UPDATE reuse_probe SET v = v`)
 			require.NoError(t, err)
 
 			tx, err := rig.pool.Begin(ctx)
 			require.NoError(t, err)
 			blocked := make(chan error, 1)
+			defer func() {
+				_ = locker.Rollback()
+				_ = tx.Rollback()
+			}()
 			go func() {
 				_, err := tx.ExecContext(ctx, `UPDATE reuse_probe SET v = v`)
 				blocked <- err
