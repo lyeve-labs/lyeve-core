@@ -206,7 +206,7 @@ func SubjectErasers() []SubjectEraser {
 // Warnings are what the erasers reported through WarnErasure. One alone does
 // not make the run unfinished. A shared address does, because the run then
 // knows it kept rows under this subject's address, while a warning is about
-// rows nobody can say are the subject's.
+// rows it cannot tell the owner of.
 type ErasureResult struct {
 	Rows   int64
 	Holds  []HoldRef

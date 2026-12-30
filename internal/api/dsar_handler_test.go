@@ -645,7 +645,7 @@ func (unsureEraser) EraseSubject(ctx context.Context, _ string) (int64, error) {
 }
 
 // A warning reaches the caller in the answer, and the erasure stays complete:
-// repeating it would not settle what only a person can judge.
+// it cannot tell whose rows those are.
 func TestDSARHandler_Erase_AnswersWithWarnings(t *testing.T) {
 	compliance.RegisterSubjectEraser(unsureEraser{})
 	defer compliance.ResetSubjectErasers()
