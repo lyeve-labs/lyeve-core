@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
 
@@ -63,6 +64,22 @@ func sensitiveRoutes(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Req
 		return nil
 	}
 	return routeIn(mux, keys)
+}
+
+// markSensitive wraps the idempotency slot's middleware so it meets a request
+// for a credential route already marked for core.IsSensitiveRoute. The routes
+// are the ones request capture withholds the bodies of: the declared ones
+// sensitive answers for, and the engine's own.
+func markSensitive(slot func(http.Handler) http.Handler, sensitive func(*http.Request) bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		h := slot(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if apimw.EngineCredentialPath(r.URL.Path) || (sensitive != nil && sensitive(r)) {
+				r = r.WithContext(core.WithSensitiveRoute(r.Context()))
+			}
+			h.ServeHTTP(w, r)
+		})
+	}
 }
 
 // routeIn answers whether the route mux serves a request under is one of

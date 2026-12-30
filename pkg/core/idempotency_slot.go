@@ -19,6 +19,10 @@ import "net/http"
 // sees the request before any handler runs, so a replay costs no handler work
 // and an in-flight key blocks the second caller before it can write.
 //
+// A request for a route that carries a credential arrives marked, and
+// IsSensitiveRoute reads the mark. The plugin still runs the write once for
+// its key, and keeps neither the body nor the headers of the response.
+//
 // Usage in the plugin:
 //
 //	var _ core.IdempotencyMiddlewareProvider = (*Plugin)(nil)

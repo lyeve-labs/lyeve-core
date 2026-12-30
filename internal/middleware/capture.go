@@ -148,7 +148,7 @@ func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*ht
 
 			respBody := crw.body.Bytes()
 			respTruncated := crw.body.Truncated()
-			withheld := captureWithholdsBodies(r.URL.Path) || (withholds != nil && withholds(r))
+			withheld := EngineCredentialPath(r.URL.Path) || (withholds != nil && withholds(r))
 			if withheld {
 				reqBody, respBody = nil, nil
 			}
@@ -306,9 +306,10 @@ var credentialRoots = map[string]bool{
 	"admin-tokens": true,
 }
 
-// captureWithholdsBodies reports whether a request's bodies are kept out of
-// the capture. The method, URL, headers and status are still recorded.
-func captureWithholdsBodies(path string) bool {
+// EngineCredentialPath reports whether path is under one of the engine's own
+// routes whose bodies carry a credential. Request capture keeps those bodies
+// out of its entry, and the idempotency slot is told not to store them.
+func EngineCredentialPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/admin/")
 	if !ok {
 		rest, ok = strings.CutPrefix(path, "/api/v1/")
