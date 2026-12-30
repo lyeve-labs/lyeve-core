@@ -230,8 +230,9 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 // it are kept, because they cannot be told apart from that account's data.
 //
 // Warnings says what an eraser left for a person to check, such as rows whose
-// owner it could not read. One alone does not make Complete false, because
-// the erasure cannot tell whose rows those are.
+// owner it could not read, or that an earlier request had erased the account.
+// One alone does not make Complete false, because the erasure cannot tell
+// whose rows those are, or whether that request left any.
 type EraseResponse struct {
 	Identifier string   `json:"identifier"`
 	TotalRows  int64    `json:"total_rows"`

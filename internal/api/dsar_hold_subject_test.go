@@ -44,6 +44,9 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 		refused, left, leftToo := "refused-"+tag+".@example.com", "left-"+tag+"@example.com", "too-"+tag+"@example.com"
 		require.False(t, core.ValidEmail(refused))
 		notAnAddress := uuid.NewString()
+		// A record that links an account, one that only holds the linked
+		// address, and one an erased account left.
+		record, loose, leftRecord := uuid.NewString(), uuid.NewString(), uuid.NewString()
 
 		// The two accounts that hold the provider address are in different
 		// tenants, and an erasure by that address reaches both.
@@ -90,6 +93,21 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 				}
 				return nil, nil
 			},
+			Names: func(ctx context.Context, _ core.Host, identifier string) ([]string, error) {
+				var names []string
+				switch identifier {
+				case account.String():
+					names = append(names, record)
+				case erased.String():
+					names = append(names, leftRecord)
+				}
+				for _, a := range compliance.SubjectAddresses(ctx, identifier) {
+					if compliance.SameAddress(a.Address, linked) {
+						names = append(names, loose)
+					}
+				}
+				return names, nil
+			},
 		}
 
 		for _, tc := range []struct {
@@ -111,6 +129,13 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 			{"erased account held, erased by the address of a link it left", erased.String(), left, true},
 			{"address of a link an erased account left held, erased by account id", left, erased.String(), true},
 			{"address of one link an erased account left held, erased by another's", leftToo, left, true},
+			{"record of the account held, erased by account id", record, account.String(), true},
+			{"record of the account held, erased by address", record, email, true},
+			{"record of the account held, erased by linked address", record, linked, true},
+			{"record with the linked address held, erased by account id", loose, account.String(), true},
+			{"record with the linked address held, erased by that address", loose, linked, true},
+			{"record an erased account left held, erased by its address", leftRecord, left, true},
+			{"record of another account held", record, unrelated.String(), false},
 			{"another account held, erased by an erased account's id", account.String(), erased.String(), false},
 			{"identifier held, no account", "form-" + tag + "@example.com", "form-" + tag + "@example.com", true},
 			{"another account held", unrelated.String(), email, false},

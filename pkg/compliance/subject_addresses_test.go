@@ -148,6 +148,93 @@ func TestRunSubjectErasure_ResolvesEveryAddressFromLiveRowsEachRun(t *testing.T)
 	})
 }
 
+// The set that keeps a person's addresses erased them in registration order,
+// ahead of another final set. When that one failed, the next run no longer
+// found the addresses and answered complete over the rows left under them.
+func TestRunSubjectErasure_ALaterFinalFailureKeepsTheAddresses(t *testing.T) {
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		ctx := context.Background()
+		q := host.Querier(ctx)
+		compliance.ResetSubjectErasers()
+		t.Cleanup(compliance.ResetSubjectErasers)
+		compliance.ResetHoldChecker()
+		t.Cleanup(compliance.ResetHoldChecker)
+
+		tag := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+		links, copies := "links_"+tag, "copies_"+tag
+		_, err := q.Exec(ctx, `CREATE TABLE `+links+` (user_id VARCHAR(36) NOT NULL, address VARCHAR(255) NOT NULL)`)
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = q.Exec(context.Background(), `DROP TABLE `+links) })
+		_, err = q.Exec(ctx, `CREATE TABLE `+copies+` (address VARCHAR(255) NOT NULL)`)
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = q.Exec(context.Background(), `DROP TABLE `+copies) })
+
+		id, linked := uuid.New(), "gh-"+tag+"@example.com"
+		_, err = q.Exec(ctx, `INSERT INTO sys_users (id, email, password_hash, tenant_id) VALUES ($1, $2, '', 'acme')`, id, "own-"+tag+"@example.com")
+		require.NoError(t, err)
+		_, err = q.Exec(ctx, `INSERT INTO `+links+` (user_id, address) VALUES ($1, $2)`, id.String(), linked)
+		require.NoError(t, err)
+		_, err = q.Exec(ctx, `INSERT INTO `+copies+` (address) VALUES ($1)`, linked)
+		require.NoError(t, err)
+
+		broken := true
+		compliance.RegisterSubjectEraser(plugintest.SubjectAccounts(host))
+		compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("links", host, compliance.SubjectErasure{
+			Tables: []string{links},
+			Final:  true,
+			Addresses: func(ctx context.Context, host core.Host, accountID string) ([]string, error) {
+				row, err := host.Querier(ctx).QueryRow(ctx, `SELECT COUNT(*) FROM `+links+` WHERE user_id = $1`, accountID)
+				if err != nil {
+					return nil, err
+				}
+				var n int
+				if err := row.Scan(&n); err != nil || n == 0 {
+					return nil, err
+				}
+				return []string{linked}, nil
+			},
+			Erase: func(ctx context.Context, host core.Host, identifier string) (int64, error) {
+				tag, err := host.Querier(ctx).Exec(ctx, `DELETE FROM `+links+` WHERE user_id = $1`, identifier)
+				return tag.RowsAffected, err
+			},
+		}))
+		compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("copies", host, compliance.SubjectErasure{
+			Tables: []string{copies},
+			Final:  true,
+			Erase: func(ctx context.Context, host core.Host, identifier string) (int64, error) {
+				if broken {
+					return 0, errors.New("copy store is down")
+				}
+				var n int64
+				for _, a := range compliance.SubjectAddresses(ctx, identifier) {
+					tag, err := host.Querier(ctx).Exec(ctx, `DELETE FROM `+copies+` WHERE address = $1`, a.Address)
+					if err != nil {
+						return n, err
+					}
+					n += tag.RowsAffected
+				}
+				return n, nil
+			},
+		}))
+
+		res, err := compliance.RunSubjectErasureWithHolds(ctx, id.String())
+		require.Error(t, err)
+		assert.Equal(t, []string{"copies", "links"}, res.Failed, "the addresses wait for the set that reads them")
+
+		broken = false
+		res, err = compliance.RunSubjectErasureWithHolds(ctx, id.String())
+		require.NoError(t, err)
+		assert.Empty(t, res.Failed)
+		for _, table := range []string{copies, links} {
+			row, err := q.QueryRow(ctx, `SELECT COUNT(*) FROM `+table)
+			require.NoError(t, err)
+			var left int
+			require.NoError(t, row.Scan(&left))
+			assert.Zero(t, left, table)
+		}
+	})
+}
+
 // An identity provider can assert any text as an account's address, and
 // nothing checks it is one. An account whose provider asserted another
 // account's id handed that id to every eraser and exporter, which then reached
