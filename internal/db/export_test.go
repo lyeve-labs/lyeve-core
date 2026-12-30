@@ -51,6 +51,16 @@ func MSSQLCancelConnector(dsn string) (driver.Connector, error) {
 	return mssqlCancelConnector{c}, nil
 }
 
+// MySQLStopStatement is the statement that stops what conn's session runs.
+func MySQLStopStatement(conn *sql.Conn) string {
+	var stop string
+	_ = conn.Raw(func(c any) error {
+		stop = c.(*mysqlConn).stop
+		return nil
+	})
+	return stop
+}
+
 // The migration lock and the connection setup Migrate takes it on, so a test
 // in package db_test can race two callers against a harness database.
 var (

@@ -2,10 +2,18 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 )
 
 // connUse is the engine's own account of one connection: how many
@@ -45,6 +53,10 @@ type countedRows struct {
 	driverRows
 	use    *connUse
 	closed bool
+	// conn and ctx are set on MySQL, where closing a result that ctx canceled
+	// stops its statement on the server.
+	conn *mysqlConn
+	ctx  context.Context
 }
 
 // ColumnTypeLength answers for the driver that knows it. For the other,
@@ -63,6 +75,9 @@ func (r *countedRows) Close() error {
 	if !r.closed {
 		r.closed = true
 		r.use.open.Add(-1)
+		if r.conn != nil {
+			r.conn.stopCanceled(r.ctx)
+		}
 	}
 	return err
 }
@@ -76,7 +91,23 @@ func (r *countedRows) Close() error {
 // latin1 the server turns what the charset lacks into a question mark. A DSN,
 // a server option and init_connect can each set the charset, so the
 // connection asks the server which one it got.
-type mysqlConnector struct{ driver.Connector }
+type mysqlConnector struct {
+	driver.Connector
+	// stopper asks the server to stop what canceled callers left running. Its
+	// one connection is outside the pool, because a pool full of slow
+	// statements is when there are callers that gave up.
+	stopper *sql.DB
+}
+
+func newMySQLConnector(c driver.Connector) mysqlConnector {
+	stopper := sql.OpenDB(c)
+	stopper.SetMaxOpenConns(1)
+	stopper.SetConnMaxIdleTime(time.Minute)
+	return mysqlConnector{Connector: c, stopper: stopper}
+}
+
+// Close is what database/sql calls when the pool closes.
+func (c mysqlConnector) Close() error { return c.stopper.Close() }
 
 func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	conn, err := c.Connector.Connect(ctx)
@@ -87,27 +118,39 @@ func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if !ok {
 		return conn, nil
 	}
-	utf8mb4, err := isUTF8MB4(ctx, mc)
+	utf8mb4, stop, err := readMySQLSession(ctx, mc)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("read the session charset: %w", err)
+		return nil, fmt.Errorf("read the session: %w", err)
 	}
-	return &mysqlConn{mysqlDriverConn: mc, prepares: !utf8mb4}, nil
+	return &mysqlConn{mysqlDriverConn: mc, prepares: !utf8mb4, stopper: c.stopper, stop: stop}, nil
 }
 
-// isUTF8MB4 reports whether the server reads the session's statements, and
-// the literals in them, as utf8mb4.
-func isUTF8MB4(ctx context.Context, conn driver.QueryerContext) (bool, error) {
-	rows, err := conn.QueryContext(ctx, "SELECT @@character_set_client = 'utf8mb4' AND @@character_set_connection = 'utf8mb4'", nil)
+// mysqlSessionQuery asks in one round trip whether the server reads the
+// session's statements, and the literals in them, as utf8mb4, and for the
+// statement that stops whatever the session runs.
+//
+// Session ids are counted per server, and one address can lead to several
+// servers, so that statement names the server too. On any other it asks for
+// session 0, which no server has.
+const mysqlSessionQuery = `SELECT @@character_set_client = 'utf8mb4' AND @@character_set_connection = 'utf8mb4',
+	CONCAT('KILL QUERY IF(@@hostname = ', QUOTE(@@hostname), ', ', CONNECTION_ID(), ', 0)')`
+
+func readMySQLSession(ctx context.Context, conn driver.QueryerContext) (utf8mb4 bool, stop string, err error) {
+	rows, err := conn.QueryContext(ctx, mysqlSessionQuery, nil)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer rows.Close()
-	answer := make([]driver.Value, 1)
+	answer := make([]driver.Value, 2)
 	if err := rows.Next(answer); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return answer[0] == int64(1), nil
+	text, ok := answer[1].([]byte)
+	if !ok {
+		return false, "", fmt.Errorf("the statement that stops the session is a %T", answer[1])
+	}
+	return answer[0] == int64(1), string(text), nil
 }
 
 // mysqlDriverConn is every interface the driver's connection implements and
@@ -129,6 +172,55 @@ type mysqlConn struct {
 	use connUse
 	// prepares has database/sql prepare each statement with arguments.
 	prepares bool
+	// stop is the statement that stops what this session runs, sent through
+	// stopper.
+	stop    string
+	stopper *sql.DB
+}
+
+// mysqlStopWait bounds the request to stop a statement, the wait for the
+// connection it is sent on included.
+const mysqlStopWait = 5 * time.Second
+
+// mysqlNoSuchSession is the answer for a session that has ended.
+const mysqlNoSuchSession = 1094
+
+// stopCanceled stops on the server the statement that ctx canceled. The driver
+// only closes the connection. The server notices that once it has rows to
+// send, so until then the statement keeps its CPU and its locks, and a write
+// runs to its end and commits.
+//
+// It is called where a statement failed or its result closed. The driver has
+// closed the connection by then if it was the cancel that ended it, so a
+// session that can still be used is never named. The caller does not wait.
+func (c *mysqlConn) stopCanceled(ctx context.Context) {
+	if ctx.Err() == nil || c.IsValid() {
+		return
+	}
+	engine.GoSafe("db-mysql-stop-statement", func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mysqlStopWait)
+		defer cancel()
+		_, err := c.stopper.ExecContext(ctx, c.stop)
+		var myErr *mysql.MySQLError
+		if err == nil || (errors.As(err, &myErr) && myErr.Number == mysqlNoSuchSession) {
+			return
+		}
+		slog.WarnContext(ctx, "a canceled statement may still run on the database server", "err", err)
+	})
+}
+
+// result counts rows as open on c, and stops the statement behind them when
+// ctx cancels it.
+func (c *mysqlConn) result(ctx context.Context, rows driver.Rows, err error) (driver.Rows, error) {
+	if err != nil {
+		c.stopCanceled(ctx)
+		return rows, err
+	}
+	rows, err = c.use.result(rows, nil)
+	if counted, ok := rows.(*countedRows); ok {
+		counted.conn, counted.ctx = c, ctx
+	}
+	return rows, err
 }
 
 func (c *mysqlConn) idle() bool { return c.use.open.Load() == 0 && c.IsValid() }
@@ -146,14 +238,19 @@ func (c *mysqlConn) QueryContext(ctx context.Context, query string, args []drive
 	if c.prepares && len(args) > 0 {
 		return nil, driver.ErrSkip
 	}
-	return c.use.result(c.mysqlDriverConn.QueryContext(ctx, query, bytesAsText(args)))
+	rows, err := c.mysqlDriverConn.QueryContext(ctx, query, bytesAsText(args))
+	return c.result(ctx, rows, err)
 }
 
 func (c *mysqlConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if c.prepares && len(args) > 0 {
 		return nil, driver.ErrSkip
 	}
-	return c.mysqlDriverConn.ExecContext(ctx, query, bytesAsText(args))
+	res, err := c.mysqlDriverConn.ExecContext(ctx, query, bytesAsText(args))
+	if err != nil {
+		c.stopCanceled(ctx)
+	}
+	return res, err
 }
 
 // bytesAsText has the driver write a []byte as a plain string, as a prepared
@@ -170,6 +267,9 @@ func bytesAsText(args []driver.NamedValue) []driver.NamedValue {
 
 func (c *mysqlConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
 	stmt, err := c.mysqlDriverConn.PrepareContext(ctx, query)
+	if err != nil {
+		c.stopCanceled(ctx)
+	}
 	return c.counted(stmt), err
 }
 
@@ -180,7 +280,7 @@ func (c *mysqlConn) Prepare(query string) (driver.Stmt, error) {
 
 func (c *mysqlConn) counted(stmt driver.Stmt) driver.Stmt {
 	if s, ok := stmt.(mysqlDriverStmt); ok {
-		return &mysqlStmt{mysqlDriverStmt: s, use: &c.use}
+		return &mysqlStmt{mysqlDriverStmt: s, conn: c}
 	}
 	return stmt
 }
@@ -211,9 +311,18 @@ type mysqlDriverStmt interface {
 
 type mysqlStmt struct {
 	mysqlDriverStmt
-	use *connUse
+	conn *mysqlConn
 }
 
 func (s *mysqlStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	return s.use.result(s.mysqlDriverStmt.QueryContext(ctx, args))
+	rows, err := s.mysqlDriverStmt.QueryContext(ctx, args)
+	return s.conn.result(ctx, rows, err)
+}
+
+func (s *mysqlStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	res, err := s.mysqlDriverStmt.ExecContext(ctx, args)
+	if err != nil {
+		s.conn.stopCanceled(ctx)
+	}
+	return res, err
 }

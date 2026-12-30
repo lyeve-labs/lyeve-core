@@ -63,13 +63,16 @@ func (r *oneRow) Next(dest []driver.Value) error {
 	}
 	r.read = true
 	dest[0] = int64(1)
+	if len(dest) > 1 {
+		dest[1] = []byte("KILL QUERY 0")
+	}
 	return nil
 }
 
 func TestMySQLConn_CountsAResultUntilItIsClosed(t *testing.T) {
 	for name, skipText := range map[string]bool{"text": false, "prepared": true} {
 		t.Run(name, func(t *testing.T) {
-			pool := sql.OpenDB(mysqlConnector{quietConn{skipText: skipText}})
+			pool := sql.OpenDB(newMySQLConnector(quietConn{skipText: skipText}))
 			defer pool.Close()
 			ctx := context.Background()
 			conn, err := pool.Conn(ctx)
