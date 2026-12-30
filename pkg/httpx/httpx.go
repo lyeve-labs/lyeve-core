@@ -490,6 +490,7 @@ func callerErrorStatus(err error) (int, bool) {
 		case 1048, // column cannot be null
 			1264, // out of range value
 			1265, // data truncated for column
+			1292, // text that is no date, or no number where one is compared
 			1366, // incorrect value for column
 			1406, // data too long for column
 			1451, // cannot delete, a child row references this
@@ -509,14 +510,17 @@ func callerErrorStatus(err error) (int, bool) {
 		case 2601, 2627, // duplicate key in index, unique constraint violated
 			1505: // CREATE UNIQUE INDEX found duplicate values already in the table
 			return http.StatusConflict, true
-		case 245, // conversion failed
+		case 241, // text that is no date converted to one
+			242,  // text that names a date out of range converted to a DATETIME
+			245,  // conversion failed
 			515,  // cannot insert NULL
 			547,  // foreign key or check constraint violated
 			1946, // index entry exceeds the nonclustered key's byte limit
 			2628, // string or binary data would be truncated
 			8114, // error converting data type
 			8115, // arithmetic overflow on conversion
-			8152: // string or binary data would be truncated (legacy)
+			8152, // string or binary data would be truncated (legacy)
+			8169: // text that is no id converted to a UNIQUEIDENTIFIER
 			return http.StatusUnprocessableEntity, true
 		}
 	}
