@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The audit entry of a refused sign-in names no actor. Before, a refusal from a browser that still held somebody's session named that person as the one who tried.
 - Restoring a revision runs the `after_response` subscribers, as an update does. A subscriber that removes a field from an answer now removes it from the restored entry too.
 - Through the rate limit release this engine pins: a sign-in that another rate limit refuses no longer uses up one of the five sign-in attempts an address has every fifteen minutes. Before, a burst of sign-ins faster than the engine's own limit of five a second could lock an address out for minutes, correct passwords included.
 - Through the same release: the sign-in limit, the global limit and custom rate limit rules count an IPv6 address by its /64, as the engine does. Before, one machine could start five new password guesses by moving to another address in its /64. Clients that share a /64 now share one allowance, so raise a custom rule that was set for a single device. The separate limits on magic links and password resets are unchanged.

@@ -135,9 +135,12 @@ func (h *AuthHandler) recordSignIn(ctx context.Context, a *signInAttempt, ip, us
 		ctx = core.WithTenantID(ctx, a.tenant)
 	}
 	// The password proved who is acting, so the account is the actor. A
-	// refused attempt proved nothing and has none.
+	// refused attempt proved nothing and has none, and a session the request
+	// arrived with is not who made it.
+	var actor *core.AuthClaims
 	if action != auditActionSignInRefused {
-		ctx = context.WithValue(ctx, core.ClaimsKey, &core.AuthClaims{UserID: resourceID, TenantID: a.tenant})
+		actor = &core.AuthClaims{UserID: resourceID, TenantID: a.tenant}
 	}
+	ctx = context.WithValue(ctx, core.ClaimsKey, actor)
 	compliance.RecordAuditWithState(ctx, h.host, action, "user", resourceID, ip, userAgent, nil, after)
 }
