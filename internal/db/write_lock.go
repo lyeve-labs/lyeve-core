@@ -81,17 +81,13 @@ func afterCommit(ctx context.Context, fn func(context.Context)) {
 //     the same way, in the engine's own database whichever one the
 //     connection has switched to.
 //   - MySQL has no transaction-scoped lock, so GET_LOCK is held by the session
-//     and released after the transaction ends, on a context of its own. A
-//     release that fails discards the connection, because a pooled session
+//     and released right after the transaction ends, on a context of its own.
+//     A release that fails discards the connection, because a pooled session
 //     keeps its locks.
 //
 // What fn queues with core.AfterCommit runs once the write has let go of its
-// connection, so a query there does not hold one connection while it waits
-// for another. MySQL is the exception, because the session is what holds the
-// lock: it keeps both until that work is over. A query of that work outside a
-// request, or on a detached context, then takes a second connection. As many
-// such writes at once as the pool has connections wait for each other there,
-// so that query needs a deadline of its own.
+// lock and its connection, so the write itself holds neither while a query
+// there waits for a connection, and the next writer of key may already be in.
 //
 // fn's error rolls the transaction back and is returned as it is. fn must not
 // open a transaction of its own: Begin answers ErrNestedWriteLock.
@@ -152,13 +148,15 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 	name := writeLockName(dbName, key)
 	locked := key != ""
 
+	unlock := func() {}
 	if locked && engine == "mysql" {
 		if err := mysqlGetLock(ctx, conn, name); err != nil {
 			return fmt.Errorf("%s: %w", label, err)
 		}
-		// Registered before the transaction's rollback, so it runs after it.
-		defer mysqlReleaseLock(ctx, conn, name)
+		unlock = sync.OnceFunc(func() { mysqlReleaseLock(ctx, conn, name) })
 	}
+	// Registered before the transaction's rollback, so it runs after it.
+	defer unlock()
 
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -195,13 +193,11 @@ func runWriteTx(ctx context.Context, pool DB, key string, fn func(context.Contex
 		return fmt.Errorf("%s: commit: %w", label, err)
 	}
 	committed = true
-	// What runs after the commit may query, so the write lets go of its
-	// connection first: a pooled one goes back, and the request's can be
-	// borrowed. On MySQL the session still holds the lock, so a locked write
-	// keeps it until that work is over.
-	if !locked || engine != "mysql" {
-		letGo()
-	}
+	// What runs after the commit may query or take the same lock, so the write
+	// lets go of both first: a pooled connection goes back, and the request's
+	// can be borrowed.
+	unlock()
+	letGo()
 	runCommitted(ctx)
 	return nil
 }

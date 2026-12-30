@@ -36,3 +36,31 @@ func TestBindContentValue_DatetimeTextIsUTC(t *testing.T) {
 		t.Errorf("a text field was bound as a time: %v", got)
 	}
 }
+
+// A date is the day as written on every dialect. Bound as text with an
+// offset, MySQL would move it into the session's zone before it takes the day.
+func TestBindContentValue_DateIsTheDayAsWritten(t *testing.T) {
+	f := domain.SchemaField{Name: "on", FieldType: "date"}
+	for in, want := range map[any]any{
+		time.Date(2026, 12, 14, 1, 0, 0, 0, time.FixedZone("", 7200)): "2026-12-14",
+		"2026-12-14":                       "2026-12-14",
+		"2026-12-14T01:00:00+02:00":        "2026-12-14",
+		"2026-12-14T23:30:00.123456-05:00": "2026-12-14",
+		"2026-12-14 01:00:00+02:00":        "2026-12-14",
+		"2026-12-14T01:00+02:00":           "2026-12-14",
+		"2026-12-14T01:00:00Z":             "2026-12-14",
+		"2026-12-14 09:00":                 "2026-12-14",
+		// What is no date is left for the database to refuse.
+		"2026-12-14 or so": "2026-12-14 or so",
+		"2026-13-14":       "2026-13-14",
+		"soon":             "soon",
+	} {
+		got, err := bindContentValue(f, in)
+		if err != nil {
+			t.Fatalf("bind %v: %v", in, err)
+		}
+		if got != want {
+			t.Errorf("bind %v = %v, want %v", in, got, want)
+		}
+	}
+}

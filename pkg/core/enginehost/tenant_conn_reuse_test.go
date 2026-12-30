@@ -430,12 +430,19 @@ func TestAcquireTenantConn_DoesNotWaitForAStatementInProgress(t *testing.T) {
 		rig.serve(bg, func(ctx context.Context) {
 			locker, err := rig.pool.Begin(bg)
 			require.NoError(t, err)
+			// A failed assertion leaves here with both transactions open, and
+			// the end of the request waits for the one on its connection.
+			defer func() { _ = locker.Rollback() }()
 			_, err = locker.ExecContext(bg, `UPDATE reuse_probe SET v = v`)
 			require.NoError(t, err)
 
 			tx, err := rig.pool.Begin(ctx)
 			require.NoError(t, err)
 			blocked := make(chan error, 1)
+			defer func() {
+				_ = locker.Rollback()
+				_ = tx.Rollback()
+			}()
 			go func() {
 				_, err := tx.ExecContext(ctx, `UPDATE reuse_probe SET v = v`)
 				blocked <- err
@@ -692,8 +699,7 @@ func TestAcquireTenantConn_LendsAConnectionItTook(t *testing.T) {
 }
 
 // What a serialized write runs after its commit borrows the connection the
-// write ran on. On MySQL the write's lock is still on that session then, so
-// it is not lent.
+// write ran on, which holds the write's lock no more.
 func TestAcquireTenantConn_AfterASerializedWriteCommits(t *testing.T) {
 	onEachDialect(t, func(t *testing.T, rig *reuseRig) {
 		rig.serve(context.Background(), func(ctx context.Context) {
@@ -705,16 +711,7 @@ func TestAcquireTenantConn_AfterASerializedWriteCommits(t *testing.T) {
 					tctx, release, err := rig.host.AcquireTenantConn(ctx, reuseTenant)
 					require.NoError(t, err)
 					defer release()
-					if rig.pool.Engine() != "mysql" {
-						assert.Equal(t, own, rig.mustSession(t, tctx))
-						return
-					}
-					assert.NotEqual(t, own, rig.mustSession(t, tctx))
-					row, err := rig.pool.QueryRow(ctx, `SELECT COUNT(*) FROM performance_schema.metadata_locks WHERE object_type = 'USER LEVEL LOCK' AND object_schema IS NULL AND owner_thread_id = PS_CURRENT_THREAD_ID()`)
-					require.NoError(t, err)
-					var held int
-					require.NoError(t, row.Scan(&held))
-					assert.Equal(t, 1, held, "the lock came off before what runs after the commit")
+					assert.Equal(t, own, rig.mustSession(t, tctx))
 				})
 				return nil
 			})

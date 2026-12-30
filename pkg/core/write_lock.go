@@ -11,14 +11,12 @@ import (
 // limit both pass, and a count read under the lock cannot.
 //
 // fn runs inside one transaction on one connection, and the lock lasts until
-// that transaction commits or rolls back. On MySQL the lock belongs to the
-// session, so it lasts until the work queued with AfterCommit is over. Every
-// query fn makes through Querier with the context it is handed runs in that
-// transaction, so a store needs no change to take part. fn must not open a
-// transaction of its own, and a Begin inside it is refused. fn's error rolls
-// everything back and is returned as it is. A lock that cannot be had in time
-// wraps ErrServiceUnavailable, which httpx.StatusFor and httpx.StoreStatusFor
-// both answer as 503.
+// that transaction commits or rolls back. Every query fn makes through Querier
+// with the context it is handed runs in that transaction, so a store needs no
+// change to take part. fn must not open a transaction of its own, and a Begin
+// inside it is refused. fn's error rolls everything back and is returned as it
+// is. A lock that cannot be had in time wraps ErrServiceUnavailable, which
+// httpx.StatusFor and httpx.StoreStatusFor both answer as 503.
 //
 // Only Querier with the context fn is handed reaches the transaction. These
 // run outside the lock, on connections of their own, and see nothing fn has
@@ -108,11 +106,10 @@ func WithCommitHooks(ctx context.Context) (txCtx context.Context, run func(conte
 // as before.
 //
 // fn is handed the context the serialized write started with, which carries
-// no transaction, so what it queries commits on its own. Outside a request, or
-// on a detached context, give such a query a deadline. It takes a pooled
-// connection there, and on MySQL a serialized write keeps the one it ran on
-// until fn returns, so as many such writes at once as the pool has connections
-// wait for each other.
+// no transaction, so what it queries commits on its own. The write has let go
+// of its lock and its connection by then. Outside a request, or on a detached
+// context, give such a query a deadline, because the wait for a pooled
+// connection has no bound of its own there.
 func AfterCommit(ctx context.Context, fn func(context.Context)) {
 	hooks, _ := ctx.Value(afterCommitKey{}).(*commitHooks)
 	if hooks == nil {

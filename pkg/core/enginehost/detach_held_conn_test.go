@@ -239,10 +239,7 @@ func TestDetachOnHeldConn_UnreleasedEndsWithTheRequest(t *testing.T) {
 
 // Writes that commit together, as many as the pool has connections, each
 // record something once committed. The write has given up its connection by
-// then, or lends it when a request holds it. A locked write on MySQL keeps
-// its session until that work is over, because the session holds the lock. No
-// connection comes free there until a record has met its own deadline, and
-// every write stands.
+// then, or lends it when a request holds it, so every record lands.
 func TestDetachOnHeldConn_AfterAPoolOfWritesCommits(t *testing.T) {
 	onEachDialect(t, func(t *testing.T, rig *reuseRig) {
 		rig.createProbe(t)
@@ -299,17 +296,6 @@ func TestDetachOnHeldConn_AfterAPoolOfWritesCommits(t *testing.T) {
 					wg.Wait()
 					assert.Equal(t, reusePoolSize, rig.count(t, "write"))
 					rig.requirePoolFree(t)
-					if kind == "lock" && rig.pool.Engine() == "mysql" {
-						waitedOut := 0
-						for _, err := range recorded {
-							if err != nil {
-								require.ErrorIs(t, err, context.DeadlineExceeded)
-								waitedOut++
-							}
-						}
-						assert.Positive(t, waitedOut, "a locked write gave up its session before its queued work was over")
-						return
-					}
 					for _, err := range recorded {
 						require.NoError(t, err)
 					}
@@ -317,6 +303,37 @@ func TestDetachOnHeldConn_AfterAPoolOfWritesCommits(t *testing.T) {
 				})
 			}
 		}
+	})
+}
+
+// The next writer of a key gets in as soon as the write commits, so work the
+// write queued may take the same lock.
+func TestSerializeWrite_QueuedWorkFindsTheLockFree(t *testing.T) {
+	onEachDialect(t, func(t *testing.T, rig *reuseRig) {
+		rig.createProbe(t)
+		write := func(ctx context.Context, v string, after func(context.Context)) error {
+			return db.SerializeWrite(ctx, rig.pool, "queued-work", func(ctx context.Context) error {
+				core.AfterCommit(ctx, after)
+				_, err := rig.pool.Exec(ctx, `INSERT INTO reuse_probe (v) VALUES ('`+v+`')`)
+				return err
+			})
+		}
+		callers := map[string]func(context.Context, func(context.Context)){
+			"request":    rig.serve,
+			"no session": func(ctx context.Context, fn func(context.Context)) { fn(ctx) },
+		}
+		for caller, run := range callers {
+			run(context.Background(), func(ctx context.Context) {
+				require.NoError(t, write(ctx, "first", func(context.Context) {
+					// Another caller's write, on a session of its own.
+					other, stop := context.WithTimeout(context.Background(), 3*time.Second)
+					defer stop()
+					assert.NoError(t, write(other, "second", func(context.Context) {}), caller)
+				}), caller)
+			})
+		}
+		assert.Equal(t, len(callers), rig.count(t, "second"))
+		rig.requirePoolFree(t)
 	})
 }
 

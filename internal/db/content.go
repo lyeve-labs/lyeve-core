@@ -1980,6 +1980,32 @@ func ParseContentTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// writtenClockLayouts are the forms of the time of day a date may be sent
+// with, after its T or its space.
+var writtenClockLayouts = []string{"15:04:05Z07:00", "15:04:05", "15:04Z07:00", "15:04"}
+
+// writtenDay is the calendar day a caller wrote for a date, without the time
+// and the offset it may carry. PostgreSQL and SQL Server take that day from
+// the text by themselves. MySQL moves a value with an offset into the
+// session's zone first, so near midnight it would store the day before or
+// after. Text that is no date is returned as it came, for the database to
+// refuse.
+func writtenDay(s string) string {
+	if len(s) <= len(time.DateOnly) {
+		return s
+	}
+	day, clock := s[:len(time.DateOnly)], s[len(time.DateOnly):]
+	if _, err := time.Parse(time.DateOnly, day); err != nil || (clock[0] != 'T' && clock[0] != ' ') {
+		return s
+	}
+	for _, layout := range writtenClockLayouts {
+		if _, err := time.Parse(layout, clock[1:]); err == nil {
+			return day
+		}
+	}
+	return s
+}
+
 // normalizeContentTime rewrites a stored datetime into contentTimeLayout. A
 // value in no known form is returned as it came, since dropping it would lose
 // data the caller can still read.
@@ -2297,6 +2323,14 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 			return t, nil
 		}
 		return v, nil
+	}
+	if f.FieldType == "date" {
+		switch d := v.(type) {
+		case string:
+			return writtenDay(d), nil
+		case time.Time:
+			return d.Format(time.DateOnly), nil
+		}
 	}
 	switch v.(type) {
 	case map[string]any, []any:
