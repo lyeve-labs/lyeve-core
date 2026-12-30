@@ -81,9 +81,21 @@ func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 // The status write has committed before the event fires, so a read failure
 // around it is logged and the answer is still 204. A caller whose reach is
 // narrowed changes nothing until the row is read and found in it.
+//
+// The event's row before comes from the database, because the item cache can
+// hold it from before another replica's write. Its status is the one the write
+// replaced, which another call can have set since that read. The row after is
+// the row as it reads once the write is done, so a later change that landed in
+// between shows there, and the last event names the status the entry has.
 func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schemaName string, id uuid.UUID, reach core.RowReach, status, failure string) {
 	var before map[string]any
-	existing, err := h.reachedRow(r, schemaName, id, reach)
+	var existing *domain.Content
+	var err error
+	if reach.All {
+		existing, err = h.store.GetCurrent(r.Context(), schemaName, id)
+	} else {
+		existing, err = h.reachedRow(r, schemaName, id, reach)
+	}
 	if err != nil && !reach.All {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), failure)
 		return
@@ -91,9 +103,13 @@ func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schem
 	if err == nil && existing != nil {
 		before = existing.Data
 	}
-	if err := h.store.SetStatus(r.Context(), schemaName, id, status); err != nil {
+	replaced, err := h.store.SetStatus(r.Context(), schemaName, id, status)
+	if err != nil {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), failure)
 		return
+	}
+	if before != nil {
+		before[core.ContentStatusKey] = replaced
 	}
 	if after, err := h.store.GetByID(r.Context(), schemaName, id); err == nil && after != nil {
 		h.publishAfter(r, core.AfterUpdate, schemaName, id.String(), before, after.Data)

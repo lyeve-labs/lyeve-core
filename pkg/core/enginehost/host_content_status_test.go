@@ -3,14 +3,18 @@ package enginehost
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lyeve-labs/lyeve-core/internal/cache"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
+	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/hooks"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/internal/testsupply/schemaengine"
@@ -148,6 +152,91 @@ func TestEngineHost_SetContentStatusNamesTheActor(t *testing.T) {
 
 			assert.Equal(t, []string{"", owner}, actors)
 			assert.Equal(t, []string{"", core.ActorKindAdminToken}, kinds)
+		})
+	}
+}
+
+// Another replica can hold the row in its cache from before a status change
+// made here, and two plugins can move one row at once. The event names the
+// status its own write replaced either way.
+func TestEngineHost_SetContentStatusNamesTheStatusItReplaced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	for _, name := range []string{"postgres", "mysql", "mssql"} {
+		t.Run(name, func(t *testing.T) {
+			if !testdb.ShouldTest(name) {
+				t.Skipf("CI_DIALECT != %s", name)
+			}
+			var pool db.DB
+			switch name {
+			case "mysql":
+				pool = testdb.MySQL(t)
+			case "mssql":
+				pool = testdb.MSSQL(t)
+			default:
+				pool = testdb.Postgres(t)
+			}
+			ctx := context.Background()
+			h := NewHost(pool, pool.SQLDB(), nil, hooks.NewRegistry(), "test").(*engineHost)
+			engine := schemaengine.New(h)
+			h.RegisterSchemaEngine(engine)
+			const schema = "replaced_posts"
+			def, err := json.Marshal(core.Schema{
+				Name:             schema,
+				WithDraftPublish: true,
+				Fields:           []core.SchemaField{{Name: "title", FieldType: "text"}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, engine.Apply(ctx, schema, def))
+			elsewhere := db.NewContentStore(pool, core.LazySchemaSource(h.SchemaSource))
+			h.WithContentStore(db.NewContentStoreWithCache(pool, core.LazySchemaSource(h.SchemaSource),
+				cache.NewMemory[string, *domain.Content](100, 0), cache.NewMemory[string, []*domain.Content](100, 0)))
+
+			var mu sync.Mutex
+			replaced := map[any]int{}
+			var title any
+			sub := h.Hooks().Subscribe(schema, core.AfterUpdate, func(_ context.Context, e core.Event) error {
+				mu.Lock()
+				defer mu.Unlock()
+				replaced[e.OldData[core.ContentStatusKey]]++
+				title = e.OldData["title"]
+				return nil
+			})
+			defer sub.Unsubscribe()
+
+			id := uuid.New()
+			require.NoError(t, h.UpsertContent(ctx, schema, id, map[string]any{"title": "launch", core.ContentStatusKey: core.ContentStatusPublished}))
+			_, err = h.contentStore.GetByID(ctx, schema, id)
+			require.NoError(t, err)
+			_, err = elsewhere.SetStatus(ctx, schema, id, core.ContentStatusDraft)
+			require.NoError(t, err)
+			_, err = elsewhere.Update(ctx, schema, id, map[string]any{"title": "relaunch"}, time.Time{})
+			require.NoError(t, err)
+			clear(replaced)
+			require.NoError(t, h.SetContentStatus(ctx, schema, id, core.ContentStatusArchived))
+			require.Equal(t, map[any]int{core.ContentStatusDraft: 1}, replaced, "the cached row was published")
+			require.Equal(t, "relaunch", title)
+
+			// Each status written is replaced once, except the last one.
+			clear(replaced)
+			const each = 20
+			var wg sync.WaitGroup
+			for _, status := range []string{core.ContentStatusPublished, core.ContentStatusDraft} {
+				for range 2 {
+					wg.Go(func() {
+						for range each {
+							assert.NoError(t, h.SetContentStatus(ctx, schema, id, status))
+						}
+					})
+				}
+			}
+			wg.Wait()
+			last, err := h.contentStore.GetCurrent(ctx, schema, id)
+			require.NoError(t, err)
+			want := map[any]int{core.ContentStatusArchived: 1, core.ContentStatusPublished: 2 * each, core.ContentStatusDraft: 2 * each}
+			want[last.Data[core.ContentStatusKey]]--
+			assert.Equal(t, want, replaced)
 		})
 	}
 }

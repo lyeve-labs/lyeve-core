@@ -283,13 +283,15 @@ func (h *engineHost) SetContentStatus(ctx context.Context, schemaName string, id
 	if h.contentStore == nil {
 		return fmt.Errorf("content writer not wired")
 	}
-	before, err := h.contentStore.GetByID(ctx, schemaName, id)
+	before, err := h.contentStore.GetCurrent(ctx, schemaName, id)
 	if err != nil {
 		return contentWriterErr(err, schemaName)
 	}
-	if err := h.contentStore.SetStatus(ctx, schemaName, id, status); err != nil {
+	replaced, err := h.contentStore.SetStatus(ctx, schemaName, id, status)
+	if err != nil {
 		return contentWriterErr(err, schemaName)
 	}
+	before.Data[core.ContentStatusKey] = replaced
 	after, err := h.contentStore.GetByID(ctx, schemaName, id)
 	if err != nil {
 		return contentWriterErr(err, schemaName)
@@ -311,7 +313,7 @@ func (h *engineHost) ProjectContentStatus(ctx context.Context, schemaName string
 	if h.contentStore == nil {
 		return fmt.Errorf("content writer not wired")
 	}
-	if err := h.contentStore.SetStatus(ctx, schemaName, id, status); err != nil {
+	if _, err := h.contentStore.SetStatus(ctx, schemaName, id, status); err != nil {
 		return contentWriterErr(err, schemaName)
 	}
 	return nil
