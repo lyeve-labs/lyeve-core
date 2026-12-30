@@ -228,12 +228,17 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 // request runs every eraser again and finishes the erasure. Complete is also
 // false when another account holds one of the subject's addresses: rows under
 // it are kept, because they cannot be told apart from that account's data.
+//
+// Warnings says what an eraser left for a person to check, such as rows whose
+// owner it could not read. One alone does not make Complete false, because
+// the erasure cannot tell whose rows those are.
 type EraseResponse struct {
 	Identifier string   `json:"identifier"`
 	TotalRows  int64    `json:"total_rows"`
 	Complete   bool     `json:"complete"`
 	Failed     []string `json:"failed,omitempty"`
 	Errors     []string `json:"errors"`
+	Warnings   []string `json:"warnings,omitempty"`
 	// Holds names the active legal holds that stopped the erasure. Non-empty
 	// means nothing was erased: a zero row count on its own reads as "there
 	// was nothing to erase", which is the opposite of what happened.
@@ -312,6 +317,7 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		"rows", result.Rows,
 		"failed", result.Failed,
 		"shared", result.Shared,
+		"warnings", len(result.Warnings),
 	)
 	if refusal != "" {
 		httpx.ErrorReq(w, r, status, refusal)
@@ -323,6 +329,7 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		TotalRows:  result.Rows,
 		Complete:   complete,
 		Holds:      result.Holds,
+		Warnings:   result.Warnings,
 	}
 	if err != nil {
 		// A partial erasure must not read as a finished one, to a caller

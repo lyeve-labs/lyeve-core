@@ -1043,6 +1043,13 @@ body (json, newline):
                     "total_rows": {
                       "description": "Rows erased or anonymized",
                       "type": "integer"
+                    },
+                    "warnings": {
+                      "description": "What a person has to check by hand, such as rows whose owner could not be read. One alone does not make complete false",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -1092,6 +1099,13 @@ body (json, newline):
                     "total_rows": {
                       "description": "Rows erased or anonymized",
                       "type": "integer"
+                    },
+                    "warnings": {
+                      "description": "What a person has to check by hand, such as rows whose owner could not be read. One alone does not make complete false",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
