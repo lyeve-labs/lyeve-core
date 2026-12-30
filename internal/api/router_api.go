@@ -194,12 +194,13 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// Request capture: records full request/response for debugging.
 		// Positioned after tenant/auth middleware so the captured entry
 		// includes the resolved TenantID. The bodies of a route that declared
-		// them sensitive stay out of it. The lookup asks the outer router,
-		// which knows every pattern under this prefix.
+		// them sensitive stay out of it, and so do those of a request that
+		// matches no route. The lookup asks the outer router, which knows
+		// every pattern under this prefix.
 		// Debug mode, after it: X-Debug header gated behind super admin.
 		// Replaces response body with timing breakdown report.
 		chain.mws = append(chain.mws,
-			apimw.RequestCaptureWithPolicy(o.requestCapture, sensitiveRoutes(root, o.declaredRouteSets()), o.capturePolicy),
+			apimw.RequestCaptureWithPolicy(o.requestCapture, captureWithholds(root, o.declaredRouteSets()), o.capturePolicy),
 			debug.Handler(cfg.DebugTracer, debug.SuperAdminFromClaims()))
 		chain.mws = append(chain.mws, o.admission...)
 		// A session the engine has ended reaches the plugin middleware with

@@ -125,7 +125,76 @@ func TestSensitiveRoute_BodiesStayOutOfTheCapture(t *testing.T) {
 	}
 }
 
-// With no route declaring anything, the capture pays for no pattern lookup.
+// A body sent one slash, one letter or one method off a route that takes a
+// secret carries that secret, so a request no route matches is captured
+// without its bodies, whatever the routes beside it declare.
+func TestRequestCapture_UnmatchedRequestKeepsNoBodies(t *testing.T) {
+	undeclared := func(prefix string) []plugin.PluginRoutes {
+		sets := sensitiveProbeRoutes(prefix)
+		for i := range sets[0].Routes {
+			sets[0].Routes[i].Sensitive = false
+		}
+		return sets
+	}
+	for _, rt := range []struct {
+		name, prefix string
+		build        func(opts ...RouterOption) (http.Handler, error)
+	}{
+		{"admin", "/api/admin", func(opts ...RouterOption) (http.Handler, error) {
+			return NewAdminRouter(&fakeDB{engine: "postgres"}, testConfig(), opts...)
+		}},
+		{"api", "/api/v1", func(opts ...RouterOption) (http.Handler, error) {
+			return NewAPIRouter(&fakeDB{engine: "postgres"}, testConfig(), nil, opts...)
+		}},
+	} {
+		for name, routes := range map[string][]plugin.PluginRoutes{
+			"declared": sensitiveProbeRoutes(rt.prefix), "nothing declared": undeclared(rt.prefix),
+		} {
+			t.Run(rt.name+"/"+name, func(t *testing.T) {
+				sink := &memorySink{}
+				h, err := rt.build(WithLifetime(testLifetime(t)), WithPluginRoutes(routes), WithRequestCapture(sink))
+				require.NoError(t, err)
+				for _, c := range []struct {
+					name, method, path string
+					status             int
+					stored             bool
+				}{
+					{"trailing slash", http.MethodPost, "/widgets/7/secret/", http.StatusNotFound, false},
+					{"mistyped", http.MethodPost, "/widgets/7/sercet", http.StatusNotFound, false},
+					{"another method", http.MethodPut, "/widgets/7/secret", http.StatusMethodNotAllowed, false},
+					{"matched", http.MethodPost, "/widgets/7", http.StatusUnauthorized, true},
+				} {
+					req := httptest.NewRequest(c.method, rt.prefix+c.path, strings.NewReader(`{"dsn":"postgres://u:hunter2@h/db"}`))
+					req.Header.Set("Content-Type", "application/json")
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, req)
+					require.Equal(t, c.status, rec.Code, c.name)
+					require.Equal(t, c.stored, sink.bodiesStored(t, rt.prefix+c.path), c.name)
+				}
+			})
+		}
+	}
+}
+
+// A path a plugin claims is served without a route of the engine's. It is not
+// a mistake, so its bodies are captured like those of any served request.
+func TestRequestCapture_ClaimedPathKeepsItsBodies(t *testing.T) {
+	sink := &memorySink{}
+	h, err := NewAPIRouter(&fakeDB{engine: "postgres"}, testConfig(), nil,
+		WithLifetime(testLifetime(t)), WithRequestCapture(sink),
+		WithCustomRoutes(tenantPaths{"/hooks/order": core.DefaultTenantSlug, "/api/v1/orders/sync": core.DefaultTenantSlug}))
+	require.NoError(t, err)
+	for _, path := range []string{"/hooks/order", "/api/v1/orders/sync"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"order":7}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, path)
+		require.True(t, sink.bodiesStored(t, path), path)
+	}
+}
+
+// With no route declaring anything, the idempotency slot pays for no lookup.
 func TestSensitiveRoutes_NilWhenNothingIsDeclared(t *testing.T) {
 	routes := sensitiveProbeRoutes("/api/v1")
 	for i := range routes[0].Routes {

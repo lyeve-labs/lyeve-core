@@ -123,8 +123,9 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	}
 	// Request capture: records full request/response for debugging when a
 	// CaptureSink is wired. Positioned after CORS so redirects aren't captured.
-	// The bodies of a route that declared them sensitive stay out of it.
-	r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, sensitiveRoutes(finder, o.declaredRouteSets()), o.capturePolicy))
+	// The bodies of a route that declared them sensitive stay out of it, and so
+	// do those of a request that matches no route.
+	r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, captureWithholds(finder, o.declaredRouteSets()), o.capturePolicy))
 	// Tenant isolation, ahead of the plugin middleware in o.extra.
 	//
 	// Every tenant-aware plugin middleware reads the tenant with

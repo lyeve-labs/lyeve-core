@@ -51,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - With tracing on, text that is not valid UTF-8 no longer loses trace spans. Before, one request with such a path, host or user agent made the collector refuse the whole batch its span was sent in, up to 512 spans, and no sign-in was needed to cause it. The bytes that are not valid are now sent as U+FFFD, on every span the engine or a plugin exports.
 - With tracing on, a request's span keeps its own copy of the `tracestate` header, and none when it is longer than 1 KiB. Before, a padded header was kept whole until the span was exported, about 67 MB for 1,000 requests of 60 KiB.
 - A database query on a connection pool that records no spans no longer ends the span of the request it runs in. Before, that request was exported without its route and its status.
+- Request capture keeps the method, address, headers and status of a request that matches no route, and neither of its bodies. Before, a call to a route that takes a secret, sent with a trailing slash, a typing error or the wrong method, was stored with that secret, where every admin of the tenant could read it. A path a flow serves is captured in full, as before.
 
 ## [0.70.0] - 2026-12-28
 

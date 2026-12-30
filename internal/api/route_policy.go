@@ -48,10 +48,19 @@ func appliedRateLimit(rd plugin.RouteDecl) bool {
 // sensitiveRoutes answers whether the route a request is addressed to
 // declared its bodies sensitive. The pattern comes from the routing tree
 // rather than from the request, so a request a middleware refuses before
-// routing is judged by the route it named, and its body stays out of the
-// capture as the route asked. Nil when no route declares it, so capture pays
-// for no lookup.
+// routing is judged by the route it named. Nil when no route declares it, so
+// the idempotency slot pays for no lookup.
 func sensitiveRoutes(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Request) bool {
+	keys := sensitiveKeys(sets)
+	if len(keys) == 0 {
+		return nil
+	}
+	return routeIn(mux, keys)
+}
+
+// sensitiveKeys is every route that declared its bodies sensitive, as grantKey
+// writes it.
+func sensitiveKeys(sets []plugin.PluginRoutes) map[string]bool {
 	keys := map[string]bool{}
 	for _, pr := range sets {
 		for _, rd := range pr.Routes {
@@ -60,10 +69,25 @@ func sensitiveRoutes(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Req
 			}
 		}
 	}
-	if len(keys) == 0 {
-		return nil
+	return keys
+}
+
+// captureWithholds answers whether request capture keeps the bodies of a
+// request out of its entry: the route declared them sensitive, or no route
+// matches. A path one slash or one letter off a route that takes a secret
+// carries the same secret, and nothing here says which route was meant. A path
+// a plugin serves without a route of the engine's is no mistake and is
+// captured in full.
+func captureWithholds(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Request) bool {
+	sensitive := sensitiveKeys(sets)
+	return func(r *http.Request) bool {
+		pattern := routePatternOf(mux, r)
+		if pattern == "" {
+			_, claimed := r.Context().Value(pathTenantKey{}).(string)
+			return !claimed
+		}
+		return inRoutes(sensitive, r.Method, pattern)
 	}
-	return routeIn(mux, keys)
 }
 
 // markSensitive wraps the idempotency slot's middleware so it meets a request
@@ -87,14 +111,15 @@ func markSensitive(slot func(http.Handler) http.Handler, sensitive func(*http.Re
 func routeIn(mux routeFinder, keys map[string]bool) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		pattern := routePatternOf(mux, r)
-		if pattern == "" {
-			return false
-		}
-		if keys[grantKey(r.Method, pattern)] {
-			return true
-		}
-		return r.Method == http.MethodHead && keys[grantKey(http.MethodGet, pattern)]
+		return pattern != "" && inRoutes(keys, r.Method, pattern)
 	}
+}
+
+// inRoutes reports whether keys holds the route a request for method is
+// served under. A HEAD request is served by the GET route.
+func inRoutes(keys map[string]bool, method, pattern string) bool {
+	return keys[grantKey(method, pattern)] ||
+		method == http.MethodHead && keys[grantKey(http.MethodGet, pattern)]
 }
 
 // declaredRoutes flattens every set into one list, for a reader that asks
