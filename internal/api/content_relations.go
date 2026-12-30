@@ -23,6 +23,9 @@ import (
 // answers 403: the items say which records the hidden field links to.
 func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
+	if !h.runBeforeRequest(w, r, schemaName, "list") {
+		return
+	}
 	reach, ok := h.checkPermission(w, r, schemaName, "read")
 	if !ok {
 		return
@@ -92,6 +95,7 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, item := range items {
 		item.Data = mask(item.Data)
+		h.runAfterResponse(r, f.RelationTo, "list", item.Data)
 	}
 	respond(w, http.StatusOK, map[string]any{"data": items, "total": total})
 }
@@ -101,7 +105,7 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 // Body: {"ids": ["uuid1", "uuid2"]}
 func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")

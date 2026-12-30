@@ -514,6 +514,7 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 
 	for _, item := range results {
 		h.publishAfter(r, core.AfterCreate, schemaName, item.ID.String(), nil, item.Data)
+		h.runAfterResponse(r, schemaName, "create", item.Data)
 		item.Data = mask(item.Data)
 	}
 
