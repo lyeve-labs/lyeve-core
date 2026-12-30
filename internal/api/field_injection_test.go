@@ -33,10 +33,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Stub driver that yields a single row with token_version = 0. The smoke tests
-// route /health through tokenVersionCheck, which always queries the user
-// store (tv=0 is a real version). A nil QueryRow would panic on Scan, so this
-// driver supplies a real *sql.Row that scans to 0.
+// Stub driver that yields one row per account asked for, with token_version = 0.
+// The smoke tests route /health through tokenVersionCheck, which always
+// queries the user store (tv=0 is a real version), so this driver supplies
+// real *sql.Rows that scan to it.
 
 func init() { sql.Register("stubtv", &stubTVDriver{}) }
 
@@ -55,28 +55,34 @@ type stubTVStmt struct{}
 func (s *stubTVStmt) Close() error                                    { return nil }
 func (s *stubTVStmt) NumInput() int                                   { return -1 }
 func (s *stubTVStmt) Exec(args []driver.Value) (driver.Result, error) { return nil, nil }
-func (s *stubTVStmt) Query(args []driver.Value) (driver.Rows, error)  { return &stubTVRows{}, nil }
+func (s *stubTVStmt) Query(args []driver.Value) (driver.Rows, error) {
+	return &stubTVRows{ids: args}, nil
+}
 
-type stubTVRows struct{ done bool }
+type stubTVRows struct{ ids []driver.Value }
 
-func (r *stubTVRows) Columns() []string { return []string{"token_version"} }
+func (r *stubTVRows) Columns() []string { return []string{"id", "token_version"} }
 func (r *stubTVRows) Close() error      { return nil }
 func (r *stubTVRows) Next(dest []driver.Value) error {
-	if r.done {
+	if len(r.ids) == 0 {
 		return io.EOF
 	}
-	r.done = true
-	dest[0] = int64(0)
+	dest[0], dest[1] = r.ids[0], int64(0)
+	r.ids = r.ids[1:]
 	return nil
 }
 
-// newTokenVersionRow returns a *sql.Row that scans to token_version 0.
-func newTokenVersionRow() *sql.Row {
+// newTokenVersionRows returns *sql.Rows that give each account token_version 0.
+func newTokenVersionRows(accounts ...any) *sql.Rows {
 	raw, err := sql.Open("stubtv", "")
 	if err != nil {
 		panic(fmt.Sprintf("stubtv sql.Open: %v", err))
 	}
-	return raw.QueryRowContext(context.Background(), "select token_version")
+	rows, err := raw.QueryContext(context.Background(), "select id, token_version", accounts...)
+	if err != nil {
+		panic(fmt.Sprintf("stubtv query: %v", err))
+	}
+	return rows
 }
 
 // stubPluginStatusProvider returns a canned PluginStatusReport for tests.
@@ -1852,7 +1858,7 @@ func TestAuthHandler_Login_NilMFAStore_FailsOpen(t *testing.T) {
 func TestNewAdminRouter_Smoke(t *testing.T) {
 	// Skip parallel: uses package-level globals
 
-	fdb := &fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}
+	fdb := &fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}
 
 	cfg := &config.Config{
 		JWTSecret:     "test-secret-at-least-32-bytes-long!",
@@ -1890,7 +1896,7 @@ func TestNewAdminRouter_Smoke(t *testing.T) {
 }
 
 func TestNewAPIRouter_Smoke(t *testing.T) {
-	fdb := &fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}
+	fdb := &fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}
 
 	cfg := &config.Config{
 		JWTSecret:     "test-secret-at-least-32-bytes-long!",

@@ -13,7 +13,7 @@ import (
 // only. The index cannot serve it under the admin prefix, because it looks
 // for the profile name after /debug/pprof/ at the start of the path.
 func TestAdminRouter_PprofServesTheGoroutineLeakProfile(t *testing.T) {
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(), WithLifetime(testLifetime(t)))
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(), WithLifetime(testLifetime(t)))
 	require.NoError(t, err)
 	get := func(role string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/admin/debug/pprof/goroutineleak?debug=1", nil)

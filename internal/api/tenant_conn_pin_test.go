@@ -3,11 +3,14 @@ package api
 import (
 	"bufio"
 	"context"
+	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -439,5 +442,203 @@ func TestAPIRouter_ArchivedCheckTakesNoTenantConnection(t *testing.T) {
 
 		assert.Equal(t, http.StatusLocked, rig.post(t, "/api/v1/pin-probe/write", gone), "a write to an archived tenant")
 		assert.Equal(t, int64(1), rig.writes.Load(), "the handler ran for a write to an archived tenant")
+	})
+}
+
+// The session checks of requests that wait on a full pool wait together: they
+// need the connections of maxVersionReads reads between them, where each check
+// used to queue for one of its own and its handler then queued again.
+func TestAPIRouter_WaitingSessionChecksShareTheirConnections(t *testing.T) {
+	pinDialects(t, func(t *testing.T, pool db.DB) {
+		rig := newPinRig(t, pool)
+		const requests = 12
+		var tokens []string
+		for i := range requests {
+			_, tok := rig.session(t, fmt.Sprintf("pin_%c", 'a'+i))
+			tokens = append(tokens, tok)
+		}
+		var held []*sql.Conn
+		for range pinPoolSize {
+			conn, err := pool.SQLDB().Conn(context.Background())
+			require.NoError(t, err)
+			held = append(held, conn)
+		}
+		free := sync.OnceFunc(func() {
+			for _, conn := range held {
+				_ = conn.Close()
+			}
+		})
+		defer free()
+
+		before := pool.Stats().WaitCount
+		status := make(chan int, requests)
+		for _, tok := range tokens {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rig.srv.URL+"/api/v1/pin-probe/read", nil)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				res, err := rig.srv.Client().Do(req)
+				if err != nil {
+					status <- 0
+					return
+				}
+				_ = res.Body.Close()
+				status <- res.StatusCode
+			}()
+		}
+		// Every check that queues by itself would be waiting well within this.
+		assert.Never(t, func() bool { return pool.Stats().WaitCount-before > maxVersionReads }, time.Second, 5*time.Millisecond,
+			"the session checks queued for a connection each")
+		assert.Equal(t, int64(maxVersionReads), pool.Stats().WaitCount-before)
+		free()
+		for range requests {
+			assert.Equal(t, http.StatusOK, <-status)
+		}
+	})
+}
+
+// A pool that never frees a connection refuses every request once, at the bound
+// each would have had alone, and the load shedder sees all of them queue while
+// they wait. The route's own check does not queue a refused request again, so
+// the answer comes well inside the listener's write timeout.
+func TestAPIRouter_AHeldPoolRefusesEverySessionCheckAtItsBound(t *testing.T) {
+	pinDialects(t, func(t *testing.T, pool db.DB) {
+		rig := newPinRig(t, pool)
+		const requests = 20
+		var tokens []string
+		for i := range requests {
+			_, tok := rig.session(t, fmt.Sprintf("pin_%c", 'a'+i))
+			tokens = append(tokens, tok)
+		}
+		var held []*sql.Conn
+		for range pinPoolSize {
+			conn, err := pool.SQLDB().Conn(context.Background())
+			require.NoError(t, err)
+			held = append(held, conn)
+		}
+		defer func() {
+			for _, conn := range held {
+				_ = conn.Close()
+			}
+		}()
+
+		refused := db.AcquireRefusals()
+		start := time.Now()
+		type busyAnswer struct {
+			status     int
+			retryAfter string
+			body       string
+		}
+		answers := make(chan busyAnswer, requests)
+		for _, tok := range tokens {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rig.srv.URL+"/api/v1/pin-probe/read", nil)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				res, err := rig.srv.Client().Do(req)
+				if err != nil {
+					answers <- busyAnswer{body: err.Error()}
+					return
+				}
+				defer res.Body.Close()
+				body, _ := io.ReadAll(res.Body)
+				answers <- busyAnswer{res.StatusCode, res.Header.Get("Retry-After"), string(body)}
+			}()
+		}
+		assert.Eventually(t, func() bool { return db.TakeAcquireWaits().Waiting == requests }, db.AcquireWaitLimit, 10*time.Millisecond,
+			"the load shedder does not see every request that queues")
+		for range requests {
+			got := <-answers
+			assert.Equal(t, http.StatusServiceUnavailable, got.status, got.body)
+			assert.NotEmpty(t, got.retryAfter)
+			assert.Contains(t, got.body, "DATABASE_BUSY")
+		}
+		assert.Less(t, time.Since(start), db.AcquireWaitLimit+2*time.Second)
+		assert.Equal(t, int64(requests), db.AcquireRefusals()-refused)
+	})
+}
+
+// An open write on one account's row holds up that account's own checks on SQL
+// Server without row versions, and nobody else's. With them on no check waits,
+// not even for a write that holds the whole table, as a large purge can.
+func TestSessionVersions_ALockHoldsUpOnlyTheChecksThatNeedIt(t *testing.T) {
+	pinDialects(t, func(t *testing.T, pool db.DB) {
+		rig := newPinRig(t, pool)
+		locked, _ := rig.session(t, "pin_a")
+		free, _ := rig.session(t, "pin_b")
+		update := `UPDATE sys_users SET token_version = token_version + 1 WHERE id = '` + locked.String() + `'`
+		type lockCase struct {
+			name, rowVersions, write string
+			lockedWaits              bool
+		}
+		cases := []lockCase{{name: "row held", write: update}}
+		if pool.Engine() == "mssql" {
+			cases = []lockCase{
+				{"row held without row versions", "OFF", update, true},
+				{"row held with row versions", "ON", update, false},
+				{"table held with row versions", "ON", strings.Replace(update, "sys_users", "sys_users WITH (TABLOCKX)", 1), false},
+			}
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if tc.rowVersions != "" {
+					_, err := pool.Exec(ctx, `ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT `+tc.rowVersions+` WITH ROLLBACK IMMEDIATE`)
+					require.NoError(t, err)
+				}
+				v := newSessionVersions(rig.users, pool)
+				before, err := v.GetTokenVersion(ctx, locked)
+				require.NoError(t, err)
+				tx, err := pool.SQLDB().BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				_, err = tx.ExecContext(ctx, tc.write)
+				require.NoError(t, err)
+
+				var held []<-chan versionAnswer
+				for range maxVersionReads {
+					held = append(held, ask(ctx, v, locked))
+				}
+				if tc.lockedWaits {
+					require.Eventually(t, func() bool { return pool.Stats().InUse == 1+maxVersionReads }, 10*time.Second, 5*time.Millisecond,
+						"the checks of the held account do not wait for the write")
+				}
+				freeCtx, cancelFree := context.WithTimeout(ctx, 4*time.Second)
+				defer cancelFree()
+				_, err = v.GetTokenVersion(freeCtx, free)
+				assert.NoError(t, err, "a check of another account waited for the held one")
+				if tc.lockedWaits {
+					require.NoError(t, tx.Rollback())
+				}
+				for _, answer := range held {
+					assert.Equal(t, versionAnswer{version: before}, <-answer)
+				}
+			})
+		}
+	})
+}
+
+// A request that holds its tenant connection reads its session's version on it,
+// and asks the pool for no second one.
+func TestSessionVersions_ReadOnAConnectionTheRequestHolds(t *testing.T) {
+	pinDialects(t, func(t *testing.T, pool db.DB) {
+		rig := newPinRig(t, pool)
+		id, _ := rig.session(t, "pin_a")
+		lc := db.NewLazyTenantConn(pool.SQLDB(), keepScope{})
+		defer lc.Release("")
+		ctx, cancel := context.WithTimeout(db.WithLazyTenantConn(context.Background(), lc), 10*time.Second)
+		defer cancel()
+		_, err := lc.Acquire(ctx)
+		require.NoError(t, err)
+		for range pinPoolSize - 1 {
+			conn, err := pool.SQLDB().Conn(ctx)
+			require.NoError(t, err)
+			defer conn.Close()
+		}
+		_, err = newSessionVersions(rig.users, pool).GetTokenVersion(ctx, id)
+		assert.NoError(t, err)
 	})
 }

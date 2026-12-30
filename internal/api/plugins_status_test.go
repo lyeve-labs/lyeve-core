@@ -48,7 +48,7 @@ func TestPluginsStatus_CarriesTheManifestOnBothRouters(t *testing.T) {
 		},
 	}}
 
-	admin, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+	admin, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 		WithLifetime(testLifetime(t)), WithPluginStatus(status))
 	require.NoError(t, err)
 	stateless := NewStatelessRouter(testConfig(), NewStatelessMode(nil),
@@ -109,7 +109,7 @@ func TestPluginsStatus_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
 			{Name: "search", Compiled: true, Entitled: true, Requested: true, Active: true, Phase: plugin.PhaseRunning, Version: "2.0.1"},
 		},
 	}}
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 		WithLifetime(testLifetime(t)), WithPluginStatus(status))
 	require.NoError(t, err)
 

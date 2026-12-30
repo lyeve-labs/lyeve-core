@@ -24,7 +24,7 @@ func TestLicensePresentation_ServedToEveryRoleAndDocumentedWhileServed(t *testin
 		}}
 	})
 	newAdmin := func(opts ...RouterOption) http.Handler {
-		h, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+		h, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 			append([]RouterOption{WithLifetime(testLifetime(t))}, opts...)...)
 		require.NoError(t, err)
 		return h

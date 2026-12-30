@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
@@ -312,4 +314,33 @@ func TestUserStore_SetAccountState_OmittedFieldSurvives(t *testing.T) {
 	if cleared.ExpiresAt != nil {
 		t.Errorf("ExpiresAt = %v, want nil after an explicit clear", cleared.ExpiresAt)
 	}
+}
+
+// One read answers for several accounts, leaves out one that does not exist,
+// and answers alike for a list of any length.
+func TestUserStore_GetTokenVersions(t *testing.T) {
+	eachDialect(t, func(t *testing.T, pool db.DB) {
+		ctx := context.Background()
+		store := db.NewUserStore(pool)
+		suffix := uuid.NewString()[:8]
+		want := map[uuid.UUID]int{}
+		var ids []uuid.UUID
+		for i := range 5 {
+			u, err := store.Create(ctx, fmt.Sprintf("versions%d-%s@example.com", i, suffix), "!hash!", []string{"editor"}, "versions_"+suffix)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = store.Delete(ctx, u.ID) })
+			for range i {
+				require.NoError(t, store.BumpTokenVersion(ctx, u.ID))
+			}
+			ids = append(ids, u.ID)
+			want[u.ID] = u.TokenVersion + i
+
+			got, err := store.GetTokenVersions(ctx, append([]uuid.UUID{uuid.New()}, ids...))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}
+		got, err := store.GetTokenVersions(ctx, nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
 }
