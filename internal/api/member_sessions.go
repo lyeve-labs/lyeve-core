@@ -395,7 +395,7 @@ func (m *memberSessions) open(v *visit, user *domain.User) (*core.MemberSession,
 	if !admitted {
 		return nil, core.ErrMemberRefused
 	}
-	risk, required, err := m.h.secondFactorRequired(v.ctx, user, v.fp)
+	risk, required, err := m.h.secondFactorRequired(v.ctx, user, v.fp, v.tenant)
 	if err != nil {
 		return nil, unavailable("read a member's second factor", err)
 	}

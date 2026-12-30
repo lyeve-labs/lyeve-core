@@ -160,29 +160,79 @@ func TestPasswordSignIn_AnotherTenantsAccountOnADomainAnswersAsAnUnknownAddress(
 }
 
 // tracingRiskAssessor records the device history attempts and the risk
-// assessments a sign-in asks for.
+// assessments a sign-in asks for, each with the tenant on its context.
 type tracingRiskAssessor struct {
 	*recordingRiskAssessor
-	assessed []uuid.UUID
+	assessed []deviceAttempt
 }
 
-func (a *tracingRiskAssessor) Assess(_ context.Context, userID uuid.UUID, _ security.DeviceFingerprint) (*security.RiskAssessment, error) {
+func (a *tracingRiskAssessor) Assess(ctx context.Context, userID uuid.UUID, _ security.DeviceFingerprint) (*security.RiskAssessment, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.assessed = append(a.assessed, userID)
+	a.assessed = append(a.assessed, deviceAttempt{tenant: core.TenantIDFromCtx(ctx), userID: userID})
 	return &security.RiskAssessment{}, nil
 }
 
-func (a *tracingRiskAssessor) assessedFor(userID uuid.UUID) int {
+// assessedFor is the tenant of each assessment made for the account.
+func (a *tracingRiskAssessor) assessedFor(userID uuid.UUID) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	n := 0
-	for _, id := range a.assessed {
-		if id == userID {
-			n++
+	var out []string
+	for _, at := range a.assessed {
+		if at.userID == userID {
+			out = append(out, at.tenant)
 		}
 	}
-	return n
+	return out
+}
+
+// A sign-in reads and writes the device history of the tenant its session acts
+// in, which is where a signed-in request keeps its trusted devices. A host that
+// names no tenant would otherwise score every sign-in against an empty history.
+// A failure goes under the account's own tenant, so the next sign-in there
+// counts it.
+func TestPasswordSignIn_DeviceHistoryFollowsTheActingTenant(t *testing.T) {
+	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
+		s := newHostSignIn(t, pool)
+		devices := &tracingRiskAssessor{recordingRiskAssessor: &recordingRiskAssessor{}}
+		s.handler.WithDeviceRiskAssessor(devices)
+		for _, at := range []struct {
+			name       string
+			host       host
+			address    string
+			bodyTenant string
+			acting     string
+			home       string
+		}{
+			{"an unmapped host", instanceHost, s.acme, "", "acme", "acme"},
+			{"an unmapped host, naming a second tenant", instanceHost, s.member, "globex", "globex", "acme"},
+			{"a host mapped to the default tenant", defaultTenantHost, s.acme, "", "acme", "acme"},
+			{"the tenant's own domain", globexDomain, s.globex, "", "globex", "globex"},
+		} {
+			u, err := s.users.GetByEmail(context.Background(), at.address)
+			require.NoError(t, err)
+			for _, door := range signInDoorsNames {
+				devices.reset()
+				s.send(t, door, at.host, at.address, "not-the-password", at.bodyTenant)
+				assert.Equal(t, []string{at.home}, devices.tenantsFor(u.ID), "%s at %s: the failure", door, at.name)
+
+				devices.reset()
+				got := s.send(t, door, at.host, at.address, providerTestPassword, at.bodyTenant)
+				require.Equal(t, http.StatusOK, got.code, "%s at %s", door, at.name)
+				require.Equal(t, at.acting, got.tenant, "%s at %s", door, at.name)
+				assert.Equal(t, []string{at.acting}, devices.assessedFor(u.ID), "%s at %s: the assessment", door, at.name)
+				if door == "login" {
+					assert.Equal(t, []string{at.acting}, devices.tenantsFor(u.ID), "%s at %s: the login", door, at.name)
+				}
+			}
+		}
+	})
+}
+
+func (a *tracingRiskAssessor) reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.assessed, a.attempts = nil, nil
 }
 
 // An unknown address leaves nothing behind, so neither may another tenant's
@@ -207,7 +257,7 @@ func TestPasswordSignIn_AnotherTenantsAccountOnADomainLeavesNoTrace(t *testing.T
 			require.NoError(t, err)
 			assert.Zero(t, count, "%s: failed attempts counted", door)
 			assert.Empty(t, devices.tenantsFor(u.ID), "%s: device history rows", door)
-			assert.Zero(t, devices.assessedFor(u.ID), "%s: risk assessments", door)
+			assert.Empty(t, devices.assessedFor(u.ID), "%s: risk assessments", door)
 			assert.Empty(t, logsFor(u.ID), "%s: log records naming the account", door)
 		}
 	})
