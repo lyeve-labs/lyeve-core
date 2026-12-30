@@ -13,13 +13,16 @@ type erasureWarnings struct {
 	list []string
 }
 
-// WarnErasure adds a warning to the answer of the erasure that runs on ctx.
-// It is for an eraser that did all it can and left something only a person
-// can judge, such as a row whose owner cannot be read. An eraser that did not
-// finish returns an error instead, because a repeated request can finish it.
+// WarnErasure adds a warning to the answer of the erasure that runs on ctx,
+// the context EraseSubject was given. It is for an eraser that finished and
+// left something only a person can judge, such as a row whose owner cannot be
+// read. An eraser that did not finish returns an error instead, because a
+// repeated request can finish it.
 //
 // The caller of the erase route reads the text, so it names no person and no
-// other account. Outside an erasure it does nothing.
+// other account. An eraser logs the detail as well, because the answer can be
+// lost and an erasure a person starts for themselves does not show warnings.
+// Outside an erasure it does nothing.
 func WarnErasure(ctx context.Context, warning string) {
 	w, ok := ctx.Value(erasureWarningsKey{}).(*erasureWarnings)
 	if !ok {

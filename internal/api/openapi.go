@@ -457,7 +457,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 			"complete":   map[string]any{"type": "boolean", "description": "True only when every part erased and no legal hold kept any"},
 			"failed":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The owners that failed or did not run"},
 			"errors":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it"},
-			"warnings":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What a person has to check by hand, such as rows whose owner could not be read. Repeating the request does not settle it, and complete does not change"},
+			"warnings":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What a person has to check by hand, such as rows whose owner could not be read. One alone does not make complete false"},
 			"holds":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Legal holds that kept data"},
 		},
 	}}}
