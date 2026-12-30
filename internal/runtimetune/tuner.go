@@ -495,7 +495,7 @@ func (t *Tuner) startSetting(key string) core.Setting {
 	default:
 		return s
 	}
-	s.Pinned = !res.Overridable
+	s.Pinned = !res.Opened
 	return s
 }
 
@@ -527,7 +527,7 @@ func (t *Tuner) positiveVariable(key string) (string, bool) {
 	if n, err := strconv.ParseInt(res.Value, 10, 64); err != nil || n <= 0 {
 		return "", false
 	}
-	return key, !res.Overridable
+	return key, !res.Opened
 }
 
 func (t *Tuner) resolve(key string) config.Resolution {

@@ -58,15 +58,15 @@ func configStore(t *testing.T) *db.PluginConfigStore {
 
 func TestConfigSave_StoresAnOverridableFileKey(t *testing.T) {
 	withResolver(t, map[string]config.FileValue{
-		"STORAGE_DRIVER": {Value: "local", Overridable: true, Origin: "lyeve.yaml:21"},
+		"CORS_MAX_AGE": {Value: "3600", Overridable: true, Origin: "lyeve.yaml:21"},
 	})
 	store := configStore(t)
 
-	rec, out := saveSettings(t, store, `{"values":{"storage_driver":"s3"}}`)
+	rec, out := saveSettings(t, store, `{"values":{"cors_max_age":"600"}}`)
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Len(t, out.Saved, 1)
-	assert.Equal(t, "STORAGE_DRIVER", out.Saved[0].Key)
+	assert.Equal(t, "CORS_MAX_AGE", out.Saved[0].Key)
 	assert.Empty(t, out.Refused)
 }
 
@@ -90,11 +90,11 @@ func TestConfigSave_RefusesAKeyTheEnvironmentHolds(t *testing.T) {
 
 func TestConfigSave_RefusesAKeyThePinnedFileHolds(t *testing.T) {
 	withResolver(t, map[string]config.FileValue{
-		"APP_ENV": {Value: "production", Origin: "lyeve.yaml:33"},
+		"CORS_MAX_AGE": {Value: "3600", Origin: "lyeve.yaml:33"},
 	})
 	store := configStore(t)
 
-	rec, out := saveSettings(t, store, `{"values":{"app_env":"development"}}`)
+	rec, out := saveSettings(t, store, `{"values":{"cors_max_age":"600"}}`)
 
 	require.Equal(t, http.StatusConflict, rec.Code)
 	require.Len(t, out.Refused, 1)
@@ -103,20 +103,36 @@ func TestConfigSave_RefusesAKeyThePinnedFileHolds(t *testing.T) {
 		"the refusal names the file holding the key, or the operator cannot find it")
 }
 
+// The pool is open before the stored settings load, so a value saved for its
+// size would wait for a restart that never uses it.
+func TestConfigSave_RefusesAKeyTheEngineReadsBeforeTheStoredSettings(t *testing.T) {
+	withResolver(t, nil)
+	store := configStore(t)
+
+	rec, out := saveSettings(t, store, `{"values":{"database_max_connections":"40"}}`)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Len(t, out.Refused, 1)
+	assert.Equal(t, "DATABASE_MAX_CONNECTIONS", out.Refused[0].Key)
+	assert.Contains(t, out.Refused[0].Reason, "before the stored settings load")
+	assert.NotContains(t, out.Refused[0].Reason, config.OverridableEnvKey)
+	assert.Empty(t, out.Saved)
+}
+
 func TestConfigSave_StoresTheAcceptedKeysAndReportsTheRest(t *testing.T) {
 	// A partial save is better than none: the screen has one pinned field and
 	// refusing the whole submission would make the other fields uneditable.
 	t.Setenv("APP_ENV", "production")
 	withResolver(t, map[string]config.FileValue{
-		"STORAGE_DRIVER": {Value: "local", Overridable: true, Origin: "lyeve.yaml:21"},
+		"CORS_MAX_AGE": {Value: "3600", Overridable: true, Origin: "lyeve.yaml:21"},
 	})
 	store := configStore(t)
 
-	rec, out := saveSettings(t, store, `{"values":{"storage_driver":"s3","app_env":"development"}}`)
+	rec, out := saveSettings(t, store, `{"values":{"cors_max_age":"600","app_env":"development"}}`)
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Len(t, out.Saved, 1)
-	assert.Equal(t, "STORAGE_DRIVER", out.Saved[0].Key)
+	assert.Equal(t, "CORS_MAX_AGE", out.Saved[0].Key)
 	require.Len(t, out.Refused, 1)
 	assert.Equal(t, "APP_ENV", out.Refused[0].Key)
 }
@@ -171,7 +187,7 @@ func TestConfigSave_RejectsABodyThatIsNotASettingsObject(t *testing.T) {
 }
 
 func TestConfigSave_WithoutAStoreIsUnavailable(t *testing.T) {
-	rec, _ := saveSettings(t, nil, `{"values":{"storage_driver":"s3"}}`)
+	rec, _ := saveSettings(t, nil, `{"values":{"cors_max_age":"600"}}`)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
 

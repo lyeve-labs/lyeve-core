@@ -89,8 +89,18 @@ type Resolution struct {
 
 	// Overridable reports whether the admin layer is allowed to set this key.
 	// False when the environment supplies it, when a file supplies it without
-	// the !overridable tag, or when the key is operator-only.
+	// the !overridable tag, when the key is operator-only, or when the engine
+	// reads it before the admin layer loads.
 	Overridable bool
+
+	// Opened reports whether the deployment supplies the key and opened it,
+	// with LYEVE_OVERRIDABLE or the !overridable tag. The runtime settings of a
+	// running engine may then replace the value, a key in BeforeAdmin included.
+	Opened bool
+
+	// BeforeAdmin marks a key the engine acts on before the admin layer loads,
+	// so a value stored there could never apply.
+	BeforeAdmin bool
 
 	// OperatorOnly marks a key the admin layer may never set
 	// (core.OperatorOnlyKeys), whatever the other layers hold.
@@ -200,6 +210,7 @@ func (r *Resolver) Resolve(key string) Resolution {
 		return res
 	}
 	res.ReadAtStart = r.readOnlyAtStart(name)
+	res.BeforeAdmin = bootKeys[name]
 
 	fv, inFile := r.fileValue(name)
 
@@ -224,6 +235,23 @@ func (r *Resolver) Resolve(key string) Resolution {
 	// is LYEVE_OVERRIDABLE naming it.
 	if core.IsOperatorOnlyKey(name) {
 		res.OperatorOnly = true
+		switch {
+		case inEnv:
+			res.Value, res.From = envValue, SourceEnv
+		case inFile:
+			res.Value, res.From = fv.Value, SourceFile
+			res.Origin = fv.Origin
+		}
+		return res
+	}
+
+	res.Opened = inEnv || (inFile && fv.Overridable)
+
+	// A key the engine acts on before the admin layer loads answers from the
+	// environment or the file, and a stored value for it is ignored. Answering
+	// with that value would report a pool size or a listener the engine does
+	// not run with.
+	if res.BeforeAdmin {
 		switch {
 		case inEnv:
 			res.Value, res.From = envValue, SourceEnv
@@ -407,10 +435,11 @@ func (r *Resolver) FileKeys() int {
 	return len(r.file)
 }
 
-// IgnoredAdminKeys reports operator-only keys the admin layer holds a value
-// for. The resolver ignores those values, and an install that stored one
-// would otherwise change behavior with no word:
-// backups encrypted with KMS would fall back to local keys. Boot names them.
+// IgnoredAdminKeys reports the keys the admin layer holds a value for that the
+// resolver ignores: the operator-only ones, and the ones the engine reads
+// before the admin layer loads. An install that stored one would otherwise
+// change behavior with no word: backups encrypted with KMS would fall back to
+// local keys. Boot names them.
 func (r *Resolver) IgnoredAdminKeys() []string {
 	if r == nil {
 		return nil
@@ -421,7 +450,7 @@ func (r *Resolver) IgnoredAdminKeys() []string {
 	}
 	var out []string
 	for k := range *admin {
-		if core.IsOperatorOnlyKey(k) {
+		if core.IsOperatorOnlyKey(k) || bootKeys[k] {
 			out = append(out, k)
 		}
 	}

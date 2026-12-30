@@ -157,9 +157,10 @@ type configSaveRequest struct {
 // PUT /api/admin/config
 //
 // Only a key the resolver reports as editable is accepted. A key the
-// environment sets, or one pinned by the configuration file without the
-// !overridable tag, is refused and named in the response: storing it would
-// leave the operator looking at a saved value the engine never reads.
+// environment sets, one pinned by the configuration file without the
+// !overridable tag, or one the engine reads before the stored settings load,
+// is refused and named in the response: storing it would leave the operator
+// looking at a saved value the engine never reads.
 //
 // Each save is audited with the stored settings before and after it, as the
 // store reads them, so a credential appears as the mask.
@@ -252,6 +253,9 @@ type configSaveResponse struct {
 func overrideRefusalReason(res config.Resolution) string {
 	if res.OperatorOnly {
 		return "set only by the operator, through an environment variable or the configuration file"
+	}
+	if res.BeforeAdmin {
+		return "read before the stored settings load. Set it with an environment variable or in the configuration file"
 	}
 	if res.From == config.SourceEnv {
 		// Name the way out: the opt-in and where it is declared.

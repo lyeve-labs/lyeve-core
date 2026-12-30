@@ -14,49 +14,64 @@ import (
 // accepted and never used.
 
 // bootFields are the settings the engine acts on before the stored layer can be
-// read: reaching and sizing the database, decrypting what it holds, the
-// listeners, telemetry, storage, the license and the resource limits. They keep
-// the values Load read, because the engine is already running on them.
-var bootFields = map[string]bool{
-	"Mode":                              true,
-	"AdminListenAddr":                   true,
-	"APIListenAddr":                     true,
-	"DatabaseURL":                       true,
-	"DatabaseDriver":                    true,
-	"DatabaseMaxConns":                  true,
-	"DatabaseMinConns":                  true,
-	"DatabaseHealthCheckPeriod":         true,
-	"DatabaseConnMaxLifetime":           true,
-	"DatabaseConnMaxIdleTime":           true,
-	"DatabaseReplicaURL":                true,
-	"DatabaseReplicaMaxConns":           true,
-	"PoolSizing":                        true,
-	"PoolerMode":                        true,
-	"DBWarmupParallelism":               true,
-	"MigrationsPath":                    true,
-	"EncryptionKey":                     true,
-	"JWTKeyPath":                        true,
-	"InstanceID":                        true,
-	"Environment":                       true,
-	"MultiTenant":                       true,
-	"OTLPEndpoint":                      true,
-	"OTLPInsecure":                      true,
-	"TracingSamplingRate":               true,
-	"TracingTenantSamplingRates":        true,
-	"OutboundAllowCGNAT":                true,
-	"StorageDriver":                     true,
-	"StorageLocalPath":                  true,
-	"StorageBaseURL":                    true,
-	"LicenseKey":                        true,
-	"LicenseCacheDir":                   true,
-	"LicenseServerURL":                  true,
-	"BackpressureEnabled":               true,
-	"BackpressureMaxInflight":           true,
-	"BackpressureTenantQuotaPct":        true,
-	"BackpressurePoolPressureThreshold": true,
-	"MemoryLimitBytes":                  true,
-	"CPUQuota":                          true,
+// read, each with the keys it is read from: reaching and sizing the database,
+// decrypting what it holds, the listeners, telemetry, storage, the license and
+// the resource limits. They keep the values Load read, because the engine is
+// already running on them, and the resolver never answers one of their keys
+// from the stored layer. PoolSizing has no key here, because its POOL_*
+// variables are read from the environment alone.
+var bootFields = map[string][]string{
+	"Mode":                      {"LYEVE_MODE", "LYEVE_SETUP_MODE"},
+	"AdminListenAddr":           {"ADMIN_LISTEN_ADDR"},
+	"APIListenAddr":             {"API_LISTEN_ADDR"},
+	"DatabaseURL":               {"DATABASE_URL"},
+	"DatabaseDriver":            {"DATABASE_DRIVER"},
+	"DatabaseMaxConns":          {"DATABASE_MAX_CONNECTIONS"},
+	"DatabaseMinConns":          {"DB_POOL_MIN_CONNS"},
+	"DatabaseHealthCheckPeriod": {"DB_POOL_HEALTH_CHECK_PERIOD"},
+	"DatabaseConnMaxLifetime":   {"DB_CONN_MAX_LIFETIME"},
+	"DatabaseConnMaxIdleTime":   {"DB_CONN_MAX_IDLE_TIME"},
+	"DatabaseReplicaURL":        {"DATABASE_REPLICA_URL"},
+	"DatabaseReplicaMaxConns":   {"DATABASE_REPLICA_MAX_CONNS"},
+	"PoolSizing":                nil,
+	"PoolerMode":                {"CONNECTION_POOLER"},
+	"DBWarmupParallelism":       {"DB_WARMUP_PARALLELISM"},
+	"MigrationsPath":            {"MIGRATIONS_PATH"},
+	"EncryptionKey":             {"ENCRYPTION_KEY"},
+	"JWTKeyPath":                {"JWT_KEY_PATH"},
+	"InstanceID":                {"INSTANCE_ID"},
+	"Environment":               {"APP_ENV"},
+	"MultiTenant":               {"MULTI_TENANT"},
+	"OTLPEndpoint":              {"OTEL_EXPORTER_OTLP_ENDPOINT"},
+	//lyeve:allow-test-seam OpenTelemetry's own variable, named here only so the resolver knows it is read at boot
+	"OTLPInsecure":                      {"OTEL_EXPORTER_OTLP_INSECURE"},
+	"TracingSamplingRate":               {"TRACING_SAMPLING_RATE"},
+	"TracingTenantSamplingRates":        {"TRACING_TENANT_SAMPLING_RATES"},
+	"OutboundAllowCGNAT":                {"LYEVE_OUTBOUND_ALLOW_CGNAT"},
+	"StorageDriver":                     {"STORAGE_DRIVER"},
+	"StorageLocalPath":                  {"STORAGE_LOCAL_PATH"},
+	"StorageBaseURL":                    {"STORAGE_BASE_URL"},
+	"LicenseKey":                        {"LYEVE_LICENSE_KEY"},
+	"LicenseCacheDir":                   {"LYEVE_LICENSE_CACHE_DIR"},
+	"LicenseServerURL":                  {"LYEVE_LICENSE_SERVER_URL"},
+	"BackpressureEnabled":               {"BACKPRESSURE_ENABLED"},
+	"BackpressureMaxInflight":           {"BACKPRESSURE_MAX_INFLIGHT"},
+	"BackpressureTenantQuotaPct":        {"BACKPRESSURE_TENANT_QUOTA_PCT"},
+	"BackpressurePoolPressureThreshold": {"BACKPRESSURE_POOL_PRESSURE_THRESHOLD"},
+	"MemoryLimitBytes":                  {"MEMORY_LIMIT_BYTES"},
+	"CPUQuota":                          {"CPU_QUOTA"},
 }
+
+// bootKeys are the keys of bootFields.
+var bootKeys = func() map[string]bool {
+	out := make(map[string]bool, len(bootFields))
+	for _, keys := range bootFields {
+		for _, key := range keys {
+			out[key] = true
+		}
+	}
+	return out
+}()
 
 // ApplyStoredSettings reads the engine's settings again now that the stored
 // layer is installed, and writes into c each one a stored value changed. The
@@ -87,7 +102,7 @@ func ApplyStoredSettings(c *Config) ([]string, error) {
 	var changed []string
 	for i := 0; i < cur.NumField(); i++ {
 		name := cur.Type().Field(i).Name
-		if bootFields[name] || !cur.Field(i).CanSet() {
+		if _, boot := bootFields[name]; boot || !cur.Field(i).CanSet() {
 			continue
 		}
 		if reflect.DeepEqual(cur.Field(i).Interface(), upd.Field(i).Interface()) {
