@@ -41,7 +41,8 @@ func TestBindContentValue_DatetimeTextIsUTC(t *testing.T) {
 // offset, MySQL would move it into the session's zone before it takes the day.
 func TestBindContentValue_DateIsTheDayAsWritten(t *testing.T) {
 	f := domain.SchemaField{Name: "on", FieldType: "date"}
-	for in, want := range map[string]any{
+	for in, want := range map[any]any{
+		time.Date(2026, 12, 14, 1, 0, 0, 0, time.FixedZone("", 7200)): "2026-12-14",
 		"2026-12-14":                       "2026-12-14",
 		"2026-12-14T01:00:00+02:00":        "2026-12-14",
 		"2026-12-14T23:30:00.123456-05:00": "2026-12-14",
@@ -56,10 +57,10 @@ func TestBindContentValue_DateIsTheDayAsWritten(t *testing.T) {
 	} {
 		got, err := bindContentValue(f, in)
 		if err != nil {
-			t.Fatalf("bind %q: %v", in, err)
+			t.Fatalf("bind %v: %v", in, err)
 		}
 		if got != want {
-			t.Errorf("bind %q = %v, want %v", in, got, want)
+			t.Errorf("bind %v = %v, want %v", in, got, want)
 		}
 	}
 }

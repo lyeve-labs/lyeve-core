@@ -2324,8 +2324,13 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 		}
 		return v, nil
 	}
-	if str, ok := v.(string); ok && f.FieldType == "date" {
-		return writtenDay(str), nil
+	if f.FieldType == "date" {
+		switch d := v.(type) {
+		case string:
+			return writtenDay(d), nil
+		case time.Time:
+			return d.Format(time.DateOnly), nil
+		}
 	}
 	switch v.(type) {
 	case map[string]any, []any:

@@ -235,6 +235,13 @@ func TestContentStore_KeepsADateAsWritten(t *testing.T) {
 			if got := born(created.ID); got != "2026-12-20" {
 				t.Errorf("patched to %v, want 2026-12-20", got)
 			}
+			at := time.Date(2026, 12, 24, 1, 0, 0, 0, time.FixedZone("", 2*60*60))
+			if _, err := store.Update(ctx, sc.Name, created.ID, map[string]any{"born": at}, time.Time{}); err != nil {
+				t.Fatalf("update with a time: %v", err)
+			}
+			if got := born(created.ID); got != "2026-12-24" {
+				t.Errorf("patched with a time to %v, want 2026-12-24", got)
+			}
 		})
 	}
 }
