@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"math"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
@@ -176,6 +179,61 @@ func TestContentStore_ReadsTheSameJSONOnEveryDialect(t *testing.T) {
 				if string(b) != want {
 					t.Errorf("%s on %s:\n got %s\nwant %s", name, d.name, b, want)
 				}
+			}
+		})
+	}
+}
+
+// A date sent with a time and an offset is stored as the day it was written
+// with, on a create and on a patch, whichever database holds the entry.
+func TestContentStore_KeepsADateAsWritten(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	for _, d := range []struct {
+		name string
+		pool func(*testing.T) db.DB
+	}{
+		{"postgres", testdb.Postgres},
+		{"mysql", testdb.MySQL},
+		{"mssql", testdb.MSSQL},
+	} {
+		t.Run(d.name, func(t *testing.T) {
+			if !testdb.ShouldTest(d.name) {
+				t.Skipf("CI_DIALECT != %s", d.name)
+			}
+			pool := d.pool(t)
+			ctx := context.Background()
+			if _, err := pool.Exec(ctx, valueTypesTable[d.name]); err != nil {
+				t.Fatalf("create table: %v", err)
+			}
+			reg := newTestRegistry(t, pool)
+			sc := &domain.Schema{Name: "value_types", Fields: []domain.SchemaField{{Name: "born", FieldType: "date"}}}
+			if err := reg.Upsert(ctx, sc); err != nil {
+				t.Fatalf("register schema: %v", err)
+			}
+			store := db.NewContentStore(pool, reg.Source())
+			born := func(id uuid.UUID) any {
+				t.Helper()
+				got, err := store.GetByID(ctx, sc.Name, id)
+				if err != nil {
+					t.Fatalf("get: %v", err)
+				}
+				return got.Data["born"]
+			}
+
+			created, err := store.Insert(ctx, sc.Name, map[string]any{"born": "2026-12-14T01:00:00+02:00"})
+			if err != nil {
+				t.Fatalf("insert: %v", err)
+			}
+			if got := born(created.ID); got != "2026-12-14" {
+				t.Errorf("created with %v, want 2026-12-14", got)
+			}
+			if _, err := store.Update(ctx, sc.Name, created.ID, map[string]any{"born": "2026-12-20T23:00:00-05:00"}, time.Time{}); err != nil {
+				t.Fatalf("update: %v", err)
+			}
+			if got := born(created.ID); got != "2026-12-20" {
+				t.Errorf("patched to %v, want 2026-12-20", got)
 			}
 		})
 	}
