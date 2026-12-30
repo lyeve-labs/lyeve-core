@@ -83,6 +83,15 @@ const (
 // missing is an error: an operator who points at a file and gets silence would
 // run with settings they believe are applied.
 func LoadFrom(path string) (*Config, error) {
+	if err := loadLayers(path); err != nil {
+		return nil, err
+	}
+	return resolveConfig()
+}
+
+// loadLayers reads .env and the YAML tree and installs the resolver that
+// answers from them.
+func loadLayers(path string) error {
 	// .env is optional. Warn when present but malformed so operators know
 	// their environment configuration is broken.
 	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
@@ -90,14 +99,26 @@ func LoadFrom(path string) (*Config, error) {
 	}
 
 	// Loaded after .env so a ${VAR} reference in the tree can name a variable
-	// the .env file supplies, and installed before the first lookup below so
-	// every read in this function sees the full set of layers.
+	// the .env file supplies, and installed before the first lookup so every
+	// read sees the full set of layers.
 	files, err := LoadFiles(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	SetActiveResolver(NewResolver(files))
-	return resolveConfig()
+	return nil
+}
+
+// APIListener returns the address the Content API listens on and whether it
+// serves TLS, from the same layers Load reads, for a process that probes the
+// engine without booting it. A tree that no longer loads leaves the
+// environment to answer, because the engine it probes may have started before
+// the file broke.
+func APIListener() (addr string, useTLS bool) {
+	if err := loadLayers(""); err != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: configuration not read, using the environment alone: %v\n", err)
+	}
+	return envOr("API_LISTEN_ADDR", defaultAPIListenAddr), lookup("TLS_CERT_FILE") != ""
 }
 
 // resolveConfig reads every engine setting through the active resolver and

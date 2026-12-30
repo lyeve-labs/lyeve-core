@@ -118,7 +118,7 @@ wait_for "$ADMIN/readyz" 60
 wait_for "$API/readyz" 60
 
 # The container HEALTHCHECK runs the binary again as a probe of the API port.
-env -i PORT="$API_PORT" "$BIN" healthcheck ||
+env -i API_LISTEN_ADDR="127.0.0.1:$API_PORT" "$BIN" healthcheck ||
   fail "the healthcheck subcommand exited $? against a running engine, want 0"
 echo "ok    healthcheck subcommand against the running engine (exit 0)"
 
@@ -161,7 +161,7 @@ wait "$ENGINE_PID" || rc=$?
 [ "$rc" = 0 ] || fail "the engine exited $rc after SIGTERM, want 0"
 echo "ok    SIGTERM stops the engine with exit 0"
 
-if env -i PORT="$API_PORT" "$BIN" healthcheck; then
+if env -i API_LISTEN_ADDR="127.0.0.1:$API_PORT" "$BIN" healthcheck; then
   fail "the healthcheck subcommand exited 0 with no engine listening"
 fi
 echo "ok    healthcheck subcommand with no engine listening (exit 1)"
