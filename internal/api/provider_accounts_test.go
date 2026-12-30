@@ -9,7 +9,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -410,7 +409,7 @@ func TestUsersCreate_RefusesAnAddressATenantLocalAccountHolds(t *testing.T) {
 	})
 }
 
-// The engine's password doors answer the same status, body and timing class
+// The engine's password doors answer the same status, body and compares
 // for an address another tenant holds and a free one, when the request names
 // a tenant.
 func TestPasswordLogin_AddressHeldInAnotherTenantAnswersAsAFreeOne(t *testing.T) {
@@ -421,6 +420,7 @@ func TestPasswordLogin_AddressHeldInAnotherTenantAnswersAsAFreeOne(t *testing.T)
 		require.NoError(t, err)
 		h := NewAuthHandler(users, nil, pool, "test-secret-at-least-32-bytes-long!!", 3600, false)
 		h.WithRiskBasedMFADisabled(true)
+		compares := logCompares(h)
 
 		heldByProvider := "held-sso-" + uuid.NewString()[:8] + "@agency.example"
 		_, _, err = users.CreateTenantLocal(ctx, "elsewhere", heldByProvider, hash, nil, true)
@@ -432,38 +432,31 @@ func TestPasswordLogin_AddressHeldInAnotherTenantAnswersAsAFreeOne(t *testing.T)
 
 		doors := map[string]func(http.ResponseWriter, *http.Request){"login": h.Login, "token": h.Token}
 		for doorName, door := range doors {
-			send := func(email string) (int, string, time.Duration) {
+			send := func(email string) (int, string, []string) {
 				body := fmt.Sprintf(`{"email":%q,"password":%q,"tenant":"acme"}`, email, providerTestPassword)
 				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
 				rec := httptest.NewRecorder()
-				cost := signInCost(t, func() { door(rec, req) })
-				return rec.Code, rec.Body.String(), cost
+				work := compares.during(func() { door(rec, req) })
+				return rec.Code, rec.Body.String(), work
 			}
-			const iterations = 10
-			times := map[string][]time.Duration{}
-			for i := 0; i < iterations; i++ {
-				freeCode, freeBody, freeTook := send(free)
+			for range 2 {
+				freeCode, freeBody, freeWork := send(free)
 				require.Equal(t, http.StatusUnauthorized, freeCode, doorName)
-				times["free"] = append(times["free"], freeTook)
+				require.Equal(t, oneBcrypt, freeWork, "%s, a free address", doorName)
 				for name, email := range map[string]string{"provider": heldByProvider, "password": heldByPassword} {
-					code, body, took := send(email)
+					code, body, work := send(email)
 					assert.Equal(t, freeCode, code, "%s, held by a %s account", doorName, name)
 					assert.Equal(t, freeBody, body, "%s, held by a %s account", doorName, name)
-					times[name] = append(times[name], took)
+					assert.Equal(t, freeWork, work, "%s, held by a %s account: compares", doorName, name)
 				}
-			}
-			freeMedian := median(times["free"])
-			for _, name := range []string{"provider", "password"} {
-				ratio := float64(median(times[name])) / float64(freeMedian)
-				assert.True(t, ratio >= 0.5 && ratio <= 2.0, "%s, held by a %s account: timing ratio %.2f, free %v", doorName, name, ratio, freeMedian)
 			}
 		}
 	})
 }
 
 // An account with no password in the tenant the request names answers a
-// password attempt as a free address does, in status, body and timing. SAML
+// password attempt as a free address does, in status, body and compares. SAML
 // and SCIM store an empty hash, OAuth and the trusted issuer a marker.
 func TestPasswordLogin_PasswordlessAccountAnswersAsAFreeOne(t *testing.T) {
 	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
@@ -471,6 +464,7 @@ func TestPasswordLogin_PasswordlessAccountAnswersAsAFreeOne(t *testing.T) {
 		users := db.NewUserStore(pool)
 		h := NewAuthHandler(users, nil, pool, "test-secret-at-least-32-bytes-long!!", 3600, false)
 		h.WithRiskBasedMFADisabled(true)
+		compares := logCompares(h)
 
 		free := "free-" + uuid.NewString()[:8] + "@agency.example"
 
@@ -485,30 +479,24 @@ func TestPasswordLogin_PasswordlessAccountAnswersAsAFreeOne(t *testing.T) {
 				require.NoError(t, err)
 				held[name] = address
 			}
-			send := func(email string) (int, string, time.Duration) {
+			send := func(email string) (int, string, []string) {
 				body := fmt.Sprintf(`{"email":%q,"password":%q,"tenant":"acme"}`, email, providerTestPassword)
 				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
 				rec := httptest.NewRecorder()
-				cost := signInCost(t, func() { door(rec, req) })
-				return rec.Code, rec.Body.String(), cost
+				work := compares.during(func() { door(rec, req) })
+				return rec.Code, rec.Body.String(), work
 			}
-			times := map[string][]time.Duration{}
-			for i := 0; i < h.MaxFailedAttempts-1; i++ {
-				freeCode, freeBody, freeTook := send(free)
+			for range 2 {
+				freeCode, freeBody, freeWork := send(free)
 				require.Equal(t, http.StatusUnauthorized, freeCode, doorName)
-				times["free"] = append(times["free"], freeTook)
+				require.Equal(t, oneBcrypt, freeWork, "%s, a free address", doorName)
 				for name, email := range held {
-					code, body, took := send(email)
+					code, body, work := send(email)
 					assert.Equal(t, freeCode, code, "%s, %s hash", doorName, name)
 					assert.Equal(t, freeBody, body, "%s, %s hash", doorName, name)
-					times[name] = append(times[name], took)
+					assert.Equal(t, freeWork, work, "%s, %s hash: compares", doorName, name)
 				}
-			}
-			freeMedian := median(times["free"])
-			for name := range held {
-				ratio := float64(median(times[name])) / float64(freeMedian)
-				assert.True(t, ratio >= 0.5 && ratio <= 2.0, "%s, %s hash: timing ratio %.2f, free %v", doorName, name, ratio, freeMedian)
 			}
 		}
 	})
@@ -550,10 +538,4 @@ func TestPasswordLogin_ResolvedTenantWinsOverTheBodyTenant(t *testing.T) {
 			assert.Equal(t, http.StatusOK, send("", "brand"), "%s: the body names the tenant when none resolved", doorName)
 		}
 	})
-}
-
-func median(d []time.Duration) time.Duration {
-	s := append([]time.Duration(nil), d...)
-	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
-	return s[len(s)/2]
 }

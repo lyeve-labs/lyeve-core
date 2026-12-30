@@ -589,7 +589,7 @@ func (h *deviceLoginHandler) exchange(w http.ResponseWriter, r *http.Request, d 
 		if sessionTenant == "" && !h.multiTenant {
 			sessionTenant = apimw.ImplicitTenant
 		}
-		sessionCtx := accountContext(ctx, sessionTenant)
+		sessionCtx := deviceHistoryContext(ctx, sessionTenant)
 		if err := ra.RecordLogin(sessionCtx, user.ID, collectFingerprint(r), true); err != nil {
 			slog.WarnContext(sessionCtx, "failed to record device login", "err", err)
 		}

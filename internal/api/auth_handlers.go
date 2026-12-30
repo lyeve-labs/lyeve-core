@@ -349,7 +349,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.recordDeviceLogin(withRisk(r.Context(), risk), user.ID, fp, true)
+	h.recordDeviceLogin(withRisk(deviceHistoryContext(r.Context(), actingTenant), risk), user.ID, fp, true)
 
 	if risk != nil {
 		resp["risk"] = risk
@@ -366,12 +366,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 // it. A factor store that cannot be read is an error, and the caller refuses
 // the sign-in. The risk assessment comes back for the caller to record with
 // the login.
-func (h *AuthHandler) secondFactorRequired(ctx context.Context, user *domain.User, fp security.DeviceFingerprint) (risk *security.RiskAssessment, required bool, err error) {
+func (h *AuthHandler) secondFactorRequired(ctx context.Context, user *domain.User, fp security.DeviceFingerprint, actingTenant string) (risk *security.RiskAssessment, required bool, err error) {
 	// Device risk assessment (before MFA check: risk may escalate)
 	enforceMFA := false
 	if h.deviceRiskAssessor != nil {
 		var raErr error
-		risk, raErr = h.deviceRiskAssessor.Assess(ctx, user.ID, fp)
+		risk, raErr = h.deviceRiskAssessor.Assess(deviceHistoryContext(ctx, actingTenant), user.ID, fp)
 		if raErr != nil {
 			slog.Warn("risk assessment failed, failing closed: enforcing MFA", "err", raErr)
 			if !h.riskBasedMFADisabled {
@@ -439,7 +439,7 @@ func withRisk(ctx context.Context, risk *security.RiskAssessment) context.Contex
 // factor store cannot be read. When it answers the request it returns true,
 // and the caller issues nothing.
 func (h *AuthHandler) respondIfSecondFactorRequired(w http.ResponseWriter, r *http.Request, user *domain.User, fp security.DeviceFingerprint, actingRoles []string, actingTenant string) (*security.RiskAssessment, bool) {
-	risk, required, err := h.secondFactorRequired(r.Context(), user, fp)
+	risk, required, err := h.secondFactorRequired(r.Context(), user, fp, actingTenant)
 	if err != nil {
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeMFAStoreError)
 		return risk, true

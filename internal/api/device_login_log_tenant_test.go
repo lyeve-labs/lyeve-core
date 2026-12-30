@@ -198,6 +198,27 @@ func (a *failingRiskAssessor) RecordLogin(ctx context.Context, _ uuid.UUID, _ se
 	return errors.New("device history unavailable")
 }
 
+// On a multi-tenant install the device may poll on a host that names no
+// tenant. Its device history row still goes under the tenant the session acts
+// in, where the account's next sign-in reads it.
+func TestDeviceLogin_ExchangeOnTheInstanceHostRecordsTheSessionsTenant(t *testing.T) {
+	devices := &failingRiskAssessor{}
+	rg := newConfiguredTokenRig(t, func(cfg *config.Config) { cfg.MultiTenant = true }, WithDeviceRiskAssessor(devices),
+		WithTenantValidator(func(_ context.Context, slug string) bool { return slug == "globex" }))
+	_, session := rg.user("super_admin")
+	const device = "203.0.113.62:5000"
+	started := rg.startDevice(device)
+	rec := rg.do(tokenCall{method: http.MethodPost, path: "/api/admin/auth/device/" + started.UserCode + "/approve", bearer: session,
+		header: map[string]string{"X-Tenant-ID": "globex"}, body: map[string]any{"password": tokenTestPassword}})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = rg.do(tokenCall{method: http.MethodPost, path: "/api/admin/auth/device/token", remote: device,
+		body: map[string]any{"device_code": started.DeviceCode}})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	devices.mu.Lock()
+	defer devices.mu.Unlock()
+	assert.Equal(t, []string{"globex"}, devices.tenants)
+}
+
 // A super admin approves a sign-in for globex, and the device polls on
 // hooli's domain. The exchange, its failed device history record and a
 // refused exchange are about the globex session: hooli reads none of them,

@@ -123,7 +123,8 @@ func (a *recordingRiskAssessor) tenantsFor(userID uuid.UUID) []string {
 // in another tenant, leaves nothing that tenant can read: every log line and
 // device history row it writes is stamped with the account's own tenant,
 // through the lockout that follows. The domain's own accounts still record
-// under the domain's tenant, and the instance host is unchanged.
+// under the domain's tenant. On the instance host the log lines name no tenant,
+// and the device history rows go under the account's.
 func TestPasswordLogin_FailureOnAnotherTenantsDomainIsRecordedUnderTheAccountsTenant(t *testing.T) {
 	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
 		ctx := context.Background()
@@ -157,7 +158,7 @@ func TestPasswordLogin_FailureOnAnotherTenantsDomainIsRecordedUnderTheAccountsTe
 					require.Equal(t, http.StatusUnauthorized, rec.Code, "%s attempt %d", doorName, i)
 				}
 			}
-			assertStamped := func(id uuid.UUID, want, scenario string) {
+			assertStamped := func(id uuid.UUID, want, wantDevice, scenario string) {
 				records := logsFor(id)
 				var failed, locked int
 				for _, r := range records {
@@ -174,21 +175,21 @@ func TestPasswordLogin_FailureOnAnotherTenantsDomainIsRecordedUnderTheAccountsTe
 				tenants := devices.tenantsFor(id)
 				assert.Len(t, tenants, h.MaxFailedAttempts, "%s, %s: device history rows", doorName, scenario)
 				for _, got := range tenants {
-					assert.Equal(t, want, got, "%s, %s: device history tenant", doorName, scenario)
+					assert.Equal(t, wantDevice, got, "%s, %s: device history tenant", doorName, scenario)
 				}
 			}
 
 			foreign, foreignAddress := account("acme")
 			failAll(foreignAddress, "globex")
-			assertStamped(foreign, "acme", "an acme account on globex's domain")
+			assertStamped(foreign, "acme", "acme", "an acme account on globex's domain")
 
 			own, ownAddress := account("globex")
 			failAll(ownAddress, "globex")
-			assertStamped(own, "globex", "a globex account on globex's domain")
+			assertStamped(own, "globex", "globex", "a globex account on globex's domain")
 
 			instance, instanceAddress := account("acme")
 			failAll(instanceAddress, "")
-			assertStamped(instance, "", "an acme account on the instance host")
+			assertStamped(instance, "", "acme", "an acme account on the instance host")
 		}
 	})
 }

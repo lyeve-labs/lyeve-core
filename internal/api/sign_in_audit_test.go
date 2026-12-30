@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
@@ -149,6 +150,64 @@ func TestAuthHandler_SignInsAreAudited(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, rr.Code)
 		assertEntry(t, last(t), "auth.login.refused", plain.ID, false)
 	})
+}
+
+// A browser can still hold somebody's session when a sign-in is refused. The
+// session says nothing about who made the attempt, so the refusal names no
+// actor, at the password and at the second factor.
+func TestAuthHandler_ARefusedSignInDoesNotNameTheSessionItArrivedWith(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test requires Docker (testcontainers)")
+	}
+	audit := &recordingAuditWriter{}
+	compliance.RegisterAuditWriter(audit)
+	t.Cleanup(compliance.ClearAuditWriter)
+
+	pool := testdb.Postgres(t)
+	const secret = "test-secret-at-least-32-bytes-long!!"
+	const password = "the-audited-password"
+	target := seedUser(t, pool, "attempted@example.com", password, []string{"editor"})
+	bystander := seedUser(t, pool, "signed-in-already@example.com", password, []string{"editor"})
+	seedMFA(t, pool, target.ID, secret)
+	session, err := auth.Sign(secret, 3600, bystander.ID, bystander.Email, []string{"editor"}, "", 0, time.Now())
+	require.NoError(t, err)
+	challenge, err := auth.SignChallenge(secret, target.ID, target.Email, []string{"editor"}, "")
+	require.NoError(t, err)
+
+	h := NewAuthHandler(db.NewUserStore(pool), &simpleMFAStore{pool: pool, secret: secret}, pool, secret, 3600, false)
+	h.host = auditOnlyHost{}
+
+	wrongPassword := makeLoginBody(target.Email, "not-the-password")
+	for _, tc := range []struct {
+		name   string
+		handle http.HandlerFunc
+		body   string
+	}{
+		{"password at the console", h.Login, wrongPassword},
+		{"password for an API token", h.Token, wrongPassword},
+		{"second factor", h.MFAVerify, `{"challenge_token":"` + challenge + `","code":"000000"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audit.mu.Lock()
+			audit.entries = nil
+			audit.mu.Unlock()
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+session)
+			var carried *core.AuthClaims
+			jwtAuth([]string{secret}, false)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				carried = core.GetClaims(r.Context())
+				tc.handle(w, r)
+			})).ServeHTTP(httptest.NewRecorder(), req)
+			require.NotNil(t, carried, "the request carried no session, so this proves nothing")
+			require.Equal(t, bystander.ID.String(), carried.UserID)
+
+			e, ok := audit.actions()["auth.login.refused"]
+			require.True(t, ok, "no auth.login.refused entry")
+			assert.Equal(t, target.ID.String(), e.ResourceID)
+			assert.Nil(t, e.UserID, "the refusal names the account the browser was signed in with")
+		})
+	}
 }
 
 // The token sign-in is served by the API router, which reaches the audit

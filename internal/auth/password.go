@@ -82,6 +82,12 @@ var argon2idDecoy = sync.OnceValue(func() string {
 // runs one compare against DecoyHash(algo), so it costs what an unknown
 // address costs and its timing does not reveal that the account exists.
 func VerifyPassword(algo, hash, password string) error {
+	return VerifyPasswordWith(CompareHash, algo, hash, password)
+}
+
+// VerifyPasswordWith is VerifyPassword with compare in place of CompareHash.
+// Every compare a verification runs goes through it, the decoy's included.
+func VerifyPasswordWith(compare func(hash, password string) error, algo, hash, password string) error {
 	var refused error
 	switch hash {
 	case "":
@@ -92,15 +98,15 @@ func VerifyPassword(algo, hash, password string) error {
 		refused = errors.New("account belongs to a trusted issuer: no password authentication")
 	}
 	if refused != nil {
-		_ = compareHash(DecoyHash(algo), password) // timing only, the result is discarded
+		_ = compare(DecoyHash(algo), password) // timing only, the result is discarded
 		return refused
 	}
-	return compareHash(hash, password)
+	return compare(hash, password)
 }
 
-// compareHash checks password against hash, reading the algorithm from the
+// CompareHash checks password against hash, reading the algorithm from the
 // hash's prefix.
-func compareHash(hash, password string) error {
+func CompareHash(hash, password string) error {
 	if strings.HasPrefix(hash, "$argon2id$") {
 		return verifyArgon2id(hash, password)
 	}

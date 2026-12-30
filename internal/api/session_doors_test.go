@@ -323,23 +323,20 @@ func TestLogin_MemberOnlyAccountAnswersAsAWrongPassword(t *testing.T) {
 		t.Skip("integration test requires Docker (testcontainers)")
 	}
 	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
+		compares := logEngineCompares(t)
 		rg := newDoorRig(t, pool)
 		doors := map[string]func(*domain.User, string, string) *httptest.ResponseRecorder{"login": rg.login, "token": rg.token}
 		for name, open := range doors {
 			member := rg.account(core.RoleSiteMember)
-			const rounds = 10
-			var right, wrong []time.Duration
-			for i := range rounds {
-				var good, bad *httptest.ResponseRecorder
-				right = append(right, signInCost(t, func() { good = open(member, tokenTestPassword, manyNetworks(100+i)) }))
-				wrong = append(wrong, signInCost(t, func() { bad = open(member, "not-the-password", manyNetworks(200+i)) }))
-				require.Equal(t, http.StatusUnauthorized, bad.Code, name)
-				require.Equal(t, bad.Code, good.Code, name)
-				assert.Equal(t, withoutRequestID(t, bad), withoutRequestID(t, good), name)
-				assert.Empty(t, good.Result().Cookies(), name)
-			}
-			ratio := float64(median(right)) / float64(median(wrong))
-			assert.True(t, ratio >= 0.5 && ratio <= 2.0, "%s: the right password costs %.2f of a wrong one", name, ratio)
+			var good, bad *httptest.ResponseRecorder
+			right := compares.during(func() { good = open(member, tokenTestPassword, manyNetworks(100)) })
+			wrong := compares.during(func() { bad = open(member, "not-the-password", manyNetworks(200)) })
+			require.Equal(t, http.StatusUnauthorized, bad.Code, name)
+			require.Equal(t, bad.Code, good.Code, name)
+			assert.Equal(t, withoutRequestID(t, bad), withoutRequestID(t, good), name)
+			assert.Empty(t, good.Result().Cookies(), name)
+			assert.Equal(t, oneBcrypt, wrong, "%s: a wrong password", name)
+			assert.Equal(t, wrong, right, "%s: the right password", name)
 		}
 	})
 }

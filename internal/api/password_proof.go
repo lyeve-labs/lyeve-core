@@ -70,13 +70,12 @@ func (h *AuthHandler) provePassword(ctx context.Context, door string, user *doma
 		// only the id the lockout counts against, whether a credential arrived
 		// at all (an empty one means a truncated or malformed body rather than
 		// a wrong password) and whether the stored hash was present.
-		attemptCtx := failedAttemptContext(ctx, user)
-		slog.InfoContext(attemptCtx, door+" failed: password did not verify",
+		slog.InfoContext(failedAttemptContext(ctx, user), door+" failed: password did not verify",
 			"user_id", user.ID,
 			"credential_supplied", password != "",
 			"hash_present", user.PasswordHash != "",
 			"algo", h.passwordHashAlgo)
-		h.recordDeviceLogin(attemptCtx, user.ID, fp, false)
+		h.recordDeviceLogin(deviceHistoryContext(ctx, user.TenantID), user.ID, fp, false)
 		return errPasswordRefused
 	}
 	h.releasePasswordAttempt(ctx, user.ID, lock)
