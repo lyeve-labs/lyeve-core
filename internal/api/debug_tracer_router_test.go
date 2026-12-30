@@ -17,7 +17,7 @@ import (
 func TestDebugTracer_AnswersOnlyASuperAdmin(t *testing.T) {
 	cfg := testConfig()
 	cfg.DebugTracer = true
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, cfg,
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, cfg,
 		WithLifetime(testLifetime(t)), WithPluginStatus(stubPluginStatusProvider{report: plugin.PluginStatusReport{}}))
 	require.NoError(t, err)
 

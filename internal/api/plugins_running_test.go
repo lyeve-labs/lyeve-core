@@ -127,7 +127,7 @@ func keyHolding(roles, scopes []string) RouterOption {
 // tenant it acts in decides what is withheld, and a caller with no session
 // is refused.
 func TestRunningPlugins_EverySignedInRoleOnTheAdminRouter(t *testing.T) {
-	h, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+	h, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 		WithLifetime(testLifetime(t)), WithPluginStatus(runningReport()), WithEntitlements(tenantRefusals{"acme": {"search"}}))
 	require.NoError(t, err)
 

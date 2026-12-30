@@ -126,10 +126,11 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// the rows cached against the old column set. The plugin that edits a
 	// schema drops the content caches through the shared content store.
 	userStore := db.NewUserStore(pool)
+	sessionVersion := tokenVersionGetter(newSessionVersions(userStore, pool))
 	// Auto-mounted via RoutesPlugin.
 
 	contentHandler := &ContentHandler{store: contentStore, schemas: contentSchemas, rules: o.contentRules, hooks: hookRegistry, perms: o.permissionChecker, localizer: o.contentLocalizer, revisions: o.recordRevisions, streamDeadlineWarn: new(sync.Once), streamSlots: new(streamSlots),
-		streamCredential: streamCredential(tokenVersionGetter(userStore), o.apiKeyAuth)}
+		streamCredential: streamCredential(sessionVersion, o.apiKeyAuth)}
 
 	secureCook := cfg.SecureCookie
 	authHandler := NewAuthHandler(userStore, o.mfaStore, pool, cfg.JWTSecret, cfg.JWTExpirySecs, secureCook, cfg.PasswordHashAlgo)
@@ -203,7 +204,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		chain.mws = append(chain.mws, o.admission...)
 		// A session the engine has ended reaches the plugin middleware with
 		// no caller, and gets its claims back before the routes judge it.
-		hideEnded, restoreEnded := hideEndedSession(tokenVersionGetter(userStore))
+		hideEnded, restoreEnded := hideEndedSession(sessionVersion)
 		chain.mws = append(chain.mws, hideEnded)
 		// Caller-supplied extra middleware.
 		chain.mws = append(chain.mws, o.extra...)
@@ -219,7 +220,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 
 		// Mount the routes the plugins and the other owners declared.
 		publicRL := buildPublicRateLimiter(o)
-		mountDeclaredRoutes(r, o.pluginRoutes, o.ownerRoutes, o.entitlements.Withholds, "/api/v1", true, cfg.MaxJSONBodyBytes, publicRL, apimw.RequirePublicTenant(cfg.MultiTenant, o.tenantRoster), tokenVersionCheck(tokenVersionGetter(userStore)))
+		mountDeclaredRoutes(r, o.pluginRoutes, o.ownerRoutes, o.entitlements.Withholds, "/api/v1", true, cfg.MaxJSONBodyBytes, publicRL, apimw.RequirePublicTenant(cfg.MultiTenant, o.tenantRoster), tokenVersionCheck(sessionVersion))
 
 		// Public: obtain Bearer token (rate-limited to prevent brute-force).
 		// Body-capped for the same reason as its admin counterpart: this is
@@ -261,7 +262,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// probe that returns nothing but liveness. Authentication still applies.
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Get("/health", healthHandlerFn(pool))
 			r.Get("/ready", readyHandlerFn(pool, schemaCount(contentSchemas), schemaPresent))
 		})
@@ -269,7 +270,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// All routes below require auth (JWT or API key).
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Use(apimw.CSRFCheck)
 			r.Use(apimw.ContentLengthLimit(cfg.MaxJSONBodyBytes))
 			// API key scope enforcement: gates API key requests based on their

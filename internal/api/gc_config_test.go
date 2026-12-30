@@ -36,7 +36,7 @@ func gogcInForce() int64 {
 
 func gcConfigRequest(t *testing.T, method, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(), WithLifetime(testLifetime(t)))
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(), WithLifetime(testLifetime(t)))
 	require.NoError(t, err)
 	req := httptest.NewRequest(method, "/api/admin/debug/gc-config", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+bearerWithRoles(t, "super_admin"))

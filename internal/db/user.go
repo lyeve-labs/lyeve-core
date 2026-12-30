@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/bits"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // UserStore handles CRUD for sys_users.
@@ -557,6 +560,58 @@ func (s *UserStore) GetTokenVersion(ctx context.Context, id uuid.UUID) (int, err
 		return 0, fmt.Errorf("get token version: %w", err)
 	}
 	return v, nil
+}
+
+// GetTokenVersions returns the current token_version of each account in ids.
+// An account that does not exist is left out, and so is one the read did not
+// reach because SQL Server had a lock in the way. Without row versions a read
+// there waits for an open write, so one held account would keep the answer from
+// all the others. NOWAIT ends the read at the lock instead, and changes nothing
+// where row versions are on. Ask GetTokenVersion for an account left out.
+func (s *UserStore) GetTokenVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]int, error) {
+	versions := make(map[uuid.UUID]int, len(ids))
+	if len(ids) == 0 {
+		return versions, nil
+	}
+	// The list is filled up to a power of two with its last id, so the
+	// database sees a handful of statements rather than one for every length.
+	args := make([]any, 1<<bits.Len(uint(len(ids)-1)))
+	marks := make([]string, len(args))
+	for i := range args {
+		args[i], marks[i] = ids[min(i, len(ids)-1)], "$"+strconv.Itoa(i+1)
+	}
+	hint := ""
+	if s.pool.Engine() == "mssql" {
+		hint = " WITH (NOWAIT)"
+	}
+	// lyeve:cross-tenant sys_users by the account ids in the callers' own verified tokens
+	rows, err := s.pool.Query(ctx, `SELECT id, token_version FROM sys_users`+hint+` WHERE id IN (`+strings.Join(marks, ", ")+`)`, args...)
+	if isMSSQLLockTimeout(err) {
+		return versions, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get token versions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var v int
+		if err := rows.Scan(scanUUID(s.pool.Engine(), &id), &v); err != nil {
+			return nil, fmt.Errorf("get token versions: %w", err)
+		}
+		versions[id] = v
+	}
+	if err := rows.Err(); err != nil && !isMSSQLLockTimeout(err) {
+		return nil, fmt.Errorf("get token versions: %w", err)
+	}
+	return versions, nil
+}
+
+// isMSSQLLockTimeout reports whether SQL Server ended a statement because it
+// would not wait longer for a lock.
+func isMSSQLLockTimeout(err error) bool {
+	var msErr mssql.Error
+	return errors.As(err, &msErr) && msErr.Number == 1222
 }
 
 // SetPassword replaces a user's password hash and bumps token_version in the

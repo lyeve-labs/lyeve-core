@@ -35,13 +35,13 @@ type fakeDB struct {
 	engine    string
 	queryRows *sql.Rows
 	queryRow  *sql.Row
-	// queryRowFactory, when set, supplies a fresh *sql.Row per QueryRow call
-	// (a single *sql.Row can only be scanned once).
-	queryRowFactory func() *sql.Row
-	beginTx         *sql.Tx
-	beginErr        error
-	connVal         *sql.Conn
-	connErr         error
+	// queryFactory, when set, supplies fresh *sql.Rows per Query call (one
+	// *sql.Rows can only be read once).
+	queryFactory func(args ...any) *sql.Rows
+	beginTx      *sql.Tx
+	beginErr     error
+	connVal      *sql.Conn
+	connErr      error
 }
 
 // QueryRow answers a row or an error, never neither. Callers check the error
@@ -50,15 +50,15 @@ type fakeDB struct {
 // nothing configured for the query is a fake that cannot serve it, and a
 // closed pool says exactly that.
 func (f *fakeDB) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, error) {
-	if f.queryRowFactory != nil {
-		return f.queryRowFactory(), nil
-	}
 	if f.queryRow == nil {
 		return getClosedDB().QueryRowContext(ctx, q, args...), nil
 	}
 	return f.queryRow, nil
 }
 func (f *fakeDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	if f.queryFactory != nil {
+		return f.queryFactory(args...), nil
+	}
 	if f.queryRows == nil {
 		return nil, sql.ErrConnDone
 	}

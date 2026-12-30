@@ -107,7 +107,7 @@ func TestPoolHealth_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
 			TrackedShapes:    1,
 		},
 	}}
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 		WithLifetime(testLifetime(t)), WithPoolHealthProvider(provider))
 	require.NoError(t, err)
 

@@ -152,7 +152,8 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	}
 	// A session the engine has ended reaches the plugin middleware with no
 	// caller, and gets its claims back before the routes judge it.
-	hideEnded, restoreEnded := hideEndedSession(tokenVersionGetter(db.NewUserStore(pool)))
+	sessionVersion := tokenVersionGetter(newSessionVersions(db.NewUserStore(pool), pool))
+	hideEnded, restoreEnded := hideEndedSession(sessionVersion)
 	r.Use(hideEnded)
 	// Caller-supplied extra middleware.
 	for _, mw := range o.extra {
@@ -169,7 +170,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 
 	secureCook := cfg.SecureCookie
 	userStore := db.NewUserStore(pool)
-	sessionCurrent := tokenVersionCheck(tokenVersionGetter(userStore))
+	sessionCurrent := tokenVersionCheck(sessionVersion)
 	// The registry the console reads. It is whatever engine a plugin
 	// registered, and nothing when none has, in which case the schema routes
 	// are simply absent.
@@ -363,7 +364,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		// Authentication still applies. Mirrors the API router.
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Get("/health", healthHandlerFn(pool))
 			r.Get("/ready", readyHandlerFn(pool, schemaCount(adminSchemas), adminSchemaPresent))
 		})
@@ -371,7 +372,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		// Authenticated routes
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Use(apimw.CSRFCheck)
 			r.Use(withEngineBodyLimits(apimw.ContentLengthLimit(cfg.MaxJSONBodyBytes)))
 			// API key scope enforcement: gates X-API-Key requests by their

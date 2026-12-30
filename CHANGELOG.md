@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The session checks of requests that arrive together share one database read. Before, each check took a database connection of its own ahead of its handler, so on a busy pool an authenticated request waited for a connection twice. A session that ended is still refused on its next request.
 - On an install with several tenants, a sign-in at a host that names no tenant reads and writes its device history in the tenant the session acts in, and a failed one in the account's own tenant. Before, both used no tenant at all, so a trusted device was never recognized there. A device login does the same. The first sign-in from each device after the upgrade scores as a new device there.
 - The audit entry of a refused sign-in names no actor. Before, a refusal from a browser that still held somebody's session named that person as the one who tried.
 - Restoring a revision runs the `after_response` subscribers, as an update does. A subscriber that removes a field from an answer now removes it from the restored entry too.
