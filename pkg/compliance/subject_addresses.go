@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,7 +33,9 @@ type SubjectAddressFunc func(ctx context.Context, host core.Host, accountID stri
 // tables hold address, each with the addresses it holds there. It may return
 // more than match, such as every row the column's collation folds to
 // address: the resolver keeps an account only where SameAddress confirms one
-// of its addresses and its tenant is tenant.
+// of its addresses and its tenant is tenant. An empty tenant asks for the
+// accounts of every tenant, each under its own. The legal hold check asks
+// that, because an erasure by address reaches the rows in all of them.
 type SubjectHolderFunc func(ctx context.Context, host core.Host, tenant, address string) ([]SubjectAccount, error)
 
 // SubjectHolderResolver names the accounts of a tenant that hold an address.
@@ -177,8 +180,26 @@ type subjectAddressesKey struct{}
 // count. The count of shared addresses also rides on ctx: rows under them
 // stay, so the run reports itself unfinished.
 func ResolveSubjectAddresses(ctx context.Context, identifier string, erasers []SubjectEraser) (context.Context, error) {
-	var set []SubjectAddress
-	dropped := 0
+	accounts, set, dropped, err := subjectReach(ctx, identifier, erasers)
+	if err != nil {
+		return ctx, err
+	}
+	if dropped > 0 {
+		slog.WarnContext(ctx, "subject_addresses_dropped", "count", dropped, "reason", "not an email address")
+	}
+	set, shared, err := dropShared(ctx, set, accounts, erasers)
+	if err != nil {
+		return ctx, err
+	}
+	ctx = context.WithValue(ctx, subjectAddressesSharedKey{}, shared)
+	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
+	return context.WithValue(ctx, subjectAddressesKey{}, set), nil
+}
+
+// subjectReach returns the accounts identifier names, every address it and
+// they stand for before the shared ones are left out, and how many values
+// were dropped because they are no address.
+func subjectReach(ctx context.Context, identifier string, erasers []SubjectEraser) (accounts []SubjectAccount, set []SubjectAddress, dropped int, err error) {
 	add := func(tenant string, addresses []string) {
 		for _, a := range addresses {
 			if a != "" && tenant != "" && !core.ValidEmail(a) {
@@ -196,12 +217,11 @@ func ResolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	if _, err := uuid.Parse(identifier); err != nil {
 		add("", []string{identifier})
 	}
-	var accounts []SubjectAccount
 	for _, e := range erasers {
 		if r, ok := e.(SubjectAccountResolver); ok {
 			found, err := r.SubjectAccounts(ctx, identifier)
 			if err != nil {
-				return ctx, err
+				return nil, nil, 0, err
 			}
 			accounts = append(accounts, found...)
 		}
@@ -217,21 +237,62 @@ func ResolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 		for _, a := range accounts {
 			addresses, err := d.accountAddresses(ctx, a.ID)
 			if err != nil {
-				return ctx, fmt.Errorf("%s subject addresses: %w", d.name, err)
+				return nil, nil, 0, fmt.Errorf("%s subject addresses: %w", d.name, err)
 			}
 			add(a.Tenant, addresses)
 		}
 	}
-	if dropped > 0 {
-		slog.WarnContext(ctx, "subject_addresses_dropped", "count", dropped, "reason", "not an email address")
+	return accounts, set, dropped, nil
+}
+
+// subjectNames returns every name a legal hold can know the subject by: the
+// identifier, the id of each account it names, and each address those
+// accounts hold. An address a plugin keeps for an account, such as the one a
+// linked identity asserts, names that account too, because the plugin's
+// eraser reaches the account's rows by it. An address another account shares
+// is among them although the erasure leaves its rows, because the subject's
+// own record holds it and is erased.
+//
+// A hold may spell an address composed or decomposed, so each is named in the
+// forms AddressForms gives.
+func subjectNames(ctx context.Context, identifier string, erasers []SubjectEraser) ([]string, error) {
+	subjects := []string{identifier}
+	for _, e := range erasers {
+		d, ok := e.(*DeclaredEraser)
+		if !ok || !strings.Contains(identifier, "@") {
+			continue
+		}
+		holders, err := d.AddressHolders(ctx, "", identifier)
+		if err != nil {
+			return nil, fmt.Errorf("%s address holders: %w", d.name, err)
+		}
+		for _, h := range holders {
+			if slices.ContainsFunc(h.Addresses, func(a string) bool { return SameAddress(a, identifier) }) {
+				subjects = append(subjects, h.ID)
+			}
+		}
 	}
-	set, shared, err := dropShared(ctx, set, accounts, erasers)
-	if err != nil {
-		return ctx, err
+	names := []string{identifier}
+	add := func(name string) {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
-	ctx = context.WithValue(ctx, subjectAddressesSharedKey{}, shared)
-	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
-	return context.WithValue(ctx, subjectAddressesKey{}, set), nil
+	for _, subject := range subjects {
+		accounts, set, _, err := subjectReach(ctx, subject, erasers)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range accounts {
+			add(a.ID)
+		}
+		for _, a := range set {
+			for _, form := range AddressForms(a.Address) {
+				add(form.(string))
+			}
+		}
+	}
+	return names, nil
 }
 
 type subjectAddressesSharedKey struct{}

@@ -253,6 +253,14 @@ func RunSubjectErasureWithHolds(ctx context.Context, identifier string) (Erasure
 // Every erasure path asks through it, so a plugin's own erasure route answers
 // a failed check as the engine's does.
 //
+// A hold and a request can name one person differently, one by account id and
+// the other by an address. So the checker is asked for every name subjectNames
+// finds, and a hold on any account the erasure would clear, in any tenant,
+// stops the whole run. Names that cannot be read leave the answer unknown, as
+// a checker that fails does.
+//
+// Under proceed a check that failed in part still reports the holds it found.
+//
 // No registered checker means no hold can exist: the erasure proceeds. That
 // is the only case where an absent answer is a safe answer, and it is why
 // this does not collapse into one fail-open or fail-closed policy.
@@ -261,20 +269,37 @@ func CheckSubjectHolds(ctx context.Context, identifier string) ([]HoldRef, error
 	if checker == nil {
 		return nil, nil
 	}
-	holds, err := checker.SubjectHolds(ctx, identifier)
-	if err == nil {
+	names, failed := subjectNames(ctx, identifier, SubjectErasers())
+	if failed != nil {
+		names = []string{identifier}
+	}
+	var holds []HoldRef
+	for _, name := range names {
+		found, err := checker.SubjectHolds(ctx, name)
+		if err != nil {
+			failed = err
+			continue
+		}
+		for _, h := range found {
+			if !slices.Contains(holds, h) {
+				holds = append(holds, h)
+			}
+		}
+	}
+	if failed == nil {
 		return holds, nil
 	}
 	if proceedOnHoldCheckFailure() {
-		slog.WarnContext(ctx, "legal hold check failed; erasing anyway because LYEVE_GDPR_HOLD_CHECK=proceed",
+		slog.WarnContext(ctx, "legal hold check failed; going by the holds it did find because LYEVE_GDPR_HOLD_CHECK=proceed",
 			"subject_ref", subjectRef(identifier),
-			"err", err,
+			"holds", len(holds),
+			"err", failed,
 		)
-		return nil, nil
+		return holds, nil
 	}
 	slog.ErrorContext(ctx, "legal hold check failed; refusing erasure rather than risk destroying held evidence",
 		"subject_ref", subjectRef(identifier),
-		"err", err,
+		"err", failed,
 	)
 	return nil, ErrHoldCheckUnavailable
 }
