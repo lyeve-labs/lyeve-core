@@ -56,7 +56,7 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 		encSecret, _, err := h.mfaStore.GetEnabled(ctx, u.ID)
 		if errors.Is(err, core.ErrNotFound) {
 			// The only second factor is a passkey, which holds no code.
-			return core.ErrStepUpUnavailable
+			return core.ErrStepUpPasskeyOnly
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "step-up totp secret read failed", "err", err, "user_id", u.ID)
