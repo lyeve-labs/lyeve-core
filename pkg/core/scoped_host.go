@@ -62,7 +62,7 @@ type StartSettings interface {
 type StartTracker interface {
 	// TrackStart returns the settings one plugin reads for its whole life, and
 	// a function to call when its Start has returned. reloads says the plugin
-	// started and reads its configuration again after each save.
+	// started and is asked to read its configuration again after each save.
 	TrackStart() (settings StartSettings, started func(reloads bool))
 }
 

@@ -101,6 +101,15 @@ func TestPluginSettings_ReadOnlyInStartIsReportedAsReadAtStart(t *testing.T) {
 	}
 }
 
+// A plugin swapped on a running engine reads its settings in Start again, and
+// they wait for the next start as they did the first time.
+func TestPluginSettings_AReplacedPluginIsStillReportedAsReadAtStart(t *testing.T) {
+	a := startSettingsPlugins(t, &settingsPlugin{name: "once"})
+	_, err := a.ReloadPlugin(context.Background(), "once")
+	require.NoError(t, err)
+	assert.True(t, config.ActiveResolver().Resolve("once_mode").ReadAtStart)
+}
+
 // A wrong value can stop a plugin, and the schema that names the valid ones is
 // what an operator needs then. A plugin nothing starts has no settings to show.
 func TestPluginSettings_AFailedPluginStillDescribesItsSettings(t *testing.T) {

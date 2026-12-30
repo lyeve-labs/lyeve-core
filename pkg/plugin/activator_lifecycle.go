@@ -156,9 +156,7 @@ func (a *Activator) ReloadPlugin(ctx context.Context, name string) ([]RouteDecl,
 	p := factory()
 	a.recordPhase(name, PhaseStarting)
 	a.logger.Info("hot-reload: starting plugin", "plugin", name)
-	caps := CapPolicy(name)
-	scoped := core.NewScopedHost(a.host, name, caps)
-	if err := safeStart(ctx, p, scoped); err != nil {
+	if err := a.startPlugin(ctx, name, p); err != nil {
 		a.logger.Error("plugin start during hot-reload failed", "plugin", name, "err", err)
 		a.recordFailure(name, err)
 		return nil, err
@@ -282,7 +280,8 @@ func safeStart(ctx context.Context, p core.Plugin, host core.Host) (err error) {
 
 // startPlugin starts p on a host scoped to its grant. What it reads until
 // Start returns is counted as read at start, unless the plugin is up and
-// reloads its configuration after a save.
+// implements core.Reloadable. Which of those settings its reload reads again
+// is known only once it has run, so all of them count as read later.
 func (a *Activator) startPlugin(ctx context.Context, name string, p core.Plugin) error {
 	scoped := core.NewScopedHost(a.host, name, CapPolicy(name))
 	started := scoped.TrackStart()
