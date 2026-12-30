@@ -181,3 +181,71 @@ func TestCheckSubjectHolds_FailedCheckFollowsTheSetting(t *testing.T) {
 		t.Fatalf("holds = %v, err = %v, want the checker's hold", holds, err)
 	}
 }
+
+// unreadableAccounts cannot name the subject's accounts.
+type unreadableAccounts struct{ countingEraser }
+
+func (*unreadableAccounts) SubjectAccounts(context.Context, string) ([]compliance.SubjectAccount, error) {
+	return nil, errors.New("connection refused")
+}
+
+// oneAccount names the subject's account.
+type oneAccount struct{ countingEraser }
+
+func (*oneAccount) SubjectAccounts(context.Context, string) ([]compliance.SubjectAccount, error) {
+	return []compliance.SubjectAccount{{ID: heldAccount, Tenant: "acme", Addresses: []string{"subject@example.com"}}}, nil
+}
+
+const heldAccount = "6f1c2a0e-4b7d-4c1e-9a3f-2d5e8b7c1a90"
+
+// answersFor holds one name and fails on another.
+type answersFor struct{ held, fails string }
+
+func (a answersFor) SubjectHolds(_ context.Context, identifier string) ([]compliance.HoldRef, error) {
+	switch identifier {
+	case a.held:
+		return []compliance.HoldRef{{ID: "h-4"}}, nil
+	case a.fails:
+		return nil, errors.New("retention store is down")
+	}
+	return nil, nil
+}
+
+// A check that answered for some of the subject's names and not for others is
+// a failed check: it refuses. An install that set proceed still keeps what
+// the part that answered holds.
+func TestCheckSubjectHolds_CheckThatFailedInPart(t *testing.T) {
+	t.Cleanup(func() {
+		compliance.ResetHoldChecker()
+		compliance.ResetSubjectErasers()
+	})
+	const subject = "subject@example.com"
+	for _, tc := range []struct {
+		name, setting string
+		accounts      compliance.SubjectEraser
+		checker       compliance.HoldChecker
+		wantHolds     int
+		wantErr       error
+	}{
+		{"accounts unreadable refuses", "", &unreadableAccounts{}, answersFor{}, 0, compliance.ErrHoldCheckUnavailable},
+		{"accounts unreadable, proceed keeps the hold on the name given", "proceed", &unreadableAccounts{}, answersFor{held: subject}, 1, nil},
+		{"accounts unreadable, proceed with no hold", "proceed", &unreadableAccounts{}, answersFor{}, 0, nil},
+		{"one name unanswered refuses", "", &oneAccount{}, answersFor{fails: heldAccount}, 0, compliance.ErrHoldCheckUnavailable},
+		{"one name unanswered, proceed keeps the other's hold", "proceed", &oneAccount{}, answersFor{held: heldAccount, fails: subject}, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compliance.ResetSubjectErasers()
+			compliance.RegisterSubjectEraser(tc.accounts)
+			compliance.RegisterHoldChecker(tc.checker)
+			t.Setenv("LYEVE_GDPR_HOLD_CHECK", tc.setting)
+
+			holds, err := compliance.CheckSubjectHolds(context.Background(), subject)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if len(holds) != tc.wantHolds {
+				t.Fatalf("holds = %v, want %d", holds, tc.wantHolds)
+			}
+		})
+	}
+}
