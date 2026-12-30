@@ -136,7 +136,7 @@ func TestPluginsStatus_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
 		for _, row := range rows {
 			assert.NotContains(t, row, "version")
 			assert.NotContains(t, row, "last_error")
-			assert.JSONEq(t, `false`, string(row["requested"]))
+			assert.NotContains(t, row, "requested", "false would say a running plugin was not requested")
 			assert.JSONEq(t, `true`, string(row["entitled"]), "the row says whether the plugin is enabled")
 		}
 		assert.JSONEq(t, `"failed"`, string(rows[0]["phase"]))

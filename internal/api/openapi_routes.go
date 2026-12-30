@@ -609,7 +609,7 @@ func pluginStatusDescription() string {
 	return "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most " +
 		strconv.Itoa(core.ManifestLabelMax) + " characters, a description of at most " + strconv.Itoa(core.ManifestDescriptionMax) +
 		", a category (" + strings.Join(names, ", ") + ") and a maturity (" + string(core.MaturityStable) + " or " + string(core.MaturityBeta) +
-		"). A plugin that does not is listed by its name."
+		"). A plugin that does not is listed by its name. An admin without super_admin reads compiled and plugins only, and a row then has no requested, version or last_error."
 }
 
 // documentPluginRoutes writes the routes the active plugins declared, and

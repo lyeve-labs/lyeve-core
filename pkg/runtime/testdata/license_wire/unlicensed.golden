@@ -1469,7 +1469,7 @@ body (json, newline):
     },
     "/api/admin/plugins/status": {
       "get": {
-        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name.",
+        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name. An admin without super_admin reads compiled and plugins only, and a row then has no requested, version or last_error.",
         "operationId": "listPluginStatus",
         "responses": {
           "200": {
@@ -4716,7 +4716,7 @@ body (json, newline):
     },
     "/api/admin/plugins/status": {
       "get": {
-        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name.",
+        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name. An admin without super_admin reads compiled and plugins only, and a row then has no requested, version or last_error.",
         "operationId": "listPluginStatus",
         "responses": {
           "200": {
