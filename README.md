@@ -127,6 +127,10 @@ Replace the URL with your database's address. Point it at MySQL or SQL Server
 instead and nothing else changes. A Kubernetes starting point is in
 [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml).
 
+Templates that run the engine and LyEve Console on Render, DigitalOcean, Google
+Cloud Run, Azure, AWS, Fly.io, Railway or any Ubuntu server are in
+[`lyeve-template-deployment`](https://github.com/lyeve-labs/lyeve-template-deployment).
+
 ## Configuration
 
 | Variable | Required | What it does |
