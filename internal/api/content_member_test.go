@@ -228,7 +228,7 @@ func TestContent_MemberNeverPublishes(t *testing.T) {
 			refused(rg.call(member, http.MethodPost, "own_notes", body), body)
 		}
 		assert.Len(t, fx.list(t, fx.ctx, "own_notes", "?filters[_status]=published"), before, "a refused create stored nothing")
-		assert.Equal(t, http.StatusUnprocessableEntity, rg.call(member, http.MethodPost, "own_notes", `{}`).Code, "a body with no data")
+		assert.Equal(t, http.StatusBadRequest, rg.call(member, http.MethodPost, "own_notes", `{}`).Code, "a body with no data")
 
 		id := createdID(t, rg.call(member, http.MethodPost, "own_notes", `{"data":{"title":"m"}}`))
 		own := "own_notes/" + id

@@ -122,6 +122,12 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	// The write replaces every link, so a body that names none by mistake
+	// would clear them all. An empty list is how a caller clears them.
+	if body.IDs == nil {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "the request body must carry the related entries' ids in an ids list")
+		return
+	}
 
 	f, err := h.relationField(r, schemaName, fieldName)
 	if err != nil {

@@ -2612,7 +2612,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
-        "description": "A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
+        "description": "The record's fields go in a data object, and a body without one is refused. A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -2638,6 +2638,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -3229,6 +3232,9 @@ body (json, newline):
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -5230,7 +5236,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
-        "description": "A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
+        "description": "The record's fields go in a data object, and a body without one is refused. A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -5256,6 +5262,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -5847,6 +5856,9 @@ body (json, newline):
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"

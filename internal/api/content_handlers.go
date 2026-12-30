@@ -190,6 +190,9 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
+	if refuseNoData(w, r, input.Data) {
+		return
+	}
 	if err := coerceNumbers(sc, input.Data); err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 		return
@@ -269,6 +272,9 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
+	if refuseNoData(w, r, input.Data) {
+		return
+	}
 	sent := input.Data
 	input.Data = withoutStatus(sent)
 	if err := coerceNumbers(sc, input.Data); err != nil {
@@ -325,6 +331,18 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	h.runAfterResponse(r, schemaName, "update", item.Data)
 	item.Data = mask(item.Data)
 	respond(w, http.StatusOK, item)
+}
+
+// refuseNoData answers 400 when a write body holds no data object, and reports
+// whether it did. The decoder passes over a key it does not know, so fields
+// sent beside data and not in it would be lost under a success. An empty
+// object is an entry with no values, and is stored.
+func refuseNoData(w http.ResponseWriter, r *http.Request, data map[string]any) bool {
+	if data != nil {
+		return false
+	}
+	httpx.ErrorReq(w, r, http.StatusBadRequest, "the request body must carry the entry's fields in a data object")
+	return true
 }
 
 // errAnswered is what a save passed to saveRacing returns once it has
@@ -442,6 +460,10 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, item := range body.Items {
+		if item == nil {
+			httpx.ErrorReq(w, r, http.StatusBadRequest, "each item must be an object holding the entry's fields")
+			return
+		}
 		if err := coerceNumbers(sc, item); err != nil {
 			httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 			return
