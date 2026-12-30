@@ -201,3 +201,35 @@ func TestMySQLConn_ClosingThePoolLeavesNoSession(t *testing.T) {
 	require.NoError(t, guarded.Close())
 	assert.Eventually(t, func() bool { return sessions() == 0 }, 3*time.Second, 10*time.Millisecond)
 }
+
+// A pool closed right after a cancel still stops the statement. A write that
+// waits for a lock would land once it got the lock otherwise.
+func TestMySQLConn_ClosingThePoolWaitsForItsStops(t *testing.T) {
+	pool, dsn := testdb.MySQLWithDSN(t)
+	observer := pool.SQLDB()
+	killLeftovers(t, observer)
+	bg := context.Background()
+	_, err := observer.ExecContext(bg, `CREATE TABLE cancel_probe (v INT NOT NULL)`)
+	require.NoError(t, err)
+	_, err = observer.ExecContext(bg, `INSERT INTO cancel_probe (v) VALUES (1)`)
+	require.NoError(t, err)
+	for range 5 {
+		engine, err := db.Connect(bg, dsn, 2)
+		require.NoError(t, err)
+		locker, err := observer.BeginTx(bg, nil)
+		require.NoError(t, err)
+		_, err = locker.ExecContext(bg, `UPDATE cancel_probe SET v = v`)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(bg, 200*time.Millisecond)
+		_, err = engine.SQLDB().ExecContext(ctx, `UPDATE /* canceled-probe */ cancel_probe SET v = v + 1`)
+		cancel()
+		engine.Close()
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NoError(t, locker.Rollback())
+		require.Eventually(t, func() bool { return len(runningOn(t, observer)) == 0 }, 3*time.Second, 10*time.Millisecond)
+	}
+	var v int
+	require.NoError(t, observer.QueryRowContext(bg, `SELECT v FROM cancel_probe`).Scan(&v))
+	assert.Equal(t, 1, v, "a write that had failed landed after its pool closed")
+}

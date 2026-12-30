@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -93,21 +94,18 @@ func (r *countedRows) Close() error {
 // connection asks the server which one it got.
 type mysqlConnector struct {
 	driver.Connector
-	// stopper asks the server to stop what canceled callers left running. Its
-	// one connection is outside the pool, because a pool full of slow
-	// statements is when there are callers that gave up.
-	stopper *sql.DB
+	stopper *mysqlStopper
 }
 
 func newMySQLConnector(c driver.Connector) mysqlConnector {
-	stopper := sql.OpenDB(c)
-	stopper.SetMaxOpenConns(1)
-	stopper.SetConnMaxIdleTime(time.Minute)
-	return mysqlConnector{Connector: c, stopper: stopper}
+	pool := sql.OpenDB(c)
+	pool.SetMaxOpenConns(1)
+	pool.SetConnMaxIdleTime(time.Minute)
+	return mysqlConnector{Connector: c, stopper: &mysqlStopper{pool: pool}}
 }
 
 // Close is what database/sql calls when the pool closes.
-func (c mysqlConnector) Close() error { return c.stopper.Close() }
+func (c mysqlConnector) Close() error { return c.stopper.close() }
 
 func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	conn, err := c.Connector.Connect(ctx)
@@ -131,8 +129,9 @@ func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
 // statement that stops whatever the session runs.
 //
 // Session ids are counted per server, and one address can lead to several
-// servers, so that statement names the server too. On any other it asks for
-// session 0, which no server has.
+// servers, so that statement names its host too. On another host it asks for
+// session 0, which no server has, so it stops nothing there and the statement
+// it was meant for runs on.
 const mysqlSessionQuery = `SELECT @@character_set_client = 'utf8mb4' AND @@character_set_connection = 'utf8mb4',
 	CONCAT('KILL QUERY IF(@@hostname = ', QUOTE(@@hostname), ', ', CONNECTION_ID(), ', 0)')`
 
@@ -175,7 +174,7 @@ type mysqlConn struct {
 	// stop is the statement that stops what this session runs, sent through
 	// stopper.
 	stop    string
-	stopper *sql.DB
+	stopper *mysqlStopper
 }
 
 // mysqlStopWait bounds the request to stop a statement, the wait for the
@@ -184,6 +183,49 @@ const mysqlStopWait = 5 * time.Second
 
 // mysqlNoSuchSession is the answer for a session that has ended.
 const mysqlNoSuchSession = 1094
+
+// mysqlStopper asks the server to stop what canceled callers left running. Its
+// pool holds one connection and is not the engine's, because a pool full of
+// slow statements is when there are callers that gave up.
+type mysqlStopper struct {
+	pool *sql.DB
+
+	mu      sync.Mutex
+	closing bool
+	pending sync.WaitGroup
+}
+
+// send runs stop on its own, for at most mysqlStopWait.
+func (s *mysqlStopper) send(ctx context.Context, stop string) {
+	done := func() {}
+	s.mu.Lock()
+	if !s.closing {
+		s.pending.Add(1)
+		done = s.pending.Done
+	}
+	s.mu.Unlock()
+	engine.GoSafe("db-mysql-stop-statement", func() {
+		defer done()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mysqlStopWait)
+		defer cancel()
+		_, err := s.pool.ExecContext(ctx, stop)
+		var myErr *mysql.MySQLError
+		if err == nil || (errors.As(err, &myErr) && myErr.Number == mysqlNoSuchSession) {
+			return
+		}
+		slog.WarnContext(ctx, "a canceled statement may still run on the database server", "err", err)
+	})
+}
+
+// close waits for the requests already made. A write whose caller was told it
+// failed would commit after the pool closed otherwise.
+func (s *mysqlStopper) close() error {
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	s.pending.Wait()
+	return s.pool.Close()
+}
 
 // stopCanceled stops on the server the statement that ctx canceled. The driver
 // only closes the connection. The server notices that once it has rows to
@@ -197,16 +239,7 @@ func (c *mysqlConn) stopCanceled(ctx context.Context) {
 	if ctx.Err() == nil || c.IsValid() {
 		return
 	}
-	engine.GoSafe("db-mysql-stop-statement", func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mysqlStopWait)
-		defer cancel()
-		_, err := c.stopper.ExecContext(ctx, c.stop)
-		var myErr *mysql.MySQLError
-		if err == nil || (errors.As(err, &myErr) && myErr.Number == mysqlNoSuchSession) {
-			return
-		}
-		slog.WarnContext(ctx, "a canceled statement may still run on the database server", "err", err)
-	})
+	c.stopper.send(ctx, c.stop)
 }
 
 // result counts rows as open on c, and stops the statement behind them when
