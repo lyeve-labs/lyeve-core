@@ -92,7 +92,7 @@ func TestHealthcheckTarget_ReachesAWildcardAddressOverLoopback(t *testing.T) {
 	for addr, want := range map[string]string{
 		"0.0.0.0:3002":  "http://127.0.0.1:3002/healthz",
 		":8080":         "http://127.0.0.1:8080/healthz",
-		"[::]:3002":     "http://[::1]:3002/healthz",
+		"[::]:3002":     "http://127.0.0.1:3002/healthz",
 		"10.0.0.5:3002": "http://10.0.0.5:3002/healthz",
 	} {
 		url, _, err := healthcheckTarget(addr, false)

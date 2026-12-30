@@ -58,11 +58,11 @@ func healthcheckTarget(addr string, useTLS bool) (string, *http.Client, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	// The IPv6 wildcard takes IPv4 connections too, and a container with IPv6
+	// off has no ::1 to dial.
 	switch host {
-	case "", "0.0.0.0":
+	case "", "0.0.0.0", "::":
 		host = "127.0.0.1"
-	case "::":
-		host = "::1"
 	}
 	target := net.JoinHostPort(host, port) + "/healthz"
 	if !useTLS {
