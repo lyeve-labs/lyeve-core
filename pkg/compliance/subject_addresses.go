@@ -35,7 +35,8 @@ type SubjectAddressFunc func(ctx context.Context, host core.Host, accountID stri
 // address: the resolver keeps an account only where SameAddress confirms one
 // of its addresses and its tenant is tenant. An empty tenant asks for the
 // accounts of every tenant, each under its own. The legal hold check asks
-// that, because an erasure by address reaches the rows in all of them.
+// that, because an erasure by address reaches the rows in all of them. It then
+// names an account already erased too, where rows under the address are left.
 type SubjectHolderFunc func(ctx context.Context, host core.Host, tenant, address string) ([]SubjectAccount, error)
 
 // SubjectHolderResolver names the accounts of a tenant that hold an address.
@@ -184,8 +185,8 @@ func ResolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	if err != nil {
 		return ctx, err
 	}
-	if dropped > 0 {
-		slog.WarnContext(ctx, "subject_addresses_dropped", "count", dropped, "reason", "not an email address")
+	if len(dropped) > 0 {
+		slog.WarnContext(ctx, "subject_addresses_dropped", "count", len(dropped), "reason", "not an email address")
 	}
 	set, shared, err := dropShared(ctx, set, accounts, erasers)
 	if err != nil {
@@ -197,13 +198,13 @@ func ResolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 }
 
 // subjectReach returns the accounts identifier names, every address it and
-// they stand for before the shared ones are left out, and how many values
-// were dropped because they are no address.
-func subjectReach(ctx context.Context, identifier string, erasers []SubjectEraser) (accounts []SubjectAccount, set []SubjectAddress, dropped int, err error) {
+// they stand for before the shared ones are left out, and the values it
+// dropped because core.ValidEmail refuses them.
+func subjectReach(ctx context.Context, identifier string, erasers []SubjectEraser) (accounts []SubjectAccount, set []SubjectAddress, dropped []string, err error) {
 	add := func(tenant string, addresses []string) {
 		for _, a := range addresses {
 			if a != "" && tenant != "" && !core.ValidEmail(a) {
-				dropped++
+				dropped = append(dropped, a)
 				continue
 			}
 			if a == "" || slices.ContainsFunc(set, func(held SubjectAddress) bool {
@@ -221,7 +222,7 @@ func subjectReach(ctx context.Context, identifier string, erasers []SubjectErase
 		if r, ok := e.(SubjectAccountResolver); ok {
 			found, err := r.SubjectAccounts(ctx, identifier)
 			if err != nil {
-				return nil, nil, 0, err
+				return nil, nil, nil, err
 			}
 			accounts = append(accounts, found...)
 		}
@@ -237,7 +238,7 @@ func subjectReach(ctx context.Context, identifier string, erasers []SubjectErase
 		for _, a := range accounts {
 			addresses, err := d.accountAddresses(ctx, a.ID)
 			if err != nil {
-				return nil, nil, 0, fmt.Errorf("%s subject addresses: %w", d.name, err)
+				return nil, nil, nil, fmt.Errorf("%s subject addresses: %w", d.name, err)
 			}
 			add(a.Tenant, addresses)
 		}
@@ -251,11 +252,19 @@ func subjectReach(ctx context.Context, identifier string, erasers []SubjectErase
 // linked identity asserts, names that account too, because the plugin's
 // eraser reaches the account's rows by it. An address another account shares
 // is among them although the erasure leaves its rows, because the subject's
-// own record holds it and is erased.
+// own record holds it and is erased. So is a value with an at sign that
+// core.ValidEmail refuses: no row is reached by it, but the record that holds
+// it is erased. A value without one may be another account's id.
 //
 // A hold may spell an address composed or decomposed, so each is named in the
 // forms AddressForms gives.
 func subjectNames(ctx context.Context, identifier string, erasers []SubjectEraser) ([]string, error) {
+	names := []string{identifier}
+	add := func(name string) {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
 	subjects := []string{identifier}
 	for _, e := range erasers {
 		d, ok := e.(*DeclaredEraser)
@@ -268,23 +277,25 @@ func subjectNames(ctx context.Context, identifier string, erasers []SubjectErase
 		}
 		for _, h := range holders {
 			if slices.ContainsFunc(h.Addresses, func(a string) bool { return SameAddress(a, identifier) }) {
+				// An account already erased resolves to nothing below, and
+				// its id is the one name left to ask for.
+				add(h.ID)
 				subjects = append(subjects, h.ID)
 			}
 		}
 	}
-	names := []string{identifier}
-	add := func(name string) {
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
 	for _, subject := range subjects {
-		accounts, set, _, err := subjectReach(ctx, subject, erasers)
+		accounts, set, dropped, err := subjectReach(ctx, subject, erasers)
 		if err != nil {
 			return nil, err
 		}
 		for _, a := range accounts {
 			add(a.ID)
+		}
+		for _, a := range dropped {
+			if strings.Contains(a, "@") {
+				set = append(set, SubjectAddress{Address: a})
+			}
 		}
 		for _, a := range set {
 			for _, form := range AddressForms(a.Address) {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,11 +41,13 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 		q := host.Querier(ctx)
 		tag := uuid.NewString()[:8]
 		email, provider, linked := "josé-"+tag+"@example.com", "idp-"+tag+"@example.com", "linked-"+tag+"@example.com"
+		refused, left := "refused-"+tag+".@example.com", "left-"+tag+"@example.com"
+		require.False(t, core.ValidEmail(refused))
 		notAnAddress := uuid.NewString()
 
 		// The two accounts that hold the provider address are in different
 		// tenants, and an erasure by that address reaches both.
-		account, elsewhere, unrelated := uuid.New(), uuid.New(), uuid.New()
+		account, elsewhere, unrelated, erased := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		for _, a := range []struct {
 			id                      uuid.UUID
 			email, provider, tenant string
@@ -52,14 +55,18 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 			{account, email, provider, "acme"},
 			{elsewhere, "local-" + tag + "@brand.invalid", provider, "brand"},
 			{unrelated, "other-" + tag + "@example.com", notAnAddress, "acme"},
+			{erased, "erased-" + tag + "@localhost", "", "brand"},
 		} {
 			_, err := q.Exec(ctx, `INSERT INTO sys_users (id, email, password_hash, provider_email, tenant_id) VALUES ($1, $2, '', $3, $4)`,
 				a.id, a.email, a.provider, a.tenant)
 			require.NoError(t, err)
 		}
 
+		_, err := q.Exec(ctx, `UPDATE sys_users SET anonymized = $1 WHERE id = $2`, true, erased)
+		require.NoError(t, err)
+
 		links := "links_" + tag
-		_, err := q.Exec(ctx, `CREATE TABLE `+links+` (address VARCHAR(255) NOT NULL)`)
+		_, err = q.Exec(ctx, `CREATE TABLE `+links+` (address VARCHAR(255) NOT NULL)`)
 		require.NoError(t, err)
 		t.Cleanup(func() { _, _ = q.Exec(context.Background(), `DROP TABLE `+links) })
 		linkErasure := compliance.SubjectErasure{
@@ -69,13 +76,16 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 				if accountID != account.String() {
 					return nil, nil
 				}
-				return []string{linked}, nil
+				return []string{linked, refused}, nil
 			},
 			Holders: func(_ context.Context, _ core.Host, tenant, address string) ([]compliance.SubjectAccount, error) {
-				if tenant != "" && tenant != "acme" || !strings.Contains(address, "linked-") {
-					return nil, nil
+				switch {
+				case strings.HasPrefix(address, "linked-") && (tenant == "" || tenant == "acme"):
+					return []compliance.SubjectAccount{{ID: account.String(), Tenant: "acme", Addresses: []string{linked}}}, nil
+				case strings.HasPrefix(address, "left-") && tenant == "":
+					return []compliance.SubjectAccount{{ID: erased.String(), Tenant: "brand", Addresses: []string{left}}}, nil
 				}
-				return []compliance.SubjectAccount{{ID: account.String(), Tenant: "acme", Addresses: []string{linked}}}, nil
+				return nil, nil
 			},
 		}
 
@@ -94,6 +104,8 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 			{"provider address held, erased by address", provider, email, true},
 			{"linked address held, erased by account id", linked, account.String(), true},
 			{"address held, erased by linked address", email, linked, true},
+			{"linked address the engine refuses held, erased by account id", refused, account.String(), true},
+			{"erased account held, erased by the address of a link it left", erased.String(), left, true},
 			{"identifier held, no account", "form-" + tag + "@example.com", "form-" + tag + "@example.com", true},
 			{"another account held", unrelated.String(), email, false},
 			{"provider value that is no address held", notAnAddress, unrelated.String(), false},
@@ -128,5 +140,36 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 				assert.Empty(t, eraser.seen, "the erasure ran over an active hold")
 			})
 		}
+	})
+}
+
+// The accounts a plugin links to an address decide which holds apply, so an
+// erasure that cannot read them is refused as one whose hold check failed.
+func TestDSARHandler_Erase_UnreadableHoldersRefuse(t *testing.T) {
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		compliance.ResetHoldChecker()
+		t.Cleanup(compliance.ResetHoldChecker)
+		compliance.ResetSubjectErasers()
+		t.Cleanup(compliance.ResetSubjectErasers)
+		compliance.RegisterHoldChecker(namedHolds{})
+		eraser := &recordingEraser{}
+		compliance.RegisterSubjectEraser(eraser)
+		compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("links", host, compliance.SubjectErasure{
+			Tables: []string{"sys_users"},
+			Erase:  func(context.Context, core.Host, string) (int64, error) { return 0, nil },
+			Holders: func(context.Context, core.Host, string, string) ([]compliance.SubjectAccount, error) {
+				return nil, errors.New("connection refused: 127.0.0.1:5432")
+			},
+		}))
+
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", strings.NewReader(`{"identifier":"linked@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		NewDSARHandler(&mockAuditWriter{}, nil, nil, nil).Erase(rr, req)
+
+		assert.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "legal hold status is unavailable")
+		assert.NotContains(t, rr.Body.String(), "127.0.0.1")
+		assert.Empty(t, eraser.seen)
 	})
 }
