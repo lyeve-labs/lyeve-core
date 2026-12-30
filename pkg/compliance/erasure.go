@@ -207,7 +207,8 @@ func SubjectErasers() []SubjectEraser {
 // retries an incomplete erasure needs all of them.
 //
 // Shared counts the subject's addresses no eraser reached because another
-// account in the same tenant holds them too (see ResolveSubjectAddresses).
+// account in the same tenant, or one of any tenant under a legal hold, holds
+// them too (see ResolveSubjectAddresses).
 // Rows under them stay, because they cannot be told apart from the other
 // account's data, so a run with any is unfinished although every eraser
 // succeeded.

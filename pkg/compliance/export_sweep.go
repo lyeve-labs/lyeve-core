@@ -295,10 +295,11 @@ func exportTenant(ctx context.Context, identifier, tenant string, scope TenantSc
 // resolveExportAddresses returns ctx carrying the subject's addresses, read
 // from the accounts and the declared address sources as an erasure reads them.
 // An exporter that keeps rows under an address then lists what the erasure
-// would reach. A set that cannot be read is not guessed at, because a bundle
+// would reach, and what a legal hold on somebody in another tenant keeps from
+// it. A set that cannot be read is not guessed at, because a bundle
 // built on part of it would leave out rows and still read as complete.
 func resolveExportAddresses(ctx context.Context, identifier string) (context.Context, error) {
-	resolved, err := ResolveSubjectAddresses(ctx, identifier, globalEraserRegistry.Erasers())
+	resolved, err := resolveSubjectAddresses(ctx, identifier, globalEraserRegistry.Erasers(), false)
 	if err != nil {
 		slog.ErrorContext(ctx, "subject_addresses_unresolved",
 			"subject_ref", subjectRef(identifier),
