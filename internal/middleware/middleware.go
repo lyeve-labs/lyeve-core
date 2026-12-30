@@ -518,11 +518,17 @@ type superAdminSlotKey struct{}
 // The access log reads it. A super admin's request can name any tenant in its
 // path, query or body, and the tenant slot holds the one the super admin acts
 // in, whose admins read every line stamped with it. So the line of such a
-// request carries no tenant, whichever tenant the request names.
+// request carries no tenant, whichever tenant the request names. Request
+// capture reads it through CalledBySuperAdmin.
 func WithSuperAdminSlot(ctx context.Context) (context.Context, *atomic.Bool) {
 	b := new(atomic.Bool)
 	return context.WithValue(ctx, superAdminSlotKey{}, b), b
 }
+
+// CalledBySuperAdmin reports whether TenantHeader found the super_admin role on
+// the request's caller. A middleware ahead of it reads this once the chain has
+// run.
+func CalledBySuperAdmin(ctx context.Context) bool { return superAdminSlotFrom(ctx).Load() }
 
 // superAdminSlotFrom returns the flag on ctx. With none installed it returns
 // a flag nobody reads, so the caller need not check.

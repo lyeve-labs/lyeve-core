@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
@@ -82,11 +84,104 @@ func captureWithholds(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Re
 	sensitive := sensitiveKeys(sets)
 	return func(r *http.Request) bool {
 		pattern := routePatternOf(mux, r)
-		if pattern == "" {
-			_, claimed := r.Context().Value(pathTenantKey{}).(string)
-			return !claimed
+		return unserved(r, pattern) || inRoutes(sensitive, r.Method, pattern)
+	}
+}
+
+// unserved reports whether a request with this pattern reached no route and no
+// path a plugin claimed.
+func unserved(r *http.Request, pattern string) bool {
+	_, claimed := r.Context().Value(pathTenantKey{}).(string)
+	return pattern == "" && !claimed
+}
+
+// engineSuperAdminRoutes are the routes the engine serves to a super admin
+// alone, as grantKey writes them. The pprof routes answer every method, so
+// crossTenantCall knows them by their prefix. A router test holds the list to
+// the role gates.
+var engineSuperAdminRoutes = []string{
+	"GET /api/admin/users",
+	"POST /api/admin/users",
+	"PUT /api/admin/users/{id}/roles",
+	"PUT /api/admin/users/{id}/state",
+	"PUT /api/admin/users/{id}/password",
+	"DELETE /api/admin/users/{id}",
+	"POST /api/admin/schemas/import",
+	"GET /api/admin/openapi/admin.json",
+	"GET /api/admin/config",
+	"PUT /api/admin/config",
+	"GET /api/admin/security/controls",
+	"PUT /api/admin/plugins/{name}/config",
+	"POST /api/admin/plugins/{name}/config/reset",
+	"POST /api/admin/gdpr/export",
+	"POST /api/admin/gdpr/erase",
+	"POST /api/admin/gdpr/subject-digests",
+	"GET /api/admin/debug/latency",
+	"POST /api/admin/debug/gc-config",
+	"GET /api/admin/debug/goroutines",
+	"GET /api/admin/metrics",
+}
+
+// poolHealthRoute answers an admin too, but gives a super admin alone the
+// connections, errors and slow queries of every tenant.
+const poolHealthRoute = "GET /api/admin/pool/health"
+
+const pprofPrefix = "/api/admin/debug/pprof/"
+
+// tenantNames are the query and path parameters that name a tenant on a route
+// a tenant's own admin may call too.
+var tenantNames = map[string]bool{"tenant": true, "tenant_id": true, "tenantID": true}
+
+// tenantParents are the path segments whose next one is a tenant, whatever the
+// route calls that parameter.
+var tenantParents = map[string]bool{"tenant": true, "tenants": true}
+
+// crossTenantCall answers whether a super admin's request was about a tenant
+// other than the one it ran in: its route admits a super admin alone, or its
+// URL names another tenant. A URL no route matches may name one anywhere, so
+// it counts as well. Any other call of theirs is work in that tenant, whose
+// capture rules and replays depend on it. Nil on an install with one
+// tenant, where no request is about another.
+func crossTenantCall(multiTenant bool, mux routeFinder, sets []plugin.PluginRoutes) func(r *http.Request, tenant string) bool {
+	if !multiTenant {
+		return nil
+	}
+	crossTenant := map[string]bool{poolHealthRoute: true}
+	for _, key := range engineSuperAdminRoutes {
+		crossTenant[key] = true
+	}
+	for _, rd := range declaredRoutes(sets) {
+		if rd.Group == plugin.GroupSuperAdmin {
+			crossTenant[grantKey(rd.Method, rd.Pattern)] = true
 		}
-		return inRoutes(sensitive, r.Method, pattern)
+	}
+	return func(r *http.Request, tenant string) bool {
+		if !apimw.CalledBySuperAdmin(r.Context()) {
+			return false
+		}
+		rctx := chi.NewRouteContext()
+		pattern := findRoute(mux, rctx, r)
+		if unserved(r, pattern) || strings.HasPrefix(pattern, pprofPrefix) || inRoutes(crossTenant, r.Method, pattern) {
+			return true
+		}
+		parent := ""
+		for seg := range strings.SplitSeq(pattern, "/") {
+			if name, ok := strings.CutPrefix(seg, "{"); ok {
+				name, _, _ = strings.Cut(strings.TrimSuffix(name, "}"), ":")
+				if (tenantNames[name] || tenantParents[parent]) && rctx.URLParam(name) != tenant {
+					return true
+				}
+			}
+			parent = seg
+		}
+		for name, values := range r.URL.Query() {
+			for _, v := range values {
+				if tenantNames[name] && v != "" && v != tenant {
+					return true
+				}
+			}
+		}
+		return false
 	}
 }
 

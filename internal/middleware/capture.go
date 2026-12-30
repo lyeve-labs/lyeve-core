@@ -54,12 +54,13 @@ func RequestCapture(sink observability.CaptureSink) func(http.Handler) http.Hand
 }
 
 // RequestCaptureWithholding is RequestCapture with one more reason to keep a
-// request's bodies out of the capture: withholds reports whether the route
-// the request is addressed to declared them sensitive. The engine's own
+// request's bodies out of the capture: withholds reports whether the caller
+// wants them kept out, as the routers do for a route that declared them
+// sensitive and for a request that matches no route. The engine's own
 // credential roots are withheld whatever it answers, and a nil withholds
 // leaves them as the only test.
 func RequestCaptureWithholding(sink observability.CaptureSink, withholds func(*http.Request) bool) func(http.Handler) http.Handler {
-	return RequestCaptureWithPolicy(sink, withholds, nil)
+	return RequestCaptureWithPolicy(sink, withholds, nil, nil)
 }
 
 // captureReadFailed answers a request whose body could not be read whole.
@@ -89,7 +90,13 @@ func captureReadFailed(w http.ResponseWriter, r *http.Request, read int, err err
 // The bodies are still read before the handler runs, because the policy
 // cannot be asked until the tenant is resolved below this middleware. A
 // request the policy declines is never cloned or handed to the sink.
-func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*http.Request) bool, policy core.CapturePolicy) func(http.Handler) http.Handler {
+//
+// crossTenant reports whether a request that ran in tenant was about another
+// one. Every admin of a tenant reads its captures, URL included, so such a
+// request is stored under no tenant, which only a super admin reads. The
+// policy is still asked with the tenant the request ran in. Nil files every
+// request under its tenant.
+func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*http.Request) bool, policy core.CapturePolicy, crossTenant func(r *http.Request, tenant string) bool) func(http.Handler) http.Handler {
 	if sink == nil {
 		return func(next http.Handler) http.Handler { return next }
 	}
@@ -144,6 +151,10 @@ func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*ht
 				if keep > 0 {
 					ttl = keep
 				}
+			}
+
+			if tenantID != "" && crossTenant != nil && crossTenant(r, tenantID) {
+				tenantID = ""
 			}
 
 			respBody := crw.body.Bytes()

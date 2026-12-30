@@ -52,6 +52,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - With tracing on, a request's span keeps its own copy of the `tracestate` header, and none when it is longer than 1 KiB. Before, a padded header was kept whole until the span was exported, about 67 MB for 1,000 requests of 60 KiB.
 - A database query on a connection pool that records no spans no longer ends the span of the request it runs in. Before, that request was exported without its route and its status.
 - Request capture keeps the method, address, headers and status of a request that matches no route, and neither of its bodies. Before, a call to a route that takes a secret, sent with a trailing slash, a typing error or the wrong method, was stored with that secret, where every admin of the tenant could read it. A path a flow serves is captured in full, as before.
+- On an install with several tenants, request capture files a super admin's call under no tenant when its route is for super admins alone, its address names another tenant or matches no route, or it reads the health of the connection pool. Before, it was filed under the tenant the super admin worked in, whose admins could read the other tenant's name there and, on a route that does not withhold them, the bodies. Only a super admin reads such a capture now. It cannot be replayed, and a capture rule of the tenant keeps no more of these calls than an install without rules does. Their other calls stay under the tenant.
 
 ## [0.70.0] - 2026-12-28
 
