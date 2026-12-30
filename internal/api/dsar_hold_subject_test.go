@@ -149,33 +149,48 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 	})
 }
 
-// The accounts a plugin links to an address decide which holds apply, so an
-// erasure that cannot read them is refused as one whose hold check failed.
-func TestDSARHandler_Erase_UnreadableHoldersRefuse(t *testing.T) {
+// The accounts and addresses a plugin links to each other decide which holds
+// apply, so an erasure that cannot read them is refused as one whose hold
+// check failed.
+func TestDSARHandler_Erase_UnreadableLinksRefuse(t *testing.T) {
+	down := errors.New("connection refused: 127.0.0.1:5432")
 	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
-		compliance.ResetHoldChecker()
-		t.Cleanup(compliance.ResetHoldChecker)
-		compliance.ResetSubjectErasers()
-		t.Cleanup(compliance.ResetSubjectErasers)
-		compliance.RegisterHoldChecker(namedHolds{})
-		eraser := &recordingEraser{}
-		compliance.RegisterSubjectEraser(eraser)
-		compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("links", host, compliance.SubjectErasure{
-			Tables: []string{"sys_users"},
-			Erase:  func(context.Context, core.Host, string) (int64, error) { return 0, nil },
-			Holders: func(context.Context, core.Host, string, string) ([]compliance.SubjectAccount, error) {
-				return nil, errors.New("connection refused: 127.0.0.1:5432")
-			},
-		}))
+		for _, tc := range []struct {
+			name, identifier string
+			links            compliance.SubjectErasure
+		}{
+			{"holders of an address", "linked@example.com", compliance.SubjectErasure{
+				Holders: func(context.Context, core.Host, string, string) ([]compliance.SubjectAccount, error) {
+					return nil, down
+				},
+			}},
+			{"addresses an erased account left", uuid.NewString(), compliance.SubjectErasure{
+				Addresses: func(context.Context, core.Host, string) ([]string, error) { return nil, down },
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				compliance.ResetHoldChecker()
+				t.Cleanup(compliance.ResetHoldChecker)
+				compliance.ResetSubjectErasers()
+				t.Cleanup(compliance.ResetSubjectErasers)
+				compliance.RegisterHoldChecker(namedHolds{})
+				eraser := &recordingEraser{}
+				compliance.RegisterSubjectEraser(plugintest.SubjectAccounts(host))
+				compliance.RegisterSubjectEraser(eraser)
+				tc.links.Tables = []string{"sys_users"}
+				tc.links.Erase = func(context.Context, core.Host, string) (int64, error) { return 0, nil }
+				compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("links", host, tc.links))
 
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", strings.NewReader(`{"identifier":"linked@example.com"}`))
-		req.Header.Set("Content-Type", "application/json")
-		rr := httptest.NewRecorder()
-		NewDSARHandler(&mockAuditWriter{}, nil, nil, nil).Erase(rr, req)
+				req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", strings.NewReader(`{"identifier":"`+tc.identifier+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				rr := httptest.NewRecorder()
+				NewDSARHandler(&mockAuditWriter{}, nil, nil, nil).Erase(rr, req)
 
-		assert.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
-		assert.Contains(t, rr.Body.String(), "legal hold status is unavailable")
-		assert.NotContains(t, rr.Body.String(), "127.0.0.1")
-		assert.Empty(t, eraser.seen)
+				assert.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+				assert.Contains(t, rr.Body.String(), "legal hold status is unavailable")
+				assert.NotContains(t, rr.Body.String(), "127.0.0.1")
+				assert.Empty(t, eraser.seen)
+			})
+		}
 	})
 }
