@@ -199,10 +199,10 @@ func TestContentTenantIsolation_SharedSchemaNameIsolatedRows(t *testing.T) {
 				if err != nil {
 					t.Fatalf("insert draft A: %v", err)
 				}
-				if err := store.SetStatus(ctxB, "drafts", draftA.ID, "draft"); !errors.Is(err, domain.ErrNotFound) {
+				if _, err := store.SetStatus(ctxB, "drafts", draftA.ID, "draft"); !errors.Is(err, domain.ErrNotFound) {
 					t.Fatalf("cross-tenant set status: want ErrNotFound, got %v", err)
 				}
-				if err := store.SetStatus(ctxA, "drafts", draftA.ID, "draft"); err != nil {
+				if _, err := store.SetStatus(ctxA, "drafts", draftA.ID, "draft"); err != nil {
 					t.Fatalf("own set status: %v", err)
 				}
 			}

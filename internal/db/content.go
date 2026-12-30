@@ -1782,36 +1782,60 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 	return results, nil
 }
 
-// SetStatus updates the _status column of a content row. The status is one
-// of draft, published and archived, and the schema must have draft and
-// publish enabled, or there is no column to write. Both are refused as
+// SetStatus updates the _status column of a content row and answers the
+// status it replaced, nil for a row that had none. The status is one of
+// draft, published and archived, and the schema must have draft and publish
+// enabled, or there is no column to write. Both are refused as
 // domain.ErrValidation before any SQL runs, so a caller that passes a value
 // through from a plugin or a request cannot store one the read filters never
 // match. A row the tenant does not have is domain.ErrNotFound.
-func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid.UUID, status string) error {
+//
+// The row is locked before its status is read, so of two calls at once the
+// second answers the status the first one wrote.
+func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid.UUID, status string) (any, error) {
 	if !core.ValidContentStatus(status) {
-		return fmt.Errorf("set status %s: %w: unknown status %q", schemaName, domain.ErrValidation, status)
+		return nil, fmt.Errorf("set status %s: %w: unknown status %q", schemaName, domain.ErrValidation, status)
 	}
 	sc, table, err := s.table(ctx, schemaName)
 	if err != nil {
-		return fmt.Errorf("set status %s: %w", schemaName, err)
+		return nil, fmt.Errorf("set status %s: %w", schemaName, err)
 	}
 	if !sc.WithDraftPublish {
-		return fmt.Errorf("set status %s: %w: content type has no draft and publish", schemaName, domain.ErrValidation)
+		return nil, fmt.Errorf("set status %s: %w: content type has no draft and publish", schemaName, domain.ErrValidation)
 	}
 	d := dialect.Must(s.pool.Engine())
-	tag, err := s.pool.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET _status = $1, updated_at = `+nextUpdatedAt(d)+` WHERE id = $2 AND tenant_id = $3`, table),
-		status, id, tenant.ID(ctx),
-	)
-	if err != nil {
-		return fmt.Errorf("set status %s/%s: %w", schemaName, id, err)
+	from, lock := table, " FOR UPDATE"
+	if d.Name() == "mssql" {
+		from, lock = table+" WITH (UPDLOCK, ROWLOCK)", ""
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		return domain.ErrNotFound
+	var replaced sql.NullString
+	err = retryOwnTx(ctx, "content set status", func() error {
+		return WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
+			row, err := s.pool.QueryRow(ctx,
+				`SELECT _status FROM `+from+` WHERE id = $1 AND tenant_id = $2`+lock, id, tenant.ID(ctx))
+			if err != nil {
+				return err
+			}
+			if err := row.Scan(&replaced); err != nil {
+				return err
+			}
+			_, err = s.pool.Exec(ctx,
+				`UPDATE `+table+` SET _status = $1, updated_at = `+nextUpdatedAt(d)+` WHERE id = $2 AND tenant_id = $3`,
+				status, id, tenant.ID(ctx))
+			return err
+		})
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("set status %s/%s: %w", schemaName, id, err)
 	}
 	s.invalidateSchema(ctx, sc.Name, id)
-	return nil
+	if !replaced.Valid {
+		return nil, nil
+	}
+	return replaced.String, nil
 }
 
 // jsonColumn scans a JSON-valued column that a driver may return as either
