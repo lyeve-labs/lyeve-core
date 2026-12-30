@@ -65,6 +65,15 @@ func (h *ContentHandler) reachedRow(r *http.Request, schema string, id uuid.UUID
 	return item, nil
 }
 
+// currentRow is reachedRow read past the item cache for every caller, for one
+// that compares the row with what the client holds.
+func (h *ContentHandler) currentRow(r *http.Request, schema string, id uuid.UUID, reach core.RowReach) (*domain.Content, error) {
+	if reach.All {
+		return h.store.GetCurrent(r.Context(), schema, id)
+	}
+	return h.reachedRow(r, schema, id, reach)
+}
+
 // stamp is a column the engine writes on a new row, and how a body that
 // carries it is refused.
 type stamp struct {
@@ -146,7 +155,7 @@ func draftForMember(w http.ResponseWriter, r *http.Request, sc *domain.Schema, d
 		return data, true
 	}
 	if status, sent := data[core.ContentStatusKey]; sent && status != core.ContentStatusDraft {
-		answerStatusRefused(w, r)
+		answerStatusRefused(w, r, i18n.CodeValidationStatusNotWritable)
 		return nil, false
 	}
 	out := make(map[string]any, len(data)+1)
@@ -155,25 +164,29 @@ func draftForMember(w http.ResponseWriter, r *http.Request, sc *domain.Schema, d
 	return out, true
 }
 
-// refuseMemberStatus answers 422 when a member's update carries a status
-// other than the one the entry has, and reports whether it did. An update
-// never writes a status, so a member who sends back the entry they read
-// changes nothing. sent is the body as it came, and stored the entry as the
-// caller reads it, so one whose mask hides the status learns nothing from the
-// answer.
-func refuseMemberStatus(w http.ResponseWriter, r *http.Request, sc *domain.Schema, sent, stored map[string]any) bool {
+// refuseStatus answers 422 when an update carries a status other than the one
+// the entry has, and reports whether it did. An update never writes a status,
+// so a client that sends back the entry it read changes nothing, and one that
+// asks for another status is told how to change it. sent is the body as it
+// came, and stored the entry as the caller reads it, so one whose mask hides
+// the status learns nothing from the answer.
+func refuseStatus(w http.ResponseWriter, r *http.Request, sc *domain.Schema, sent, stored map[string]any) bool {
 	status, named := sent[core.ContentStatusKey]
-	if !named || !sc.WithDraftPublish || !isMember(r) || status == stored[core.ContentStatusKey] {
+	if !named || !sc.WithDraftPublish || status == stored[core.ContentStatusKey] {
 		return false
 	}
-	answerStatusRefused(w, r)
+	code := i18n.CodeValidationStatusNotUpdatable
+	if isMember(r) {
+		code = i18n.CodeValidationStatusNotWritable
+	}
+	answerStatusRefused(w, r, code)
 	return true
 }
 
-func answerStatusRefused(w http.ResponseWriter, r *http.Request) {
+func answerStatusRefused(w http.ResponseWriter, r *http.Request, code i18n.Code) {
 	respondValidation(w, r, []core.SchemaValidationError{{
 		Field: core.ContentStatusKey,
-		Code:  string(i18n.CodeValidationStatusNotWritable),
+		Code:  string(code),
 		Rule:  "status",
 	}})
 }

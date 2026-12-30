@@ -266,7 +266,8 @@ func TestContent_MemberNeverPublishes(t *testing.T) {
 			id := createdID(t, rg.call(staff, http.MethodPost, "own_notes", body))
 			assert.Equal(t, want, stored(id), "a staff create of %s", body)
 			rr := rg.call(staff, http.MethodPut, "own_notes/"+id, `{"data":{"title":"t","_status":"archived"}}`)
-			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), "VALIDATION_STATUS_NOT_UPDATABLE")
 			assert.Equal(t, want, stored(id), "a staff update leaves the status alone")
 		}
 	})

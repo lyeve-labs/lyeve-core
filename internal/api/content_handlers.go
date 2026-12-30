@@ -282,21 +282,29 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.reachedRow(r, schemaName, id, reach)
+	// A status in the body is compared with the entry's, and the item cache can
+	// hold the one another replica has since changed.
+	read := h.reachedRow
+	if _, named := sent[core.ContentStatusKey]; named {
+		read = h.currentRow
+	}
+	existing, err := read(r, schemaName, id, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to get content for update")
 		return
 	}
 
-	// The stamps and a member's status are judged after the row, so a body that
+	// The stamps and the status are judged after the row, so a body that
 	// carries one says nothing about a row the caller does not reach.
-	readable := mask(existing.Data)
-	input.Data, ok = dropStamps(w, r, sc, input.Data, readable)
-	if !ok || refuseMemberStatus(w, r, sc, sent, readable) {
+	input.Data, ok = dropStamps(w, r, sc, input.Data, mask(existing.Data))
+	if !ok {
 		return
 	}
 
 	item, existing, err := h.saveRacing(r, schemaName, id, existing, reach, func(current *domain.Content) (*domain.Content, error) {
+		if refuseStatus(w, r, sc, sent, mask(current.Data)) {
+			return nil, errAnswered
+		}
 		if !h.validatePatch(w, r, sc, input.Data, current.Data) {
 			return nil, errAnswered
 		}
@@ -368,11 +376,7 @@ func (h *ContentHandler) saveRacing(r *http.Request, schemaName string, id uuid.
 	if !errors.Is(err, db.ErrContentConflict) {
 		return item, existing, err
 	}
-	if reach.All {
-		existing, err = h.store.GetCurrent(r.Context(), schemaName, id)
-	} else {
-		existing, err = h.reachedRow(r, schemaName, id, reach)
-	}
+	existing, err = h.currentRow(r, schemaName, id, reach)
 	if err != nil {
 		return nil, nil, err
 	}

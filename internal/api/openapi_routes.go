@@ -196,7 +196,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
-			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
+			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. An update does not change _status: the status the record has is accepted, and any other answers 422. The publish and unpublish routes change it." + relationWrites,
 			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
 			Responses: map[string]any{"200": ok200, "400": err400Body, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),

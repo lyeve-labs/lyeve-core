@@ -126,6 +126,9 @@ const (
 	// CodeValidationStatusNotWritable refuses a publication status in the body
 	// of a person signed in to a built site. Only staff publish.
 	CodeValidationStatusNotWritable Code = "VALIDATION_STATUS_NOT_WRITABLE"
+	// CodeValidationStatusNotUpdatable refuses an update whose body asks for
+	// another publication status. The publish and unpublish routes change it.
+	CodeValidationStatusNotUpdatable Code = "VALIDATION_STATUS_NOT_UPDATABLE"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"
