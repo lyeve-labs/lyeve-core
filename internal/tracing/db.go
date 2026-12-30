@@ -7,6 +7,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // DBTracer wraps database operations with OpenTelemetry spans.
@@ -64,8 +65,9 @@ func SQLSummary(sql string) string {
 	return TruncateSQL(sql, 80)
 }
 
-// DBQuerySpan is a convenience helper that opens+ends a span around a database
-// query, recording the query summary and errors. For use by plugin stores.
+// DBQuerySpan is a convenience helper that opens a span around a database
+// query, recording the query summary. The caller ends it. With a nil tracer
+// the span records nothing.
 //
 // Usage:
 //
@@ -78,7 +80,9 @@ func SQLSummary(sql string) string {
 //	}
 func DBQuerySpan(ctx context.Context, tracer *DBTracer, operation, sql string) (context.Context, trace.Span) {
 	if tracer == nil {
-		return ctx, trace.SpanFromContext(ctx)
+		// Never the span of ctx: the caller ends what it is given, and that
+		// would end the request's span before its route and status are set.
+		return ctx, noop.Span{}
 	}
 	return tracer.Span(ctx, operation, SQLSummary(sql))
 }

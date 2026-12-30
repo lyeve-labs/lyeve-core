@@ -116,6 +116,11 @@ func (a *adminTokenAuth) routePattern(r *http.Request) string {
 // request, so it answers the same before routing as after. A HEAD request is
 // served by the GET route.
 func routePatternOf(mux routeFinder, r *http.Request) string {
+	return findRoute(mux, chi.NewRouteContext(), r)
+}
+
+// findRoute is routePatternOf with the path's parameters left in rctx.
+func findRoute(mux routeFinder, rctx *chi.Context, r *http.Request) string {
 	if mux == nil {
 		return ""
 	}
@@ -123,11 +128,12 @@ func routePatternOf(mux routeFinder, r *http.Request) string {
 	if path == "" {
 		path = r.URL.Path
 	}
-	if p := mux.Find(chi.NewRouteContext(), r.Method, path); p != "" {
+	if p := mux.Find(rctx, r.Method, path); p != "" {
 		return p
 	}
 	if r.Method == http.MethodHead {
-		return mux.Find(chi.NewRouteContext(), http.MethodGet, path)
+		rctx.Reset()
+		return mux.Find(rctx, http.MethodGet, path)
 	}
 	return ""
 }

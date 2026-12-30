@@ -16,6 +16,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -119,5 +120,5 @@ func newOTLPExporter(ctx context.Context, cfg Config) (sdktrace.SpanExporter, er
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 		))
 	}
-	return otlptracegrpc.New(ctx, opts...)
+	return otlptrace.New(ctx, validTextClient{otlptracegrpc.NewClient(opts...)})
 }

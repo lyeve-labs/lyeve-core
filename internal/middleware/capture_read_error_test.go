@@ -79,7 +79,7 @@ func TestRequestCapture_FailedBodyReadNeverReachesTheHandler(t *testing.T) {
 			}()
 
 			reached := false
-			h := middleware.RequestCaptureWithPolicy(&testSink{}, nil, nil)(
+			h := middleware.RequestCaptureWithPolicy(&testSink{}, nil, nil, nil)(
 				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					reached = true
 					w.WriteHeader(http.StatusNoContent)
