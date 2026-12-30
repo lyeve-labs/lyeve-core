@@ -202,11 +202,16 @@ func SubjectErasers() []SubjectEraser {
 // Rows under them stay, because they cannot be told apart from the other
 // account's data, so a run with any is unfinished although every eraser
 // succeeded.
+//
+// Warnings are what the erasers reported through WarnErasure. The run is
+// complete beside one, because repeating it would change nothing.
 type ErasureResult struct {
 	Rows   int64
 	Holds  []HoldRef
 	Failed []string
 	Shared int
+
+	Warnings []string
 }
 
 // RunSubjectErasure fans out the given identifier to all registered erasers
@@ -497,6 +502,8 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		return res, fmt.Errorf("%w: %w", ErrSubjectAddressesUnresolved, err)
 	}
 	res.Shared = sharedSubjectAddresses(ctx)
+	warnings := &erasureWarnings{}
+	ctx = context.WithValue(ctx, erasureWarningsKey{}, warnings)
 
 	var total int64
 	var firstErr error
@@ -518,6 +525,7 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 				fail(e)
 			}
 			res.Rows = total
+			res.Warnings = warnings.all()
 			return res, err
 		}
 		_, isAccount := eraser.(AccountEraser)
@@ -568,6 +576,7 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		}
 	}
 	res.Rows = total
+	res.Warnings = warnings.all()
 	return res, firstErr
 }
 

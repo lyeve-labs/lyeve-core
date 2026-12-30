@@ -637,6 +637,37 @@ func TestDSARHandler_Erase_SharedAddressIsUnfinished(t *testing.T) {
 	}
 }
 
+type unsureEraser struct{}
+
+func (unsureEraser) EraseSubject(ctx context.Context, _ string) (int64, error) {
+	compliance.WarnErasure(ctx, "two rows have an owner that cannot be read")
+	return 1, nil
+}
+
+// A warning reaches the caller in the answer, and the erasure stays complete:
+// repeating it would not settle what only a person can judge.
+func TestDSARHandler_Erase_AnswersWithWarnings(t *testing.T) {
+	compliance.RegisterSubjectEraser(unsureEraser{})
+	defer compliance.ResetSubjectErasers()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "own@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp EraseResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.Complete {
+		t.Errorf("a warning made the erasure unfinished: %s", rr.Body.String())
+	}
+	if len(resp.Warnings) != 1 || resp.Warnings[0] != "two rows have an owner that cannot be read" {
+		t.Errorf("warnings = %q", resp.Warnings)
+	}
+}
+
 // An erasure naming the shared address erases the other account that holds
 // it, so neither the 207 reason nor the published 207 text may send the caller
 // there, and the reason names neither the address nor either account.
