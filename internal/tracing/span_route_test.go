@@ -107,11 +107,13 @@ func TestHTTPMiddleware_SpansDoNotKeepTheRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, target string
 		agent        string
+		state        string
 	}{
-		{"long query", "/items/42?q=" + long, ""},
+		{"long query", "/items/42?q=" + long, "", ""},
 		// An absolute target gives the request its host from the request line.
-		{"long query on an absolute target", "http://example.com/items/42?q=" + long, ""},
-		{"long user agent", "/items/42", long},
+		{"long query on an absolute target", "http://example.com/items/42?q=" + long, "", ""},
+		{"long user agent", "/items/42", long, ""},
+		{"padded tracestate", "/items/42", "", "a=b" + strings.Repeat(",", size)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exp, tp := testTraceProvider()
@@ -128,6 +130,10 @@ func TestHTTPMiddleware_SpansDoNotKeepTheRequest(t *testing.T) {
 				// The server allocates each header it reads, so no two requests
 				// share one.
 				req.Header.Set("User-Agent", strings.Clone(tc.agent))
+				if tc.state != "" {
+					req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+					req.Header.Set("tracestate", strings.Clone(tc.state))
+				}
 				r.ServeHTTP(httptest.NewRecorder(), req)
 			}
 			after := heapInUse()

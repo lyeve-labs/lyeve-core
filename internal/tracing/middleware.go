@@ -2,6 +2,7 @@ package tracing
 
 import (
 	"bufio"
+	"context"
 	"log/slog"
 	"net"
 	"net/http"
@@ -35,7 +36,7 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+			ctx := boundTraceState(propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header)))
 
 			// The span is renamed by its route once routing is done. A name
 			// built from the path would make one span name per identifier and
@@ -103,6 +104,27 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 // maxSpanURLBytes caps the path a span records, the bound the access log
 // uses.
 const maxSpanURLBytes = 256
+
+// maxTraceStateBytes caps the tracestate a span carries on from the caller.
+// W3C Trace Context asks a service to pass on at least 512 characters.
+const maxTraceStateBytes = 1 << 10
+
+// boundTraceState replaces the tracestate read from the request with a copy
+// that shares no memory with the header, or with none when it is over the cap.
+// The parser skips empty members and keeps the others as parts of the header,
+// so a span would hold the whole header until it is exported.
+func boundTraceState(ctx context.Context) context.Context {
+	sc := trace.SpanContextFromContext(ctx)
+	if sc.TraceState().Len() == 0 {
+		return ctx
+	}
+	var own trace.TraceState
+	if s := sc.TraceState().String(); len(s) <= maxTraceStateBytes {
+		// What the parser wrote it also reads, so an error leaves none.
+		own, _ = trace.ParseTraceState(s)
+	}
+	return trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceState(own))
+}
 
 // standardMethods maps each of the nine standard methods to its net/http
 // constant. The method as parsed shares memory with the request line, and the
