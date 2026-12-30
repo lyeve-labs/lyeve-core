@@ -266,7 +266,7 @@ func (e *sysUserEraser) warnErasedBefore(ctx context.Context, q core.Querier, bo
 }
 
 // erasedBeforeWarning is read by the caller of the erase route.
-const erasedBeforeWarning = "this account was already erased. This request cannot tell whether an earlier one kept rows that could not be told apart from another account's data. If an administrator made that request, its answer and the server log say whether it did"
+const erasedBeforeWarning = "this account was already erased. This request cannot tell whether an earlier one kept rows that could not be told apart from another account's data. If that request was made on this route, its answer and the server log say whether it did"
 
 // eraseIDBatch is how many ids one UPDATE names, well under the 2100
 // parameters SQL Server accepts.
