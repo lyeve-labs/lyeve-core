@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The third-party notices no longer list a JSON module the engine stopped linking in 0.55.0, and no longer say that `go version -m` prints the modules of the release binary.
 - An erasure finds a legal hold on the person's account or on an address the account holds, whichever of them the request names. Before, an erasure by email address passed over a hold on the person's account, and one by account id passed over a hold on their address, so it removed what the hold keeps. When an address names several accounts, a hold on one of them stops the whole erasure. When the accounts cannot be read, the answer is the 503 of a hold check that failed.
 - The session checks of requests that arrive together share one database read. Before, each check took a database connection of its own ahead of its handler, so on a busy pool an authenticated request waited for a connection twice. A session that ended is still refused on its next request.
 - On an install with several tenants, a sign-in at a host that names no tenant reads and writes its device history in the tenant the session acts in, and a failed one in the account's own tenant. Before, both used no tenant at all, so a trusted device was never recognized there. A device login does the same. The first sign-in from each device after the upgrade scores as a new device there.
