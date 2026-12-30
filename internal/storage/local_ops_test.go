@@ -80,6 +80,26 @@ func TestLocal_Get_Overwrite(t *testing.T) {
 	}
 }
 
+// A root directory that is gone, such as a volume that is not mounted, does not
+// make its files missing.
+func TestLocal_Get_MissingRootIsNotNotFound(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "volume")
+	l, err := NewLocal(root, "")
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	_, _, err = l.Get(context.Background(), "exports/a.csv")
+	if err == nil {
+		t.Fatal("expected an error while the root is missing, got nil")
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a missing root must not read as a missing object: %v", err)
+	}
+}
+
 func TestLocal_Get_NotFound(t *testing.T) {
 	l, _ := NewLocal(t.TempDir(), "")
 	_, _, err := l.Get(context.Background(), "does/not/exist.txt")
@@ -88,6 +108,9 @@ func TestLocal_Get_NotFound(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "key not found") {
 		t.Errorf("expected 'key not found', got: %v", err)
+	}
+	if !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a missing object must wrap core.ErrNotFound, got: %v", err)
 	}
 }
 

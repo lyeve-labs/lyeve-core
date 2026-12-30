@@ -68,7 +68,9 @@ func (l *Local) Put(ctx context.Context, key, contentType string, r io.Reader) (
 }
 
 // Get opens the object stored under key and returns a read-closer together with
-// its metadata. The caller must close the returned reader.
+// its metadata. The caller must close the returned reader. A missing object
+// wraps core.ErrNotFound, so a caller can tell it from a failed read. While the
+// root directory itself is missing, nothing can say that the object is.
 func (l *Local) Get(ctx context.Context, key string) (io.ReadCloser, *core.StorageObject, error) {
 	path, err := l.abs(key)
 	if err != nil {
@@ -77,7 +79,10 @@ func (l *Local) Get(ctx context.Context, key string) (io.ReadCloser, *core.Stora
 	f, err := os.Open(path) //nolint:gosec
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, fmt.Errorf("storage/local get: key not found: %s", key)
+			if _, rootErr := os.Stat(l.RootPath); rootErr != nil {
+				return nil, nil, fmt.Errorf("storage/local get: root directory: %w", rootErr)
+			}
+			return nil, nil, fmt.Errorf("storage/local get: key not found: %s: %w", key, core.ErrNotFound)
 		}
 		return nil, nil, fmt.Errorf("storage/local get: %w", err)
 	}
