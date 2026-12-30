@@ -567,12 +567,10 @@ func DecodeJSON(r *http.Request, v any) (int64, error) {
 	if err := dec.Decode(v); err != nil {
 		return 0, fmt.Errorf("decode JSON: %w", err)
 	}
-	// Reject bodies with more than one JSON value (e.g. "{}{}").
-	if dec.More() {
-		var discard json.RawMessage
-		if err := dec.Decode(&discard); err == nil {
-			return 0, fmt.Errorf("decode JSON: request body must contain a single JSON value")
-		}
+	// Only whitespace may follow the value. More reports a closing bracket as
+	// the end of the input, so the next token is read instead.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return 0, errors.New("decode JSON: request body must contain a single JSON value")
 	}
 	return int64(len(body)), nil
 }

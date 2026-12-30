@@ -57,6 +57,15 @@ func TestAdminRouter_GCConfigRefusesTurningTheCollectorOffWithoutAMemoryLimit(t 
 	assert.Equal(t, int64(100), gogcInForce(), "the refused setting was applied")
 }
 
+func TestAdminRouter_GCConfigRefusesTextAfterItsBody(t *testing.T) {
+	setGC(t, 100, math.MaxInt64)
+
+	rec := gcConfigRequest(t, http.MethodPost, `{"gogc": 150} x`)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, int64(100), gogcInForce(), "the refused setting was applied")
+}
+
 func TestAdminRouter_GCConfigTurnsTheCollectorOffUnderAMemoryLimit(t *testing.T) {
 	const limit = 256 << 20
 	setGC(t, 100, limit)

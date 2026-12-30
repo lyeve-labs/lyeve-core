@@ -15,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestJSON(t *testing.T) {
@@ -171,6 +172,24 @@ func TestDecodeJSON(t *testing.T) {
 		_, err := DecodeJSON(r, &v)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "single JSON value")
+	})
+
+	t.Run("only whitespace may follow the value", func(t *testing.T) {
+		decode := func(body string) (int64, error) {
+			var v struct {
+				Name string `json:"name"`
+			}
+			return DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &v)
+		}
+		for _, rest := range []string{" x", " ]", "}", "{", ",", "\"", "\x00", " null", " {} x"} {
+			_, err := decode(`{"name":"a"}` + rest)
+			require.Error(t, err, "%q", rest)
+			assert.Contains(t, err.Error(), "single JSON value", "%q", rest)
+		}
+		body := "{\"name\":\"a\"} \t\r\n"
+		n, err := decode(body)
+		require.NoError(t, err)
+		assert.Equal(t, int64(len(body)), n)
 	})
 }
 

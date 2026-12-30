@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -555,9 +554,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 				var input struct {
 					GOGC *int `json:"gogc"`
 				}
-				dec := json.NewDecoder(r.Body)
-				dec.DisallowUnknownFields()
-				if err := dec.Decode(&input); err != nil {
+				if _, err := httpx.DecodeJSON(r, &input); err != nil {
 					respond(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 					return
 				}
