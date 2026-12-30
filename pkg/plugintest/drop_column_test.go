@@ -39,6 +39,26 @@ func TestDropColumn_RemovesAnIndexedColumnWithADefault(t *testing.T) {
 	})
 }
 
+// The querier puts the database's name in front of a sys_ table. An index of a
+// plugin's own table is often named sys_ too and takes no such prefix.
+func TestDropColumn_DropsAnIndexNamedLikeASystemTable(t *testing.T) {
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		ctx := context.Background()
+		q := host.Querier(ctx)
+		table := uniqueTable("sys_drop_col_")
+		_, err := q.Exec(ctx, `CREATE TABLE `+table+` (id VARCHAR(36) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, name VARCHAR(64) NOT NULL)`)
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = q.Exec(context.Background(), `DROP TABLE `+table) })
+		_, err = host.MigrationDB().ExecContext(ctx, `CREATE UNIQUE INDEX `+table+`_tenant_idx ON `+table+` (tenant_id, name)`)
+		require.NoError(t, err)
+
+		plugintest.DropColumn(t, host, table, "tenant_id")
+
+		_, err = q.Exec(ctx, `INSERT INTO `+table+` (id, name) VALUES ('1', 'a'), ('2', 'a')`)
+		require.NoError(t, err, "the column and its unique index are gone")
+	})
+}
+
 // A composite index that leads with a foreign key column is the only index
 // MySQL can use for that key, and MySQL refuses to drop it. The column still
 // has to go, with the foreign key left working.
