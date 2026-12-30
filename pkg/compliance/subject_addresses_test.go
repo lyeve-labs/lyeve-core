@@ -419,3 +419,134 @@ func TestResolveSubjectAddresses_AnAddressAnotherAccountHoldsReachesNeither(t *t
 		})
 	})
 }
+
+// countsAsked counts how often it is asked for each name, and holds none.
+type countsAsked struct{ of map[string]int }
+
+func (c *countsAsked) SubjectHolds(_ context.Context, name string) ([]compliance.HoldRef, error) {
+	if c.of == nil {
+		c.of = map[string]int{}
+	}
+	c.of[name]++
+	return nil, nil
+}
+
+// addressExporter records the addresses the last export handed it.
+type addressExporter struct{ addresses []compliance.SubjectAddress }
+
+func (e *addressExporter) ExportSubject(ctx context.Context, identifier string) (map[string]any, error) {
+	e.addresses = compliance.SubjectAddresses(ctx, identifier)
+	return nil, nil
+}
+
+// A person can act in a tenant their account does not belong to and leave rows
+// there under their address. A legal hold on their account keeps those rows
+// from an erasure of somebody in that tenant who holds the same address, by
+// whichever name the hold knows them. Without a hold the address is the
+// subject's to reach.
+func TestRunSubjectErasure_AHeldAccountOfAnotherTenantKeepsItsAddress(t *testing.T) {
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		ctx := context.Background()
+		q := host.Querier(ctx)
+		reset := func() {
+			compliance.ResetHoldChecker()
+			compliance.ResetSubjectErasers()
+		}
+		reset()
+		t.Cleanup(reset)
+
+		tag := uuid.NewString()[:8]
+		at := func(local string) string { return local + "-" + tag + "@example.com" }
+		account := func(tenant, email, provider string) string {
+			id := uuid.New()
+			_, err := q.Exec(ctx, `INSERT INTO sys_users (id, email, password_hash, provider_email, tenant_id) VALUES ($1, $2, '', $3, $4)`, id, email, provider, tenant)
+			require.NoError(t, err)
+			return id.String()
+		}
+		subject := account("acme", at("jane"), at("jane-idp"))
+		visitor := account("globex", at("visitor"), strings.ToUpper(at("jane")))
+		install := account("", at("install"), at("jane-idp"))
+		// An account erased since keeps no address of its own, and a plugin can
+		// still hold rows it left.
+		erased, double := uuid.NewString(), uuid.NewString()
+
+		mail := &addressRecorder{}
+		compliance.RegisterSubjectEraser(plugintest.SubjectAccounts(host))
+		compliance.RegisterSubjectEraser(mail)
+		compliance.RegisterSubjectEraser(compliance.NewDeclaredEraser("links", host, compliance.SubjectErasure{
+			Tables: []string{"sys_users"},
+			Holders: func(_ context.Context, _ core.Host, tenant, address string) ([]compliance.SubjectAccount, error) {
+				if tenant != "" {
+					return nil, nil
+				}
+				return []compliance.SubjectAccount{
+					{ID: erased, Tenant: "initech", Addresses: []string{at("jane")}},
+					{ID: visitor, Tenant: "globex", Addresses: []string{at("jane")}},
+					{ID: double, Tenant: "initech", Addresses: []string{at("jane"), at("jane-idp")}},
+				}, nil
+			},
+			Erase: func(context.Context, core.Host, string) (int64, error) { return 0, nil },
+		}))
+
+		both := inAcme(at("jane"), at("jane-idp"))
+		for _, tc := range []struct {
+			name, held string
+			reached    []compliance.SubjectAddress
+		}{
+			{"no hold", "", both},
+			{"a hold on somebody else", uuid.NewString(), both},
+			{"the visitor's account is held", visitor, both[1:]},
+			{"the visitor is held by their other address", at("visitor"), both[1:]},
+			{"an account of the install is held", install, both[:1]},
+			{"an account erased since is held", erased, both[1:]},
+			{"a held account holds both addresses", double, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mail.runs = nil
+				compliance.RegisterHoldChecker(answersFor{held: tc.held, fails: "nobody"})
+				res, err := compliance.RunSubjectErasureWithHolds(ctx, subject)
+				require.NoError(t, err)
+				require.Empty(t, res.Holds, "the hold is not on the subject")
+				require.Len(t, mail.runs, 1)
+				assert.ElementsMatch(t, tc.reached, mail.runs[0])
+				assert.Equal(t, len(both)-len(tc.reached), res.Shared, "a run that leaves an address out is unfinished")
+			})
+		}
+
+		t.Run("each account is asked about once", func(t *testing.T) {
+			mail.runs = nil
+			asked := &countsAsked{}
+			compliance.RegisterHoldChecker(asked)
+			_, err := compliance.RunSubjectErasureWithHolds(ctx, subject)
+			require.NoError(t, err)
+			require.Len(t, mail.runs, 1)
+			assert.Equal(t, 1, asked.of[visitor], "the plugin names the visitor too")
+		})
+
+		t.Run("an export hides no address", func(t *testing.T) {
+			seen := &addressExporter{}
+			compliance.ResetSubjectExporters()
+			t.Cleanup(compliance.ResetSubjectExporters)
+			compliance.RegisterSubjectExporter(seen)
+			for name, checker := range map[string]compliance.HoldChecker{
+				"the visitor is held":            answersFor{held: visitor, fails: "nobody"},
+				"the subject is held by address": answersFor{held: at("jane"), fails: "nobody"},
+				"nobody can answer":              answersFor{held: "nobody", fails: visitor},
+			} {
+				compliance.RegisterHoldChecker(checker)
+				_, err := compliance.RunSubjectExport(core.WithTenantID(ctx, "acme"), subject)
+				require.NoError(t, err, name)
+				assert.ElementsMatch(t, both, seen.addresses, name)
+			}
+		})
+
+		t.Run("a hold nobody can answer for", func(t *testing.T) {
+			mail.runs = nil
+			compliance.RegisterHoldChecker(answersFor{held: "nobody", fails: visitor})
+			_, err := compliance.RunSubjectErasureWithHolds(ctx, subject)
+			require.ErrorIs(t, err, compliance.ErrSubjectAddressesUnresolved)
+			require.ErrorIs(t, err, compliance.ErrHoldCheckUnavailable)
+			assert.Empty(t, mail.runs, "nothing was erased")
+		})
+	})
+}
