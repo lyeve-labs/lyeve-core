@@ -48,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On MySQL and SQL Server, a write that carries text that is no date in a date or datetime field answers 422, as it does on PostgreSQL, and so does a comparison with such text on SQL Server. Text that is no UUID in a SQL Server `UNIQUEIDENTIFIER` column answers 422 too. Before, each answered 503, which asks the client to send the same request again.
 - An erasure repeated after a plugin's last step failed still finds the addresses the other plugins keep for the person, unless the failure came after one of those had erased its own. Before, the plugin that keeps a person's linked addresses could erase them before another plugin's last step failed. The repeated request then missed the rows kept under them and still answered `complete`.
 - Repeating an erasure by the id of an account that is already erased answers with a warning. The earlier run may have kept rows under an address another account holds too, and the repeated one can no longer find them, so its `complete` alone is no proof that nothing is left. A repeat by address names no account any more, so it carries no warning.
+- With tracing on, text that is not valid UTF-8 no longer loses trace spans. Before, one request with such a path, host or user agent made the collector refuse the whole batch its span was sent in, up to 512 spans, and no sign-in was needed to cause it. The bytes that are not valid are now sent as U+FFFD, on every span the engine or a plugin exports.
 
 ## [0.70.0] - 2026-12-28
 
