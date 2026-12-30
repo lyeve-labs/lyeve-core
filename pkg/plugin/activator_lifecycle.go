@@ -616,36 +616,54 @@ func (a *Activator) RegisterHoldChecker() bool {
 }
 
 // PluginSchema returns the JSON Schema for the named plugin's configuration.
-// Returns nil if the plugin is not active or does not implement
-// ConfigSchemaProvider. Safe to call from any goroutine. Takes a read lock.
+// Returns nil if the plugin is neither active nor failed, or does not
+// implement ConfigSchemaProvider. Safe to call from any goroutine. Takes a read
+// lock.
 func (a *Activator) PluginSchema(name string) map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	ap, ok := a.active[name]
-	if !ok || ap.plugin == nil {
-		return nil
-	}
-	if csp, ok := ap.plugin.(ConfigSchemaProvider); ok {
-		return csp.ConfigSchema()
-	}
-	return nil
+	return a.configSchema(name)
 }
 
-// PluginSchemas returns the configuration schema of each running plugin that
-// declares one, in plugin name order. Safe to call from any goroutine. Takes a
-// read lock.
+// PluginSchemas returns the configuration schema of each running or failed
+// plugin that declares one, in plugin name order. Safe to call from any
+// goroutine. Takes a read lock.
 func (a *Activator) PluginSchemas() []map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	names := make([]string, 0, len(a.active))
+	for name := range a.active {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	var out []map[string]any
-	for _, name := range a.runningNames() {
-		if csp, ok := a.active[name].plugin.(ConfigSchemaProvider); ok {
-			if schema := csp.ConfigSchema(); schema != nil {
-				out = append(out, schema)
-			}
+	for _, name := range names {
+		if schema := a.configSchema(name); schema != nil {
+			out = append(out, schema)
 		}
 	}
 	return out
+}
+
+// configSchema is the schema name declares, or nil. A failed start leaves no
+// instance behind, and a wrong setting is one way to fail, so the schema that
+// says which values are valid then comes from an instance that is never
+// started. The caller holds a.mu.
+func (a *Activator) configSchema(name string) map[string]any {
+	ap := a.active[name]
+	if ap == nil {
+		return nil
+	}
+	p := ap.plugin
+	if p == nil && ap.phase == PhaseFailed {
+		if factory, ok := pluginFactory(name); ok {
+			p = factory()
+		}
+	}
+	if csp, ok := p.(ConfigSchemaProvider); ok {
+		return csp.ConfigSchema()
+	}
+	return nil
 }
 
 // Status returns a snapshot of current plugin state. Safe to call from any

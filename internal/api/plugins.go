@@ -19,8 +19,8 @@ type PluginStatusProvider interface {
 }
 
 // PluginSchemaProvider is anything that can produce the JSON Schema of a
-// named plugin's configuration, and of every running plugin's. The runtime
-// passes its activator. Tests can pass a stub.
+// named plugin's configuration, and of every running or failed plugin's. The
+// runtime passes its activator. Tests can pass a stub.
 type PluginSchemaProvider interface {
 	PluginSchema(name string) map[string]any
 	PluginSchemas() []map[string]any

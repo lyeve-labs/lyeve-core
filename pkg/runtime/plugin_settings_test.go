@@ -39,6 +39,11 @@ func (p *settingsPlugin) read() {
 	core.Secret(p.host, p.name+"_api_key")
 }
 
+// ConfigSchema answers on an instance that was never started.
+func (p *settingsPlugin) ConfigSchema() map[string]any {
+	return map[string]any{"title": p.name}
+}
+
 // reloadingSettingsPlugin reads them again after each save.
 type reloadingSettingsPlugin struct{ settingsPlugin }
 
@@ -92,6 +97,26 @@ func TestPluginSettings_ReadOnlyInStartIsReportedAsReadAtStart(t *testing.T) {
 			assert.Equal(t, want, res.ReadAtStart, key)
 			assert.True(t, res.Overridable, key)
 			assert.Contains(t, config.ActiveResolver().ReadKeys(), res.Key)
+		}
+	}
+}
+
+// A wrong value can stop a plugin, and the schema that names the valid ones is
+// what an operator needs then. A plugin nothing starts has no settings to show.
+func TestPluginSettings_AFailedPluginStillDescribesItsSettings(t *testing.T) {
+	a := startSettingsPlugins(t,
+		&settingsPlugin{name: "running"},
+		&settingsPlugin{name: "broken", startErr: errors.New("unknown mode")},
+	)
+	core.RegisterPluginWithCaps("unlisted", func() core.Plugin { return &settingsPlugin{name: "unlisted"} }, 0)
+
+	assert.Equal(t, map[string]any{"title": "broken"}, a.PluginSchema("broken"))
+	assert.Equal(t, []map[string]any{{"title": "broken"}, {"title": "running"}}, a.PluginSchemas())
+	assert.Nil(t, a.PluginSchema("unlisted"))
+
+	for _, s := range a.Status().Plugins {
+		if s.Name == "broken" {
+			assert.Equal(t, plugin.PhaseFailed, s.Phase, "describing a plugin does not start it")
 		}
 	}
 }
