@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -895,43 +894,19 @@ func TestMemberSignIn_RunsTheSameStatementsForEveryAddress(t *testing.T) {
 	})
 }
 
-// The CPU time behind an answer does not tell a member's address from a free
-// one or from a staff one. The bound is on CPU time, where the password compare
-// is, because a loaded runner moves the wall-clock medians of equal work more
-// than 5 ms apart. The three are asked in turn, so a change in the host's own
-// load reaches each alike.
-func TestMemberSignIn_EnumerationTiming(t *testing.T) {
-	if raceEnabled {
-		t.Skip("times password compares, which the race detector slows past any bound")
-	}
+// The work behind an answer does not tell a member's address from a free one or
+// from a staff one: each runs one compare of the same cost, a decoy where there
+// is no member to check.
+func TestMemberSignIn_EveryAddressCostsOneCompare(t *testing.T) {
 	eachMemberDialect(t, func(t *testing.T, rg *memberDoorRig) {
 		rg.member(memberAddress)
 		rg.account("staff@example.com", memberTenant, "editor")
-		// The attempts must not lock the account, or the known address would
-		// pay for a decoy like the other two.
-		rg.staff.MaxFailedAttempts = 1000
-		addresses := []string{memberAddress, "nobody@example.com", "staff@example.com"}
-		const tries = 200
-		spent := make(map[string][]time.Duration, len(addresses))
-		took := make(map[string][]time.Duration, len(addresses))
-		for i := range tries {
-			for j := range addresses {
-				address := addresses[(i+j)%len(addresses)]
-				if i%accountAttemptCeiling == 0 {
-					rg.lockouts.LockoutChecker = NewInMemoryLockout(0, 0)
-				}
-				var err error
-				start := time.Now()
-				spent[address] = append(spent[address], signInCost(t, func() { _, err = rg.signIn(address, "not-the-password") }))
-				took[address] = append(took[address], time.Since(start))
-				require.Equal(t, core.ErrMemberRefused, err)
-			}
+		compares := logCompares(rg.staff)
+		for _, address := range []string{memberAddress, "nobody@example.com", "staff@example.com"} {
+			var err error
+			work := compares.during(func() { _, err = rg.signIn(address, "not-the-password") })
+			require.Equal(t, core.ErrMemberRefused, err)
+			assert.Equal(t, oneBcrypt, work, address)
 		}
-		p50 := make([]time.Duration, len(addresses))
-		for i, address := range addresses {
-			p50[i] = median(spent[address])
-			t.Logf("p50 %s: %v of CPU, %v by the clock", address, p50[i], median(took[address]))
-		}
-		assert.Less(t, slices.Max(p50)-slices.Min(p50), 5*time.Millisecond)
 	})
 }

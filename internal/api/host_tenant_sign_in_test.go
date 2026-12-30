@@ -27,14 +27,15 @@ import (
 // hostSignIn holds one dialect's accounts for the sign-in tests below. Every
 // account's home is acme. member also belongs to globex, as an admin there.
 type hostSignIn struct {
-	users   *db.UserStore
-	handler *AuthHandler
-	secret  string
-	hash    string
-	acme    string
-	member  string
-	super   string
-	globex  string
+	users    *db.UserStore
+	handler  *AuthHandler
+	compares *compareLog
+	secret   string
+	hash     string
+	acme     string
+	member   string
+	super    string
+	globex   string
 }
 
 func newHostSignIn(t *testing.T, pool db.DB) *hostSignIn {
@@ -46,6 +47,7 @@ func newHostSignIn(t *testing.T, pool db.DB) *hostSignIn {
 	members := newFakeMemberships()
 	s := &hostSignIn{users: users, secret: "test-secret-at-least-32-bytes-long!!", hash: hash}
 	s.handler = NewAuthHandler(users, nil, pool, s.secret, 3600, false)
+	s.compares = logCompares(s.handler)
 	s.handler.WithMemberships(members)
 	s.handler.WithRiskBasedMFADisabled(true)
 
@@ -77,7 +79,7 @@ type signIn struct {
 	cookie bool
 	tenant string
 	roles  []string
-	cost   time.Duration
+	work   []string
 }
 
 // host names where a request arrives: a mapped domain, the instance host of
@@ -116,8 +118,8 @@ func (s *hostSignIn) send(t *testing.T, door string, h host, email, password, bo
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(h(req.Context()))
 	rec := httptest.NewRecorder()
-	cost := signInCost(t, func() { apimw.TenantHeader(true)(s.door(door)).ServeHTTP(rec, req) })
-	out := signIn{code: rec.Code, body: rec.Body.String(), header: rec.Header(), cookie: len(rec.Result().Cookies()) > 0, cost: cost}
+	work := s.compares.during(func() { apimw.TenantHeader(true)(s.door(door)).ServeHTTP(rec, req) })
+	out := signIn{code: rec.Code, body: rec.Body.String(), header: rec.Header(), cookie: len(rec.Result().Cookies()) > 0, work: work}
 	if rec.Code == http.StatusOK {
 		var resp map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -132,14 +134,13 @@ func (s *hostSignIn) send(t *testing.T, door string, h host, email, password, bo
 // On a tenant's mapped domain an account that is neither at home there, nor a
 // member, nor a super admin is an unknown address. With the right password or
 // a wrong one it gets the answer an unknown address gets, in status, body,
-// headers, cookies and timing, and no session.
+// headers, cookies and password compares, and no session.
 func TestPasswordSignIn_AnotherTenantsAccountOnADomainAnswersAsAnUnknownAddress(t *testing.T) {
 	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
 		s := newHostSignIn(t, pool)
 		for _, door := range signInDoorsNames {
 			foreign := s.account(t, "acme", []string{"editor"})
 			unknown := "host-" + uuid.NewString()[:8] + "@example.com"
-			var foreignTimes, unknownTimes []time.Duration
 			for i := 0; i <= s.handler.MaxFailedAttempts; i++ {
 				for _, password := range []string{providerTestPassword, "not-the-password"} {
 					want := s.send(t, door, globexDomain, unknown, password, "")
@@ -149,12 +150,10 @@ func TestPasswordSignIn_AnotherTenantsAccountOnADomainAnswersAsAnUnknownAddress(
 					assert.Equal(t, want.body, got.body, "%s: body", door)
 					assert.Equal(t, want.header, got.header, "%s: headers", door)
 					assert.False(t, got.cookie, "%s: a session cookie was set", door)
-					foreignTimes = append(foreignTimes, got.cost)
-					unknownTimes = append(unknownTimes, want.cost)
+					require.Equal(t, oneBcrypt, want.work, "%s: the unknown address", door)
+					assert.Equal(t, want.work, got.work, "%s: compares", door)
 				}
 			}
-			ratio := float64(median(foreignTimes)) / float64(median(unknownTimes))
-			assert.True(t, ratio >= 0.5 && ratio <= 2.0, "%s: timing ratio %.2f, unknown address %v", door, ratio, median(unknownTimes))
 		}
 	})
 }

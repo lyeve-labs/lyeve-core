@@ -1,96 +1,85 @@
 package api
 
 import (
-	"runtime"
+	"fmt"
+	"math"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 )
 
-// signInCost runs serve on a goroutine locked to its thread and returns the
-// CPU time that thread spent. What separates one sign-in answer from another
-// is the password compare, which is CPU work. A busy runner delays the thread
-// without making it work harder, so the figure stays put where wall-clock time
-// stretches with every other process on the machine.
-func signInCost(t testing.TB, serve func()) time.Duration {
-	t.Helper()
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	before := threadCPUTime(t)
+// compareLog verifies passwords by the engine's own rules and keeps the work
+// of every compare those rules run, a decoy's included.
+//
+// The password compare is what one sign-in answer can cost and another not: it
+// takes tens of milliseconds, and everything else a refusal does takes less
+// than one. Two sign-ins that log the same work cannot be told apart by it, and
+// a log, unlike a clock or a CPU timer, reads the same on a busy host.
+type compareLog struct {
+	mu   sync.Mutex
+	work []string
+}
+
+func (l *compareLog) VerifyPassword(algo, hash, password string) error {
+	return auth.VerifyPasswordWith(func(hash, password string) error {
+		l.mu.Lock()
+		l.work = append(l.work, compareWork(hash))
+		l.mu.Unlock()
+		return auth.CompareHash(hash, password)
+	}, algo, hash, password)
+}
+
+// during returns the work of the compares serve ran.
+func (l *compareLog) during(serve func()) []string {
+	l.mu.Lock()
+	l.work = nil
+	l.mu.Unlock()
 	serve()
-	return threadCPUTime(t) - before
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.work
 }
 
-func threadCPUTime(t testing.TB) time.Duration {
+func (l *compareLog) bound() *compareBound {
+	return newCompareBound(fixedSlots(math.MaxInt32), time.Minute, l)
+}
+
+// logCompares makes h log the work of its password compares.
+func logCompares(h *AuthHandler) *compareLog {
+	l := &compareLog{}
+	h.compares = l.bound()
+	return l
+}
+
+// logEngineCompares makes every handler built until the test ends log the work
+// of its compares, for a test that builds whole routers. The bound is the
+// package's own, so the test must not run in parallel.
+func logEngineCompares(t *testing.T) *compareLog {
 	t.Helper()
-	var ts unix.Timespec
-	require.NoError(t, unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts))
-	return time.Duration(ts.Nano())
+	l := &compareLog{}
+	prev := passwordCompares
+	passwordCompares = l.bound()
+	t.Cleanup(func() { passwordCompares = prev })
+	return l
 }
 
-// A password compare measured while other work holds every processor costs
-// what it costs on a quiet runner, so the sign-in timing tests hold on a
-// loaded one. The quiet and busy samples alternate, and each round swaps
-// which goes first, so a change in the host's own load during the test
-// reaches both sides alike. A thread's CPU time still depends on the core it
-// lands on and on whether a hyperthread sibling is busy, so one sample can
-// read twice another. The medians over many rounds compare the two
-// conditions rather than two placements.
-func TestSignInCost_ABusyRunnerDoesNotMoveIt(t *testing.T) {
-	compare := func() { _ = auth.VerifyPassword("bcrypt", "", "not-the-password") }
-	const rounds = 15
-	quiet := make([]time.Duration, 0, rounds)
-	busy := make([]time.Duration, 0, rounds)
-	measureBusy := func() {
-		stop := occupyEveryProcessor()
-		busy = append(busy, signInCost(t, compare))
-		stop()
+// compareWork names what decides the time a compare against hash takes: the
+// algorithm and its cost parameters.
+func compareWork(hash string) string {
+	if strings.HasPrefix(hash, "$argon2id$") {
+		return strings.Join(strings.Split(hash, "$")[1:4], " ")
 	}
-	for i := range rounds {
-		if i%2 == 0 {
-			quiet = append(quiet, signInCost(t, compare))
-			measureBusy()
-		} else {
-			measureBusy()
-			quiet = append(quiet, signInCost(t, compare))
-		}
+	cost, err := bcrypt.Cost([]byte(hash))
+	if err != nil {
+		return "no work: " + err.Error()
 	}
-
-	q, b := median(quiet), median(busy)
-	ratio := float64(b) / float64(q)
-	assert.True(t, ratio >= 0.5 && ratio <= 2.0, "busy runner: ratio %.2f, quiet %v, busy %v", ratio, q, b)
+	return fmt.Sprintf("bcrypt cost %d", cost)
 }
 
-// occupyEveryProcessor starts two spinning goroutines per processor and
-// returns once every one of them has started. The function it returns stops
-// them and waits until they have.
-func occupyEveryProcessor() (stop func()) {
-	var halt atomic.Bool
-	var spins atomic.Int64
-	var started, done sync.WaitGroup
-	for range 2 * runtime.GOMAXPROCS(0) {
-		started.Add(1)
-		done.Add(1)
-		go func() {
-			defer done.Done()
-			started.Done()
-			n := int64(0)
-			for !halt.Load() {
-				n++
-			}
-			spins.Add(n)
-		}()
-	}
-	started.Wait()
-	return func() {
-		halt.Store(true)
-		done.Wait()
-	}
-}
+// oneBcrypt is the work of one compare against a hash the engine writes.
+var oneBcrypt = []string{fmt.Sprintf("bcrypt cost %d", bcrypt.DefaultCost)}
