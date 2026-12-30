@@ -41,7 +41,7 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 		q := host.Querier(ctx)
 		tag := uuid.NewString()[:8]
 		email, provider, linked := "josé-"+tag+"@example.com", "idp-"+tag+"@example.com", "linked-"+tag+"@example.com"
-		refused, left := "refused-"+tag+".@example.com", "left-"+tag+"@example.com"
+		refused, left, leftToo := "refused-"+tag+".@example.com", "left-"+tag+"@example.com", "too-"+tag+"@example.com"
 		require.False(t, core.ValidEmail(refused))
 		notAnAddress := uuid.NewString()
 
@@ -73,10 +73,13 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 			Tables: []string{links},
 			Erase:  func(context.Context, core.Host, string) (int64, error) { return 0, nil },
 			Addresses: func(_ context.Context, _ core.Host, accountID string) ([]string, error) {
-				if accountID != account.String() {
-					return nil, nil
+				switch accountID {
+				case account.String():
+					return []string{linked, refused}, nil
+				case erased.String():
+					return []string{left, leftToo}, nil
 				}
-				return []string{linked, refused}, nil
+				return nil, nil
 			},
 			Holders: func(_ context.Context, _ core.Host, tenant, address string) ([]compliance.SubjectAccount, error) {
 				switch {
@@ -106,6 +109,9 @@ func TestDSARHandler_Erase_HoldUnderAnotherNameOfTheSubject(t *testing.T) {
 			{"address held, erased by linked address", email, linked, true},
 			{"linked address the engine refuses held, erased by account id", refused, account.String(), true},
 			{"erased account held, erased by the address of a link it left", erased.String(), left, true},
+			{"address of a link an erased account left held, erased by account id", left, erased.String(), true},
+			{"address of one link an erased account left held, erased by another's", leftToo, left, true},
+			{"another account held, erased by an erased account's id", account.String(), erased.String(), false},
 			{"identifier held, no account", "form-" + tag + "@example.com", "form-" + tag + "@example.com", true},
 			{"another account held", unrelated.String(), email, false},
 			{"provider value that is no address held", notAnAddress, unrelated.String(), false},

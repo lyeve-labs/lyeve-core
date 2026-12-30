@@ -277,8 +277,8 @@ func subjectNames(ctx context.Context, identifier string, erasers []SubjectErase
 		}
 		for _, h := range holders {
 			if slices.ContainsFunc(h.Addresses, func(a string) bool { return SameAddress(a, identifier) }) {
-				// An account already erased resolves to nothing below, and
-				// its id is the one name left to ask for.
+				// An account already erased resolves to no account below, so
+				// its id is added here.
 				add(h.ID)
 				subjects = append(subjects, h.ID)
 			}
@@ -291,6 +291,21 @@ func subjectNames(ctx context.Context, identifier string, erasers []SubjectErase
 		}
 		for _, a := range accounts {
 			add(a.ID)
+		}
+		if _, err := uuid.Parse(subject); err == nil && len(accounts) == 0 {
+			// An account already erased can have rows left in a plugin, and
+			// the plugin's eraser reaches them by the account's id.
+			for _, e := range erasers {
+				d, ok := e.(*DeclaredEraser)
+				if !ok {
+					continue
+				}
+				left, err := d.accountAddresses(ctx, subject)
+				if err != nil {
+					return nil, fmt.Errorf("%s subject addresses: %w", d.name, err)
+				}
+				dropped = append(dropped, left...)
+			}
 		}
 		for _, a := range dropped {
 			if strings.Contains(a, "@") {
