@@ -38,6 +38,13 @@ type configSettingResponse struct {
 	// any effect.
 	Editable bool `json:"editable"`
 
+	// PinnedBy says why the key is not editable, and is omitted for one that
+	// is: "operator" for a key only the deployment may set, "env_only" for one
+	// the engine reads from the environment alone, "boot" for one it reads
+	// before the stored settings load, "env" for one an environment variable
+	// holds and "file" for one the configuration file does.
+	PinnedBy string `json:"pinned_by,omitempty"`
+
 	// Secret marks a key whose value is withheld, so the UI renders a
 	// write-only field rather than an empty one.
 	Secret bool `json:"secret,omitempty"`
@@ -96,6 +103,7 @@ func settingResponse(res config.Resolution, declared map[string]config.SettingDo
 		Source:      res.From.String(),
 		Origin:      res.Origin,
 		Editable:    res.Overridable,
+		PinnedBy:    pinnedBy(res),
 		Secret:      secret,
 		ReadAtStart: res.ReadAtStart,
 	}
@@ -248,21 +256,49 @@ type configSaveResponse struct {
 	Refused []configRefusal         `json:"refused,omitempty"`
 }
 
+// Why the admin layer may not set a key, as the listing sends it.
+const (
+	pinnedByOperator = "operator"
+	pinnedByEnvOnly  = "env_only"
+	pinnedByBoot     = "boot"
+	pinnedByEnv      = "env"
+	pinnedByFile     = "file"
+)
+
+// pinnedBy is what keeps the admin layer from setting a key, empty for a key
+// it may set. A key nothing in the deployment can open comes first, because
+// the opt-in for the layer that holds it would change nothing.
+func pinnedBy(res config.Resolution) string {
+	switch {
+	case res.Overridable:
+		return ""
+	case res.OperatorOnly:
+		return pinnedByOperator
+	case res.EnvOnly:
+		return pinnedByEnvOnly
+	case res.BeforeAdmin:
+		return pinnedByBoot
+	case res.From == config.SourceEnv:
+		return pinnedByEnv
+	default:
+		return pinnedByFile
+	}
+}
+
 // overrideRefusalReason explains which layer holds a key the admin layer may
 // not set, in the operator's terms rather than the resolver's.
 func overrideRefusalReason(res config.Resolution) string {
-	if res.OperatorOnly {
+	switch pinnedBy(res) {
+	case pinnedByOperator:
 		return "set only by the operator, through an environment variable or the configuration file"
-	}
-	if res.EnvOnly {
+	case pinnedByEnvOnly:
 		return "never read from the stored settings. Set the environment variable and restart the engine"
-	}
-	if res.BeforeAdmin {
+	case pinnedByBoot:
 		return "read before the stored settings load. Set it with an environment variable or in the configuration file"
-	}
-	if res.From == config.SourceEnv {
+	case pinnedByEnv:
 		// Name the way out: the opt-in and where it is declared.
 		return "set by an environment variable. Name it in " + config.OverridableEnvKey + " to edit it here"
+	default:
+		return "pinned by the configuration file. Add the !overridable tag to edit it here"
 	}
-	return "pinned by the configuration file. Add the !overridable tag to edit it here"
 }
