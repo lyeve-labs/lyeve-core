@@ -89,6 +89,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The answer to `POST /api/admin/gdpr/export`, `/erase` and `/subject-digests` is no longer kept for an `Idempotency-Key`, with an idempotency plugin that reads the engine's mark. Before, the export a super admin asked for with a key was stored under the tenant they worked in, also when the person belonged to another one, and an admin of that tenant could read it at `GET /api/admin/idempotency/{key}`. A retry of a request that succeeded now answers 409, so finishing an erasure that answered 207 needs a new key. The routes under `/api/v1/gdpr/` are marked too. An answer stored in Redis before the upgrade stays readable until it expires, after 24 hours by default, or until its key is deleted.
 - The engine hands the bodies of the same routes to no request capture plugin. The LyEve request capture plugin already stored none of these calls.
+- With `LYEVE_DEBUG_TRACER_ENABLED=true`, the report a super admin asks for with `X-Debug: true` is no longer kept in a request capture, or for an `Idempotency-Key` with an idempotency plugin that reads the engine's mark. Before, both kept it under the tenant the super admin worked in, where an admin of that tenant could read the queries and errors in it. A retry of such a request with the same key answers 409.
 
 ## [0.70.0] - 2026-12-28
 

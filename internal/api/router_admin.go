@@ -123,8 +123,8 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	// Request capture: records full request/response for debugging when a
 	// CaptureSink is wired. Positioned after CORS so redirects aren't captured.
 	// The bodies of a route that declared them sensitive stay out of it, and so
-	// do those of a request that matches no route.
-	r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, captureWithholds(finder, o.declaredRouteSets()), o.capturePolicy, crossTenantCall(cfg.MultiTenant, finder, o.declaredRouteSets())))
+	// do those of a request that matches no route or gets a debug report.
+	r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, orDebugReport(cfg.DebugTracer, captureWithholds(finder, o.declaredRouteSets())), o.capturePolicy, crossTenantCall(cfg.MultiTenant, finder, o.declaredRouteSets())))
 	// Tenant isolation, ahead of the plugin middleware in o.extra.
 	//
 	// Every tenant-aware plugin middleware reads the tenant with
@@ -164,7 +164,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	// extra middleware and before the routes, the position that interface
 	// documents.
 	if o.idempotency != nil {
-		r.Use(markSensitive(o.idempotency, sensitiveRoutes(finder, o.declaredRouteSets())))
+		r.Use(markSensitive(o.idempotency, orDebugReport(cfg.DebugTracer, sensitiveRoutes(finder, o.declaredRouteSets()))))
 	}
 	r.Use(restoreEnded)
 
