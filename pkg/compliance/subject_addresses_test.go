@@ -513,14 +513,14 @@ func TestRunSubjectErasure_AHeldAccountOfAnotherTenantKeepsItsAddress(t *testing
 			})
 		}
 
-		t.Run("each account is asked about once", func(t *testing.T) {
+		t.Run("each account is asked about once in each of the two reads", func(t *testing.T) {
 			mail.runs = nil
 			asked := &countsAsked{}
 			compliance.RegisterHoldChecker(asked)
 			_, err := compliance.RunSubjectErasureWithHolds(ctx, subject)
 			require.NoError(t, err)
 			require.Len(t, mail.runs, 1)
-			assert.Equal(t, 1, asked.of[visitor], "the plugin names the visitor too")
+			assert.Equal(t, 2, asked.of[visitor], "the plugin names the visitor too")
 		})
 
 		t.Run("an export hides no address", func(t *testing.T) {

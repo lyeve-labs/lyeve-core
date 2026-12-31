@@ -223,9 +223,23 @@ func resolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	if err != nil {
 		return ctx, err
 	}
+	if shared > 0 {
+		slog.WarnContext(ctx, "subject_addresses_dropped", "count", shared, "reason", "held by another account")
+	}
 	ctx = context.WithValue(ctx, subjectAddressesSharedKey{}, shared)
 	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
 	return context.WithValue(ctx, subjectAddressesKey{}, set), nil
+}
+
+// checkSubjectAddresses reads what ResolveSubjectAddresses reads for an
+// erasure, and answers only whether it could be read.
+func checkSubjectAddresses(ctx context.Context, identifier string, erasers []SubjectEraser) error {
+	accounts, set, _, err := subjectReach(ctx, identifier, erasers)
+	if err != nil {
+		return err
+	}
+	_, _, err = dropShared(ctx, set, accounts, erasers, true)
+	return err
 }
 
 // subjectReach returns the accounts identifier names, every address it and
@@ -428,9 +442,6 @@ func dropShared(ctx context.Context, set []SubjectAddress, accounts []SubjectAcc
 			continue
 		}
 		kept = append(kept, a)
-	}
-	if shared > 0 {
-		slog.WarnContext(ctx, "subject_addresses_dropped", "count", shared, "reason", "held by another account")
 	}
 	return kept, shared, nil
 }

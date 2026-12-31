@@ -219,7 +219,7 @@ func configSaveHandler(store *db.PluginConfigStore, schemas PluginSchemaProvider
 			httpx.StoreError(w, r, err, "failed to save settings")
 			return
 		}
-		applyStoredConfig(r.Context(), store, reloader)
+		applySave(r.Context(), store, reloader)
 		auditConfigWrite(r, host, "config.update", config.CoreSettingsOwner, prior, storedConfig(r, store, config.CoreSettingsOwner))
 
 		// Report where each saved key now resolves from. A key that still reads

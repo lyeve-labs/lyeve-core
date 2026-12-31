@@ -291,6 +291,12 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	var refusal string
 	switch {
+	case errors.Is(err, compliance.ErrSubjectLocked):
+		// Asked first, because the error beside it can be the hold check's or
+		// the address read's, and both of those answers say that nothing was
+		// attempted.
+		status = http.StatusServiceUnavailable
+		refusal = "nothing was erased, but any account of the subject is now signed out and locked; repeat the request to finish the erasure"
 	case errors.Is(err, compliance.ErrHoldCheckUnavailable):
 		// A hold check that cannot answer is not a failed erasure, it is an
 		// unanswerable one. Refusing keeps held evidence intact and tells the

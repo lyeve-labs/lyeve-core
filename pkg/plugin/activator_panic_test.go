@@ -52,6 +52,7 @@ func (panickingPlugin) Start(context.Context, core.Host) error { panic("Start") 
 func (panickingPlugin) Stop(context.Context) error             { panic("Stop") }
 func (panickingPlugin) Routes() []RouteDecl                    { panic("Routes") }
 func (panickingPlugin) FlowNodes() []core.FlowNode             { panic("FlowNodes") }
+func (panickingPlugin) ReloadConfig(context.Context) error     { panic("ReloadConfig") }
 func (panickingPlugin) FlowTriggers() []core.FlowTrigger       { panic("FlowTriggers") }
 
 // Each call the activator makes on a plugin recovers the plugin's panic and
@@ -65,6 +66,7 @@ func TestPluginCalls_ReportTheRecoveredPanic(t *testing.T) {
 	}{
 		{"Start", func() { _ = safeStart(context.Background(), p, nil) }},
 		{"Stop", func() { _ = safeStop(context.Background(), p) }},
+		{"ReloadConfig", func() { _ = safeReload(context.Background(), "boom", p) }},
 		{"Routes", func() { a.safeRoutes("boom", p) }},
 		{"FlowNodes", func() { _, _ = a.safeFlowNodes("boom", p) }},
 		{"FlowTriggers", func() { _, _ = a.safeFlowTriggers("boom", p) }},

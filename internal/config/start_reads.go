@@ -27,9 +27,8 @@ func (s *StartReads) Get(key string) string {
 	return ActiveResolver().get(key, starting)
 }
 
-// Started ends the start. reloads says the plugin is asked to read its
-// configuration again after each save, so nothing it read so far is reported
-// as waiting for a restart.
+// Started ends the start. reloads says that a save may reach every setting read
+// so far, so none of them is reported as waiting for a restart.
 func (s *StartReads) Started(reloads bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

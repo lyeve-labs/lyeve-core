@@ -37,7 +37,6 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/panicreport"
 	"github.com/lyeve-labs/lyeve-core/internal/provider"
 	"github.com/lyeve-labs/lyeve-core/internal/runtimetune"
-	"github.com/lyeve-labs/lyeve-core/internal/storage"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -572,10 +571,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Storage backend
 	// Default to local filesystem storage. A plugin implementing StorageSetter
 	// can replace it on activation.
-	storageBackend, _ := storage.NewLocal(cfg.StorageLocalPath, cfg.StorageBaseURL)
-	if setter, ok := hostBase.(interface{ WithStorage(core.Storage) }); ok {
-		setter.WithStorage(storageBackend)
-	}
+	wireLocalStorage(hostBase, cfg, logger)
 
 	// Wire scaling engine into host
 	if setter, ok := hostBase.(interface{ WithWorkerPool(*engine.WorkerPool) }); ok {
@@ -626,9 +622,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Loaded before the activator runs: plugins read their configuration in
 	// Start, so anything installed after this point would be missed. The
 	// environment still wins: stored values only fill keys it leaves unset.
+	var settingsStore *db.PluginConfigStore
 	if pool != nil {
-		loadPluginConfigOverlay(ctx,
-			db.NewPluginConfigStore(pool).WithSealer(db.NewConfigSealer(cfg.EncryptionKey)), logger)
+		settingsStore = db.NewPluginConfigStore(pool).WithSealer(db.NewConfigSealer(cfg.EncryptionKey))
+		loadPluginConfigOverlay(ctx, settingsStore, logger)
 	}
 	// The settings Load read before the database was open take their stored
 	// values here, before the routers and middleware are built from them.
@@ -787,6 +784,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		"elapsed_ms", time.Since(warmCacheStart).Milliseconds(),
 		"warmed", warmed)
 
+	replicas.followSettings(ctx,
+		func(ctx context.Context) error { return api.InstallStoredConfig(ctx, settingsStore) },
+		func(ctx context.Context) { api.ReloadPlugins(ctx, activator) })
+
 	// Replication is a plugin. It owns the store the replicas broadcast
 	// through, so an install without it is the single instance the relay has
 	// been behaving as since boot.
@@ -795,7 +796,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	} else if ok {
 		if transport := ctp.ClusterTransport(); transport != nil {
 			replicas.attach(ctx, transport)
-			logger.Info("cluster transport wired - a cache, license or tenant feature change on one replica now reaches the others", "instance", replicas.Bus().InstanceID())
+			// A save made after this process read the settings and before the
+			// transport began to listen reached nobody here.
+			request(replicas.settingsDue)
+			logger.Info("cluster transport wired - a cache, license, tenant feature or settings change on one replica now reaches the others", "instance", replicas.Bus().InstanceID())
 		}
 	}
 
@@ -1290,7 +1294,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithPluginStatus(activator),
 			api.WithSecurityControls(securityControls{cfg: cfg, activator: activator, order: opts.ControlOrder}),
 			api.WithPluginSchema(activator),
-			api.WithPluginConfigReloader(activator),
+			api.WithPluginConfigReloader(settingsReloader{activator, replicas}),
 			api.WithEntitlements(mgr),
 			api.WithLicenseModule(licenseModule),
 			api.WithPluginRoutes(routes),

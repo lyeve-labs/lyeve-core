@@ -143,9 +143,11 @@ func AwaitPool[T any](ctx context.Context, pool interface{ Stats() sql.DBStats }
 		bound = scope.Bound()
 		waitWaiting.Add(1)
 	}
+	// The clock starts before the deadline is set, so a wait the bound ended
+	// never measures shorter than the bound.
+	start := time.Now()
 	actx, cancel := context.WithTimeoutCause(ctx, bound, errAcquireBound)
 	defer cancel()
-	start := time.Now()
 	got, err := wait(actx)
 	if queued {
 		waitWaiting.Add(-1)

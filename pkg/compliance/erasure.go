@@ -236,9 +236,10 @@ func RunSubjectErasure(ctx context.Context, identifier string) (int64, error) {
 }
 
 // RunSubjectErasureWithHolds consults the registered legal-hold checker and
-// then fans the identifier out to all registered erasers. The subject is
-// signed out first, and the subject's addresses are then resolved for every
-// eraser to read (see SubjectAddresses). Each eraser is called independently,
+// then fans the identifier out to all registered erasers. A run that cannot
+// read the subject's addresses stops there. Otherwise the subject is signed
+// out, and the addresses are then resolved for every eraser to read (see
+// SubjectAddresses). Each eraser is called independently,
 // and a failure in one stops none of the others except the account eraser
 // and the erasures declared Final, which run only once every other eraser has
 // succeeded (see SessionEnder). Errors are
@@ -477,11 +478,29 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 	ref := subjectRef(identifier)
 	warnings := &erasureWarnings{}
 	ctx = context.WithValue(ctx, erasureWarningsKey{}, warnings)
+	unresolved := func(err error) error {
+		slog.Error("subject_addresses_unresolved",
+			"subject_ref", ref,
+			"err", err,
+		)
+		for _, e := range erasers {
+			fail(e)
+		}
+		return fmt.Errorf("%w: %w", ErrSubjectAddressesUnresolved, err)
+	}
+
+	// The addresses are read once before the sign-out as well, only to learn
+	// that they can be. A run that has to stop because they cannot, such as
+	// one that no legal hold check answers, then leaves the account unlocked.
+	if err := checkSubjectAddresses(ctx, identifier, erasers); err != nil {
+		return res, unresolved(err)
+	}
 
 	// The subject is signed out and locked before anything is erased, so a
 	// run that stops partway leaves an account nobody can sign in to. When
 	// the sign-out fails nothing runs: an erasure that went ahead would leave
 	// the subject signed in, writing rows behind the erasers that had run.
+	locked := false
 	for _, eraser := range erasers {
 		ender, ok := eraser.(SessionEnder)
 		if !ok {
@@ -498,22 +517,20 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 			}
 			return res, fmt.Errorf("%w: %w", ErrSubjectNotSignedOut, err)
 		}
+		locked = true
 	}
 
-	// The subject's addresses are read once, now, from the rows as they
-	// stand, and every eraser matches against the same set. A set that
+	// The set every eraser matches against is read now, from the rows as they
+	// stand once the subject can no longer change an address. A set that
 	// cannot be read is not guessed at: every eraser would miss what it left
 	// out, and the account eraser would then take the key to it away.
 	ctx, err := ResolveSubjectAddresses(ctx, identifier, erasers)
 	if err != nil {
-		slog.Error("subject_addresses_unresolved",
-			"subject_ref", ref,
-			"err", err,
-		)
-		for _, e := range erasers {
-			fail(e)
+		err = unresolved(err)
+		if locked {
+			err = fmt.Errorf("%w: %w", ErrSubjectLocked, err)
 		}
-		return res, fmt.Errorf("%w: %w", ErrSubjectAddressesUnresolved, err)
+		return res, err
 	}
 	res.Shared = sharedSubjectAddresses(ctx)
 
