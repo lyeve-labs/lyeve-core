@@ -251,8 +251,11 @@ feed:
 		}
 	}
 
-	// Incomplete covers both ways a bundle can be short: an exporter failed, or
-	// a tenant was never reached.
+	noteUnreadTenants(ctx, result, tenants)
+	result.Errors = append(result.Errors, exportGaps(ctx)...)
+
+	// Incomplete covers both ways a bundle can be short: some data was not
+	// read, or a tenant was never reached.
 	//
 	// The coverage half adds nothing while every skip above also records an
 	// error, and no test can reach it on its own. It is kept as the

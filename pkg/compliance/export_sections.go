@@ -20,7 +20,8 @@ import (
 // the data of one plugin that is running now, named by the plugin, or the
 // engine's own data, named EngineExportSection. A plugin that is not running
 // offers no section and contributes nothing, even though an exporter it
-// registered earlier stays in the registry.
+// registered earlier stays in the registry. The rows it left make every bundle
+// incomplete, because nobody could choose them.
 //
 // The routes that export everything, RunSubjectExport and
 // RunSubjectExportAcrossTenants, do not read sections at all.
@@ -228,6 +229,7 @@ func RunSubjectExportSections(ctx context.Context, identifier string, sections [
 			Error: "some data is held by an exporter that answers for no section, so no export of chosen sections reaches it",
 		})
 	}
+	per.Errors = append(per.Errors, exportGaps(ctx)...)
 	result := &SubjectExportResult{
 		Identifier: identifier,
 		Plugins:    per.Plugins,

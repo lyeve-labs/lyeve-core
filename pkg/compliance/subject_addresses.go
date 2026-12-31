@@ -228,6 +228,11 @@ func resolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	}
 	ctx = context.WithValue(ctx, subjectAddressesSharedKey{}, shared)
 	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
+	homes := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		homes = append(homes, a.Tenant)
+	}
+	ctx = context.WithValue(ctx, subjectTenantsKey{}, homes)
 	return context.WithValue(ctx, subjectAddressesKey{}, set), nil
 }
 

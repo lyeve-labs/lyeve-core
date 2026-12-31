@@ -442,7 +442,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 	// Admin API: GDPR DSAR
 	notASubject422 := map[string]any{"description": "The identifier is not an email address, an account id or an IP address"}
 	paths["/api/admin/gdpr/export"] = openAPIPath{
-		"post": requiringRoles(&openAPIOperation{Tags: []string{"Admin / GDPR"}, Summary: "Export all data for a data subject (Art.15/20 portable bundle)", Security: bothAuth, RequestBody: jsonBody(map[string]any{"identifier": "user@example.com"}), Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": err403, "422": notASubject422,
+		"post": requiringRoles(&openAPIOperation{Tags: []string{"Admin / GDPR"}, Summary: "Export all data for a data subject (Art.15/20 portable bundle)", Description: "Reads the request's tenant, or every tenant with all_tenants. incomplete is true and errors says why when a part could not be read: a tenant with an account of the subject was not asked, rows were left out because they cannot be told apart from another account's data, or a plugin that is not running left rows.", Security: bothAuth, RequestBody: jsonBody(map[string]any{"identifier": "user@example.com"}), Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": err403, "422": notASubject422,
 			"503": map[string]any{"description": "The subject's addresses could not be read, so nothing was exported. Repeat the request"},
 		}}, super...),
 	}
