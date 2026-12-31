@@ -308,3 +308,34 @@ func TestAcquire_CanceledTransactionLeavesTheConnectionUsableOnSQLServer(t *test
 	assert.Equal(t, rounds, kept, "every write after a canceled transaction landed")
 	assert.Equal(t, 0, undone, "every canceled transaction rolled back")
 }
+
+// slowDeadline takes a moment to answer Deadline, which a context derived
+// from it asks after it has set its own. It stands for a goroutine that loses
+// its processor there.
+type slowDeadline struct{ context.Context }
+
+func (c slowDeadline) Deadline() (time.Time, bool) {
+	time.Sleep(20 * time.Millisecond)
+	return c.Context.Deadline()
+}
+
+// fullPool is a pool with every connection in use.
+type fullPool struct{}
+
+func (fullPool) Stats() sql.DBStats { return sql.DBStats{MaxOpenConnections: 1, InUse: 1} }
+
+// The wait is measured from before its deadline is set, so one the bound
+// ended reads as the bound or longer however late the goroutine runs.
+func TestAwaitPool_ARefusedWaitIsNeverShorterThanItsBound(t *testing.T) {
+	const bound = 50 * time.Millisecond
+	ctx, _ := engine.WithAcquireScope(context.Background(), bound)
+	db.TakeAcquireWaits()
+	_, err := db.AwaitPool(slowDeadline{ctx}, fullPool{}, func(ctx context.Context) (struct{}, error) {
+		<-ctx.Done()
+		return struct{}{}, ctx.Err()
+	})
+	require.ErrorIs(t, err, core.ErrDatabaseBusy)
+	w := db.TakeAcquireWaits()
+	assert.Equal(t, int64(1), w.Ended)
+	assert.GreaterOrEqual(t, w.Shortest, bound)
+}
