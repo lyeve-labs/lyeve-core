@@ -153,8 +153,9 @@ func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*ht
 				}
 			}
 
+			filedUnder := tenantID
 			if tenantID != "" && crossTenant != nil && crossTenant(r, tenantID) {
-				tenantID = ""
+				filedUnder = ""
 			}
 
 			respBody := crw.body.Bytes()
@@ -175,7 +176,8 @@ func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*ht
 				ResponseBody:    respBody,
 				Duration:        dur,
 				TTL:             ttl,
-				TenantID:        tenantID,
+				TenantID:        filedUnder,
+				RequestTenantID: tenantID,
 				Truncated:       reqTruncated || respTruncated,
 				BodiesWithheld:  withheld,
 			})

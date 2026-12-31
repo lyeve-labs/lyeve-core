@@ -94,6 +94,35 @@ func TestRequestCaptureWithPolicy_RetentionComesFromThePolicy(t *testing.T) {
 	}
 }
 
+// A request about another tenant is filed under none, and the sink still
+// learns which tenant the policy answered for.
+func TestRequestCaptureWithPolicy_NamesTheTenantTheRequestRanIn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		crossTenant bool
+		filedUnder  string
+	}{
+		{"about its own tenant", false, "acme"},
+		{"about another tenant", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &testSink{}
+			about := func(*http.Request, string) bool { return tc.crossTenant }
+			h := middleware.RequestCaptureWithPolicy(sink, nil, keepAll{}, about)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				core.TenantSlotFrom(r.Context()).Set("acme")
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+			ctx, _ := core.WithTenantSlot(req.Context())
+			h.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+
+			entry := sink.Last()
+			require.NotNil(t, entry)
+			assert.Equal(t, tc.filedUnder, entry.TenantID)
+			assert.Equal(t, "acme", entry.RequestTenantID)
+		})
+	}
+}
+
 // A policy decides what is kept, never what is withheld: a credential body
 // stays out of a capture the policy asked to keep for a month.
 func TestRequestCaptureWithPolicy_CannotReleaseWithheldBodies(t *testing.T) {

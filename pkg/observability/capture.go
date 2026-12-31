@@ -22,8 +22,15 @@ type CaptureEntry struct {
 
 	Duration time.Duration `json:"duration"`
 
-	// TenantID is the X-Tenant-ID header value, empty when not set.
+	// TenantID is the tenant the entry is filed under. It is empty for a
+	// request that ran in none, and for one that was about another tenant.
 	TenantID string `json:"tenant_id,omitempty"`
+
+	// RequestTenantID is the tenant the request ran in, the one the capture
+	// policy was asked about. It differs from TenantID only when the request
+	// was about another tenant. A sink uses it to tell whether a tenant's own
+	// setting chose the request, and never stores it or shows it.
+	RequestTenantID string `json:"-"`
 
 	// TTL is the requested lifetime for this entry. 0 means system default.
 	TTL time.Duration `json:"ttl,omitempty"`
