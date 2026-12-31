@@ -242,6 +242,10 @@ func TestSubjectExports_NameTheMembershipTenantsTheyDidNotRead(t *testing.T) {
 // memberships, so a reader that is down must not reach it or its hold check.
 func TestRunSubjectErasure_NeverAsksForMemberships(t *testing.T) {
 	cleanExportRegistries(t)
+	// Without a checker the hold check answers before it resolves anybody.
+	holds := &holdsNobody{}
+	compliance.RegisterHoldChecker(holds)
+	t.Cleanup(compliance.ResetHoldChecker)
 	id := uuid.NewString()
 	asked := 0
 	compliance.RegisterSubjectEraser(memberResolver{
@@ -253,11 +257,20 @@ func TestRunSubjectErasure_NeverAsksForMemberships(t *testing.T) {
 	require.NoError(t, err)
 	_, err = compliance.CheckSubjectHolds(context.Background(), id)
 	require.NoError(t, err)
+	assert.Contains(t, holds.asked, "lee@example.com", "the hold check resolved the account")
 	assert.Zero(t, asked)
 
 	_, err = compliance.RunSubjectExport(core.WithTenantID(context.Background(), "acme"), id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, asked, "an export asks once for each account")
+}
+
+// holdsNobody keeps the names it was asked about and holds none of them.
+type holdsNobody struct{ asked []string }
+
+func (h *holdsNobody) SubjectHolds(_ context.Context, identifier string) ([]compliance.HoldRef, error) {
+	h.asked = append(h.asked, identifier)
+	return nil, nil
 }
 
 // fixedAccounts resolves every identifier to the same accounts.
