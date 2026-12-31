@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,10 @@ import (
 // dialect string at EraseSubject time.
 type sysUserEraser struct {
 	host core.Host
+	// members holds the running membership reader, which exists only once the
+	// plugins have started and the eraser is registered already. Unset, or
+	// holding nil, when no running plugin keeps memberships.
+	members atomic.Pointer[core.MembershipReader]
 }
 
 // newSysUserEraser constructs a sys_users eraser. Callers pass the engine
@@ -34,6 +39,7 @@ var _ compliance.SubjectEraser = (*sysUserEraser)(nil)
 var _ compliance.AccountEraser = (*sysUserEraser)(nil)
 var _ compliance.SessionEnder = (*sysUserEraser)(nil)
 var _ compliance.SubjectAccountResolver = (*sysUserEraser)(nil)
+var _ compliance.SubjectMembershipResolver = (*sysUserEraser)(nil)
 
 // ErasesAccount puts this eraser at the end of the fan-out.
 //
@@ -47,9 +53,12 @@ func (e *sysUserEraser) ErasesAccount() {}
 // registerSysUserEraser puts the engine-owned account eraser on the global
 // DSAR registry. Lives here for the same reason as registerSysUserExporter:
 // runtime.go binds the name "compliance" to the internal controls package, so
-// registration happens beside the eraser itself.
-func registerSysUserEraser(host core.Host) {
-	compliance.RegisterSubjectEraser(newSysUserEraser(host))
+// registration happens beside the eraser itself. It returns the eraser, which
+// the runtime hands the membership reader once the plugins have started.
+func registerSysUserEraser(host core.Host) *sysUserEraser {
+	e := newSysUserEraser(host)
+	compliance.RegisterSubjectEraser(e)
+	return e
 }
 
 // keySubjectRefs keys the reference every log line names a data subject by.
@@ -330,6 +339,34 @@ func (e *sysUserEraser) revokeRefreshTokens(ctx context.Context, ids []uuid.UUID
 // addresses from, the ones EraseSubject anonymizes.
 func (e *sysUserEraser) SubjectAccounts(ctx context.Context, identifier string) ([]compliance.SubjectAccount, error) {
 	return compliance.SubjectAccounts(ctx, e.host, identifier)
+}
+
+// setMembers wires the running membership reader. Nil means no running plugin
+// keeps memberships.
+func (e *sysUserEraser) setMembers(m core.MembershipReader) { e.members.Store(&m) }
+
+// SubjectMemberships names the tenants the account may act in beside its home,
+// so an export of one tenant says which others it did not read. With no reader
+// it names none, and cannot tell an install without memberships from one whose
+// tenancy plugin is not running.
+func (e *sysUserEraser) SubjectMemberships(ctx context.Context, accountID string) ([]string, error) {
+	m := e.members.Load()
+	if m == nil || *m == nil {
+		return nil, nil
+	}
+	id, err := uuid.Parse(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("subject memberships: %w", err)
+	}
+	held, err := (*m).ListForUser(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("subject memberships: %w", err)
+	}
+	tenants := make([]string, 0, len(held))
+	for _, membership := range held {
+		tenants = append(tenants, membership.TenantID)
+	}
+	return tenants, nil
 }
 
 // AddressHolders names the accounts of tenant that hold address, so the

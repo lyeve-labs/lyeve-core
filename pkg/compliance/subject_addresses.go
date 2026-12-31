@@ -82,6 +82,14 @@ type SubjectAccountResolver interface {
 	SubjectAccounts(ctx context.Context, identifier string) ([]SubjectAccount, error)
 }
 
+// SubjectMembershipResolver is a SubjectAccountResolver that also knows the
+// tenants an account may act in beside its home. A person leaves rows there
+// under their account id. Only an export asks it, to name the tenants it did
+// not read. An erasure follows the account id into every tenant without it.
+type SubjectMembershipResolver interface {
+	SubjectMemberships(ctx context.Context, accountID string) ([]string, error)
+}
+
 // SubjectAccounts returns the unerased accounts identifier names, each with
 // the addresses its record holds in email and provider_email. An identifier
 // names an account by its id, or by an address the account holds in either
@@ -234,11 +242,9 @@ func resolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	ctx = context.WithValue(ctx, subjectAddressesSharedKey{}, shared)
 	ctx = context.WithValue(ctx, subjectAddressesAwaitingKey{}, awaiting)
 	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
-	homes := make([]string, 0, len(accounts))
-	for _, a := range accounts {
-		homes = append(homes, a.Tenant)
+	if !erasing {
+		ctx = context.WithValue(ctx, subjectTenantsKey{}, tenantsOf(ctx, accounts, erasers))
 	}
-	ctx = context.WithValue(ctx, subjectTenantsKey{}, homes)
 	return context.WithValue(ctx, subjectAddressesKey{}, set), nil
 }
 

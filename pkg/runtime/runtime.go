@@ -641,7 +641,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// a DSAR erasure wipes plugin data but leaves the sys_users account row
 	// behind.
 	registerSysUserExporter(hostBase)
-	registerSysUserEraser(hostBase)
+	accountEraser := registerSysUserEraser(hostBase)
 
 	// The registry is the one /api/admin/metrics serves. The pool collector
 	// was registered on it above, so an exporter plugin gathers every
@@ -866,6 +866,8 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	if hb, ok := hostBase.(interface{ SetAdminSeatMembers(core.MembershipReader) }); ok {
 		hb.SetAdminSeatMembers(memberships)
 	}
+	// A subject export of one tenant names the others the person is a member of.
+	accountEraser.setMembers(memberships)
 	if atp, ok, err := plugin.Only[core.AdminTokenStoreProvider](activator); err != nil {
 		return fmt.Errorf("plugin roles: %w", err)
 	} else if ok {

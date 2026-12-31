@@ -97,30 +97,70 @@ func (e *DeclaredEraser) anyRow(ctx context.Context, query string) (bool, error)
 
 type subjectTenantsKey struct{}
 
-// unreadTenants returns the home tenants of the subject's accounts that read
-// does not name. An erasure reaches the subject's rows there, so an export
-// that did not read them is short. Rows a person left in any other tenant are
-// not known here, whether they are a member of it or only visited it.
-func unreadTenants(ctx context.Context, read []string) []string {
-	homes, _ := ctx.Value(subjectTenantsKey{}).([]string)
-	var unread []string
-	for _, home := range homes {
-		same := func(t string) bool { return strings.EqualFold(t, home) }
-		if !slices.ContainsFunc(read, same) && !slices.ContainsFunc(unread, same) {
-			unread = append(unread, home)
-		}
-	}
-	return unread
+// subjectTenants holds the tenants the subject's accounts are at home in and
+// the ones they are a member of. membershipsUnread reports that the second
+// list could not be read whole.
+type subjectTenants struct {
+	homes, memberships []string
+	membershipsUnread  bool
 }
 
-// noteUnreadTenants adds to result an error and a requested tenant for each
-// of the subject's tenants the export did not read.
+// tenantsOf returns the tenants of accounts, asking each
+// SubjectMembershipResolver among erasers for their memberships. A resolver
+// that fails does not stop the export: the bundle says what it does not know.
+func tenantsOf(ctx context.Context, accounts []SubjectAccount, erasers []SubjectEraser) subjectTenants {
+	var out subjectTenants
+	for _, a := range accounts {
+		out.homes = append(out.homes, a.Tenant)
+	}
+	for _, e := range erasers {
+		r, ok := e.(SubjectMembershipResolver)
+		if !ok {
+			continue
+		}
+		for _, a := range accounts {
+			tenants, err := r.SubjectMemberships(ctx, a.ID)
+			if err != nil {
+				slog.ErrorContext(ctx, "subject export: the subject's memberships could not be read", "err", err)
+				out.membershipsUnread = true
+				continue
+			}
+			out.memberships = append(out.memberships, tenants...)
+		}
+	}
+	return out
+}
+
+// noteUnreadTenants adds to result an error and a requested tenant for each of
+// the subject's tenants that read does not name: the home tenants of their
+// accounts, and the tenants those accounts are a member of. An erasure reaches
+// the subject's rows there, so an export that did not read them is short.
+// Memberships that could not be read add an error alone, because nobody can
+// say how many tenants they name.
+//
+// Rows a person left in a tenant they only visited, or are a member of no
+// longer, are not known here.
 func noteUnreadTenants(ctx context.Context, result *SubjectExportResult, read []string) {
-	for _, tenant := range unreadTenants(ctx, read) {
+	tenants, _ := ctx.Value(subjectTenantsKey{}).(subjectTenants)
+	known := slices.Clone(read)
+	note := func(tenant, why string) {
+		if slices.ContainsFunc(known, func(t string) bool { return strings.EqualFold(t, tenant) }) {
+			return
+		}
+		known = append(known, tenant)
 		result.Scope.Requested++
+		result.Errors = append(result.Errors, ExportError{Index: -1, Error: why + tenant})
+	}
+	for _, tenant := range tenants.homes {
+		note(tenant, "the subject has an account in a tenant this export did not read: ")
+	}
+	for _, tenant := range tenants.memberships {
+		note(tenant, "the subject is a member of a tenant this export did not read: ")
+	}
+	if tenants.membershipsUnread {
 		result.Errors = append(result.Errors, ExportError{
 			Index: -1,
-			Error: "the subject has an account in a tenant this export did not read: " + tenant,
+			Error: "the tenants the subject is a member of could not be read, so this export may not have read them all",
 		})
 	}
 }
