@@ -15,8 +15,8 @@ import (
 // ClientIPTrusted, which only honors X-Forwarded-For when the immediate
 // proxy is in trustedCIDRs.
 //
-// logFn is called with apiKeyID, method, path, status, and client IP after
-// the handler completes. It should be fire-and-forget: failures in audit
+// logFn is called with apiKeyID, method, path, status, and client IP once the
+// handler ends, also when it panics. It should be fire-and-forget: failures in audit
 // logging must not affect the response.
 //
 // JWT-authenticated requests bypass audit logging.
@@ -37,11 +37,22 @@ func APIKeyAudit(logFn func(apiKeyID, method, path string, status int, ip string
 			}
 
 			ip := reqparse.ClientIPTrusted(r, trustedCIDRs)
-			crw := &statusRecorder{ResponseWriter: w, status: 200}
+			crw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			// Deferred, because a handler cuts its response with
+			// panic(http.ErrAbortHandler) and never returns here. The panic
+			// passes on.
+			returned := false
+			defer func() {
+				if !returned && !crw.wrote {
+					// Nothing was sent, so it counts as a fault. The recoverer
+					// further out answers one with a 500.
+					crw.status = http.StatusInternalServerError
+				}
+				// Fire-and-forget: audit failures do not affect the response.
+				logFn(claims.UserID, r.Method, r.URL.Path, crw.status, ip)
+			}()
 			next.ServeHTTP(crw, r)
-
-			// Fire-and-forget: audit failures do not affect the response.
-			logFn(claims.UserID, r.Method, r.URL.Path, crw.status, ip)
+			returned = true
 		})
 	}
 }
@@ -50,12 +61,23 @@ func APIKeyAudit(logFn func(apiKeyID, method, path string, status int, ip string
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	wrote  bool // the response has started
 }
 
-// WriteHeader captures the HTTP status code before delegating.
+// WriteHeader captures the HTTP status code before delegating. The first one is
+// what the client reads.
 func (s *statusRecorder) WriteHeader(code int) {
-	s.status = code
+	if !s.wrote {
+		s.status = code
+		s.wrote = true
+	}
 	s.ResponseWriter.WriteHeader(code)
+}
+
+// Write notes that the response has started, with a 200 when no status was set.
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	s.wrote = true
+	return s.ResponseWriter.Write(b)
 }
 
 // Unwrap exposes the underlying ResponseWriter for http.ResponseController.
@@ -65,6 +87,7 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter 
 // pass through the audit wrapper are not buffered.
 func (s *statusRecorder) Flush() {
 	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		s.wrote = true // a flush sends the header
 		f.Flush()
 	}
 }
@@ -77,5 +100,9 @@ func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, http.ErrNotSupported
 	}
-	return h.Hijack()
+	conn, brw, err := h.Hijack()
+	if err == nil && !s.wrote {
+		s.status, s.wrote = http.StatusSwitchingProtocols, true
+	}
+	return conn, brw, err
 }

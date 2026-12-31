@@ -101,6 +101,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `PUT /api/admin/config` refuses a setting the engine never reads from the stored settings, such as the `POOL_*`, `HEALTH_*` and `COMPRESS_*` variables, `JWT_ALG`, `API_KEY_PEPPER` or `GOMEMLIMIT`, and the reason says to set the variable. Before, the save was accepted and changed nothing. A value stored for one earlier is still ignored, and the boot log names it.
 - A save of an operator-only setting that an environment variable sets, such as `STORAGE_S3_BUCKET`, is refused with the reason that only the operator sets it. Before, the reason said to name it in `LYEVE_OVERRIDABLE`, which does not open such a setting.
 - On MySQL, a write that runs under a write lock and loses a deadlock over rows fails as a whole. Before, when the plugin tried the statement again or went on without it, what it wrote next was committed alone and the write reported success, although everything before the deadlock was gone. A plugin still has to return the error of a locking read, such as `SELECT ... FOR UPDATE`, because MySQL can report its deadlock only while the rows are read.
+- A request whose response is cut part way, such as an export that fails after it started, has its row in the API key's log, its latency sample and its request capture. Before, it was in none of them, and neither was a request whose handler crashed. A capture of a cut response is marked `truncated`.
 
 ### Security
 

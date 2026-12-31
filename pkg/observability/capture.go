@@ -35,8 +35,9 @@ type CaptureEntry struct {
 	// TTL is the requested lifetime for this entry. 0 means system default.
 	TTL time.Duration `json:"ttl,omitempty"`
 
-	// Truncated is true when the middleware hit the per-body capture limit
-	// and the body in this entry is a prefix, not the full content.
+	// Truncated is true when a body in this entry is a prefix, not the full
+	// content: the middleware hit the per-body capture limit, or the handler
+	// cut the response part way.
 	Truncated bool `json:"truncated,omitempty"`
 
 	// BodiesWithheld is true when the engine kept both bodies out of this
