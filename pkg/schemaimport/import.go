@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -158,16 +159,22 @@ func (e *InvalidSchemaError) SchemaName() string { return e.Name }
 // engine, which validates it, and an engine that is a BundleChecker then reads
 // them together. A schema the engine refuses as invalid fails the plan with an
 // *InvalidSchemaError.
+//
+// It spells each relation's target in b as the schema of that table does, in
+// the bundle or the target. A relation can name its target in another case,
+// and the order, the check for a missing schema and the comparison with what
+// is stored all go by the name.
 func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 	if eng == nil {
 		return Plan{}, errors.New("no schema engine")
 	}
-	ordered, cyclic := b.Ordered()
-
 	existing, err := existingNames(ctx, eng)
 	if err != nil {
 		return Plan{}, err
 	}
+	b.nameTargets(existing)
+	ordered, cyclic := b.Ordered()
+
 	inBundle := make(map[string]struct{}, len(b.Schemas))
 	for _, s := range b.Schemas {
 		inBundle[s.Name] = struct{}{}
@@ -337,6 +344,35 @@ func ExportBundle(ctx context.Context, eng Engine, source string) (*Bundle, erro
 	ordered, _ := b.Ordered()
 	b.Schemas = ordered
 	return b, nil
+}
+
+// nameTargets spells the target of every relation in b as the schema of that
+// table does. A schema of the bundle comes before one that only existing
+// holds, and a target that is a schema's own name stays.
+func (b *Bundle) nameTargets(existing map[string]struct{}) {
+	exact, byTable := map[string]bool{}, map[string]string{}
+	add := func(name string) {
+		exact[name] = true
+		if table := domain.TableName(name); byTable[table] == "" {
+			byTable[table] = name
+		}
+	}
+	for _, s := range b.Schemas {
+		add(s.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(existing)) {
+		add(name)
+	}
+	for _, s := range b.Schemas {
+		for i, f := range s.Fields {
+			if f.FieldType != "relation" || f.RelationTo == "" || exact[f.RelationTo] {
+				continue
+			}
+			if name := byTable[domain.TableName(f.RelationTo)]; name != "" {
+				s.Fields[i].RelationTo = name
+			}
+		}
+	}
 }
 
 func existingNames(ctx context.Context, eng Engine) (map[string]struct{}, error) {
