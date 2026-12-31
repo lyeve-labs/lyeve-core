@@ -13,13 +13,14 @@ import "context"
 // is using.
 //
 // Implement this to rebuild whatever Start derived from configuration. It is
-// called after every save, on a background context, and may be called
+// called after every save, on this replica or another, on a background context, and may be called
 // concurrently with requests the plugin is already serving: guard the state it
 // replaces.
 //
 // Implement it as well when Start reads a setting that a later request reads
-// again. The configuration page says of a setting read only in Start that a
-// save waits for the next restart, and not of one a Reloadable plugin read.
+// again, and read that setting here. The configuration page says of a setting
+// read only in Start that a save waits for the next restart. The engine calls
+// ReloadConfig once after a successful Start to learn which ones it reads.
 //
 // Returning an error leaves the plugin running with the state it had. The
 // engine logs the failure and does not stop or restart the plugin, because a

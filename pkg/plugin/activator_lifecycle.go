@@ -278,17 +278,39 @@ func safeStart(ctx context.Context, p core.Plugin, host core.Host) (err error) {
 	return p.Start(ctx, host)
 }
 
+// safeReload runs a plugin's ReloadConfig with the same panic recovery as
+// safeStart.
+func safeReload(ctx context.Context, name string, p core.Reloadable) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			stack := debug.Stack()
+			err = fmt.Errorf("panic in ReloadConfig: %v\n%s", r, stack)
+			panicreport.Report(panicreport.Panic{Goroutine: "plugin/" + name + "/ReloadConfig", Value: r, Stack: stack})
+		}
+	}()
+	return p.ReloadConfig(ctx)
+}
+
 // startPlugin starts p on a host scoped to its grant. What it reads until
-// Start returns is counted as read at start, unless the plugin is up and
-// implements core.Reloadable. Which of those settings its reload reads again
-// is known only once it has run, so all of them count as read later.
+// Start returns is counted as read at start. A plugin that implements
+// core.Reloadable is then asked to reload once, and what that reads counts as
+// read later, so the settings only its Start reads are known before the first
+// save. A reload that fails may have stopped before it read them all, so none
+// of the plugin's settings is reported as waiting for a restart then.
 func (a *Activator) startPlugin(ctx context.Context, name string, p core.Plugin) error {
 	scoped := core.NewScopedHost(a.host, name, CapPolicy(name))
 	started := scoped.TrackStart()
 	err := safeStart(ctx, p, scoped)
-	_, reloads := p.(core.Reloadable)
-	started(err == nil && reloads)
-	return err
+	started(false)
+	r, reloads := p.(core.Reloadable)
+	if err != nil || !reloads {
+		return err
+	}
+	if rerr := safeReload(ctx, name, r); rerr != nil {
+		a.logger.Warn("plugin did not reload its configuration after its start", "plugin", name, "err", rerr)
+		started(true)
+	}
+	return nil
 }
 
 // safeStop runs a plugin's Stop with the same panic recovery as safeStart.
@@ -881,7 +903,7 @@ func (a *Activator) ReloadConfig(ctx context.Context) (reloaded int, errs []erro
 	// own, or call back into the host, and holding the activator's read lock
 	// across that is how a deadlock gets built.
 	for _, t := range targets {
-		if err := t.pl.ReloadConfig(ctx); err != nil {
+		if err := safeReload(ctx, t.name, t.pl); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", t.name, err))
 			continue
 		}

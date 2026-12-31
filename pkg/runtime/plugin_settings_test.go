@@ -52,6 +52,21 @@ func (p *reloadingSettingsPlugin) ReloadConfig(context.Context) error {
 	return nil
 }
 
+// partlyReloadingPlugin reads two settings in Start and only one of them after
+// a save. Its reload fails with reloadErr when it is set.
+type partlyReloadingPlugin struct {
+	settingsPlugin
+	reloadErr error
+}
+
+func (p *partlyReloadingPlugin) ReloadConfig(context.Context) error {
+	if p.reloadErr != nil {
+		return p.reloadErr
+	}
+	p.host.Config().Strings(p.name + "_mode")
+	return nil
+}
+
 // startSettingsPlugins starts the plugins on an engine host whose stored layer
 // is already installed, the order boot uses.
 func startSettingsPlugins(t *testing.T, plugins ...core.Plugin) *plugin.Activator {
@@ -98,6 +113,24 @@ func TestPluginSettings_ReadOnlyInStartIsReportedAsReadAtStart(t *testing.T) {
 			assert.True(t, res.Overridable, key)
 			assert.Contains(t, config.ActiveResolver().ReadKeys(), res.Key)
 		}
+	}
+}
+
+// A plugin that reloads can still read a setting only in Start. A save of that
+// one waits for the next start, and the page has to say so before anybody
+// saves it. A reload that failed says nothing about which settings those are.
+func TestPluginSettings_WhatAReloadSkipsIsReportedAsReadAtStart(t *testing.T) {
+	startSettingsPlugins(t,
+		&partlyReloadingPlugin{settingsPlugin: settingsPlugin{name: "partly"}},
+		&partlyReloadingPlugin{settingsPlugin: settingsPlugin{name: "failing"}, reloadErr: errors.New("no such mode")},
+	)
+	for key, want := range map[string]bool{
+		"partly_mode":     false,
+		"partly_api_key":  true,
+		"failing_mode":    false,
+		"failing_api_key": false,
+	} {
+		assert.Equal(t, want, config.ActiveResolver().Resolve(key).ReadAtStart, key)
 	}
 }
 
