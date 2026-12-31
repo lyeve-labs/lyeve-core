@@ -54,11 +54,17 @@ func setsRelation(values []core.RelationValue) bool {
 // a target deleted or moved to another tenant in between fails the write
 // rather than slipping past the check.
 //
+// PostgreSQL returns the row from the statement that writes it. MySQL and SQL
+// Server read it back with a second one, so there the two always share a
+// transaction. A read that fails, because the client left or no connection was
+// free for it, then takes the write back, and a caller told that the write
+// failed can send it again without storing it twice.
+//
 // A refusal wraps domain.ErrValidation and a *core.RelationTargetError naming
 // the field. It is the same for a row another tenant holds and a row nobody
 // holds.
 func (s *ContentStore) writeChecked(ctx context.Context, values []core.RelationValue, write func(ctx context.Context) error) error {
-	if !setsRelation(values) {
+	if !setsRelation(values) && s.pool.Engine() == "postgres" {
 		return write(ctx)
 	}
 	return s.inTransactionChecked(ctx, values, write)
