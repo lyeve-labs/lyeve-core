@@ -13,9 +13,9 @@ import "context"
 // is using.
 //
 // Implement this to rebuild whatever Start derived from configuration. It is
-// called after every save, on this replica or another, on a background context, and may be called
-// concurrently with requests the plugin is already serving: guard the state it
-// replaces.
+// called after every save, on this replica or another, on a background context,
+// and may be called concurrently with requests the plugin is already serving:
+// guard the state it replaces.
 //
 // Implement it as well when Start reads a setting that a later request reads
 // again, and read that setting here. The configuration page says of a setting

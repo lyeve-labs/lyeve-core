@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -417,4 +418,57 @@ func TestPluginConfigSave_RefusesAKeyThePluginDoesNotDeclare(t *testing.T) {
 
 	rec = put(`{"example_retention_days":30}`)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// reloadRecorder records the context each reload got and the value a plugin
+// would read then.
+type reloadRecorder struct {
+	key     string
+	values  []string
+	told    []string
+	ctxErrs []error
+}
+
+func (r *reloadRecorder) ReloadConfig(ctx context.Context) (int, []error) {
+	r.values = append(r.values, config.ActiveResolver().Get(r.key))
+	r.ctxErrs = append(r.ctxErrs, ctx.Err())
+	return 1, nil
+}
+
+// SettingsSaved records what the value was and whether it was installed when
+// the other replicas would be told.
+func (r *reloadRecorder) SettingsSaved(_ context.Context, applied bool) {
+	r.told = append(r.told, fmt.Sprintf("%s %t", config.ActiveResolver().Get(r.key), applied))
+}
+
+// The save is committed when its values are applied, so a browser that gave up
+// on the answer must not leave the engine or the other replicas on the old
+// values.
+func TestApplySave_OutlivesTheRequestThatSaved(t *testing.T) {
+	withResolver(t, nil)
+	store := configStore(t)
+	ctx := core.WithTenantID(context.Background(), "default")
+	require.NoError(t, store.Set(ctx, config.CoreSettingsOwner, map[string]any{"cors_max_age": "600"}, nil))
+
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	rec := &reloadRecorder{key: "CORS_MAX_AGE"}
+	applySave(gone, store, rec)
+
+	assert.Equal(t, []string{"600"}, rec.values)
+	assert.Equal(t, []error{nil}, rec.ctxErrs)
+	assert.Equal(t, []string{"600 true"}, rec.told)
+}
+
+// A replica that cannot read its own save back still tells the others, which
+// can. Its plugins keep what they have.
+func TestApplySave_TellsTheOthersWhenItsOwnReadFails(t *testing.T) {
+	withResolver(t, nil)
+	pool := testdb.Postgres(t)
+	require.NoError(t, pool.SQLDB().Close())
+	rec := &reloadRecorder{key: "CORS_MAX_AGE"}
+	applySave(context.Background(), db.NewPluginConfigStore(pool), rec)
+
+	assert.Equal(t, []string{" false"}, rec.told)
+	assert.Empty(t, rec.values, "a plugin reloaded although no new value was installed")
 }

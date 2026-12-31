@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lyeve-labs/lyeve-core/internal/api"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core/enginehost"
@@ -16,7 +17,10 @@ import (
 
 // Topics the engine itself uses on the instance bus. Plugin topics are
 // prefixed with "plugin.<name>." by the host, so they cannot collide.
-const topicContentFlush = "core.content.flush"
+const (
+	topicContentFlush    = "core.content.flush"
+	topicSettingsChanged = "core.settings.changed"
+)
 
 // broadcastTimeout bounds a broadcast made from a request path. The write it
 // follows has already committed, so a slow notice must not hold the response.
@@ -36,6 +40,12 @@ type replicaSync struct {
 
 	content      atomic.Pointer[db.ContentStore]
 	contentFlush *cluster.Coalescer
+
+	// settingsDue asks for the stored settings to be read, and settingsUntold
+	// for a save to be announced again. Each holds one request, which stands
+	// for all that came in since the last.
+	settingsDue, settingsUntold chan struct{}
+	settingsRetry               time.Duration
 }
 
 // newReplicaSync builds the relay this process broadcasts and subscribes on.
@@ -46,6 +56,10 @@ func newReplicaSync(instanceID string, logger *slog.Logger) *replicaSync {
 		bus:          relay,
 		logger:       logger,
 		contentFlush: cluster.NewCoalescer(relay, topicContentFlush, 250*time.Millisecond),
+
+		settingsDue:    make(chan struct{}, 1),
+		settingsUntold: make(chan struct{}, 1),
+		settingsRetry:  5 * time.Second,
 	}
 }
 
@@ -132,6 +146,81 @@ func (r *replicaSync) flushContent(ctx context.Context, m cluster.Message) {
 		i := strings.LastIndexByte(k, ':')
 		cur.FlushTenantSchema(ctx, k[:i], k[i+1:])
 	}
+}
+
+// settingsReloader is what a settings save reloads the plugins through, and
+// it tells the other replicas of the save.
+type settingsReloader struct {
+	api.PluginConfigReloader
+	replicas *replicaSync
+}
+
+var _ api.SaveListener = settingsReloader{}
+
+// SettingsSaved announces the save, and has this replica read the stored
+// settings again when it could not.
+func (s settingsReloader) SettingsSaved(ctx context.Context, applied bool) {
+	if !applied {
+		request(s.replicas.settingsDue)
+	}
+	s.replicas.announceSettings(ctx)
+}
+
+// request puts one request on ch unless one is waiting there already.
+func request(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// announceSettings tells the other replicas that a setting was saved. The
+// message holds no setting: each replica reads the stored ones itself. No
+// cached setting expires on its own, so an announcement that fails is made
+// again.
+func (r *replicaSync) announceSettings(ctx context.Context) {
+	bctx, cancel := context.WithTimeout(engine.Detach(ctx), broadcastTimeout)
+	defer cancel()
+	if err := r.bus.Broadcast(bctx, topicSettingsChanged, struct{}{}); err != nil {
+		r.logger.WarnContext(ctx, "the other replicas were not told of a settings save, trying again", "after", r.settingsRetry, "err", err)
+		time.AfterFunc(r.settingsRetry, func() { request(r.settingsUntold) })
+	}
+}
+
+// followSettings runs install, which reads the stored settings, each time
+// another replica reports a save, and again after a while when it fails.
+// After each install that succeeds it runs reload. A plugin can take a while
+// to rebuild a client, so reload has a goroutine of its own, and a later save
+// is installed meanwhile and answered by one more reload. Both end with ctx.
+func (r *replicaSync) followSettings(ctx context.Context, install func(context.Context) error, reload func(context.Context)) {
+	installed := make(chan struct{}, 1)
+	r.bus.Subscribe(topicSettingsChanged, func(context.Context, cluster.Message) { request(r.settingsDue) })
+	engine.GoSafe("replica-settings", func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.settingsUntold:
+				r.announceSettings(ctx)
+			case <-r.settingsDue:
+				if install(ctx) != nil {
+					time.AfterFunc(r.settingsRetry, func() { request(r.settingsDue) })
+					continue
+				}
+				request(installed)
+			}
+		}
+	})
+	engine.GoSafe("replica-settings-reload", func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-installed:
+				reload(ctx)
+			}
+		}
+	})
 }
 
 // wireQueryCache makes a plugin's InvalidateCache reach every replica's query
