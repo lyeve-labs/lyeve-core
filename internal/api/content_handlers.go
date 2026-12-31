@@ -78,9 +78,10 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	h.draftResponse(w, r, schemaName)
 
+	related := h.relatedGate(r, schemaName)
 	items, err := h.store.ListPage(r.Context(), schemaName, db.ListQuery{
 		Limit: limit, Offset: offset, Filters: filters, Ranges: ranges, Conditions: conds, Sort: sort,
-		PathGate: h.pathGate(w, r), Rows: reach,
+		PathGate: h.pathGate(w, r, related), Rows: reach,
 	})
 	if err != nil {
 		storeError(w, r, err, "failed to list content")
@@ -88,7 +89,7 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?populate=author,tags&depth=2: resolve related records inline
-	if !h.populate(w, r, items, hidden) {
+	if !h.populate(w, r, items, hidden, related) {
 		return
 	}
 
@@ -149,7 +150,7 @@ func (h *ContentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.populate(w, r, []*domain.Content{item}, hidden) {
+	if !h.populate(w, r, []*domain.Content{item}, hidden, h.relatedGate(r, schemaName)) {
 		return
 	}
 
@@ -454,8 +455,8 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "items must not be empty")
 		return
 	}
-	if len(body.Items) > 500 {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "bulk insert limited to 500 items per request")
+	if len(body.Items) > bulkCreateMaxItems {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf("bulk insert limited to %d items per request", bulkCreateMaxItems))
 		return
 	}
 	if scErr != nil {
@@ -569,7 +570,7 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?populate=author,tags&depth=2: resolve related records inline
-	if !h.populate(w, r, items, hidden) {
+	if !h.populate(w, r, items, hidden, h.relatedGate(r, schemaName)) {
 		return
 	}
 
@@ -908,10 +909,14 @@ func pathConditions(conds []db.ListCondition) int {
 
 // pathGate answers, for each content type a filter path reaches, whether the
 // caller may read it, the fields its mask hides there and whether its drafts
-// count, on the terms a direct read of that type gets. A type whose drafts
-// count marks the answer private, as a populated relation does.
-func (h *ContentHandler) pathGate(w http.ResponseWriter, r *http.Request) db.PathGate {
+// count, on the terms a direct read of that type gets. One that related refuses
+// is a type the caller may not read. A type whose drafts count marks
+// the answer private, as a populated relation does.
+func (h *ContentHandler) pathGate(w http.ResponseWriter, r *http.Request, related func(string) bool) db.PathGate {
 	return func(_ context.Context, schema string) (func(string) bool, bool, core.RowReach, bool, error) {
+		if !related(schema) {
+			return nil, false, core.RowReach{}, false, nil
+		}
 		reach, err := h.authorize(r, schema, "read")
 		switch {
 		case err == nil:
@@ -1040,6 +1045,10 @@ const (
 	contentListMaxLimit     = 200
 	contentListDefaultLimit = 25
 )
+
+// bulkCreateMaxItems bounds the entries of one bulk create. The OpenAPI
+// document reads it too.
+const bulkCreateMaxItems = 500
 
 // clampLimit enforces safe bounds on a parsed limit query parameter. A limit
 // below min is clamped to min, and one above max is clamped to max.

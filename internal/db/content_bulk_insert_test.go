@@ -128,6 +128,7 @@ func TestContentStore_BulkInsertMSSQLPlansAreBounded(t *testing.T) {
 		},
 	}))
 	store := db.NewContentStore(pool, schemas.Source())
+	keepPlans(t, pool)
 	for batch := 1; batch <= 40; batch++ {
 		// 37 is coprime with 200, so the 40 batches have 40 sizes between 1
 		// and 200, and the value lengths move with every row. Each field
@@ -149,14 +150,11 @@ func TestContentStore_BulkInsertMSSQLPlansAreBounded(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// The query store keeps each text with its parameter declaration, which is
+	// what the server compiles a plan for.
 	plans := func(pattern string) int {
 		t.Helper()
-		row, err := pool.QueryRow(ctx, `SELECT COUNT(*)
-			FROM sys.dm_exec_cached_plans cp
-			CROSS APPLY sys.dm_exec_sql_text(cp.plan_handle) st
-			CROSS APPLY sys.dm_exec_plan_attributes(cp.plan_handle) pa
-			WHERE pa.attribute = 'dbid' AND CAST(pa.value AS INT) = DB_ID()
-			AND st.text LIKE $1`, pattern)
+		row, err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM sys.query_store_query_text WHERE query_sql_text LIKE $1`, pattern)
 		require.NoError(t, err)
 		var n int
 		require.NoError(t, row.Scan(&n))
@@ -164,7 +162,7 @@ func TestContentStore_BulkInsertMSSQLPlansAreBounded(t *testing.T) {
 	}
 	inserts := plans("%INSERT INTO%bulk_plans%")
 	reads := plans("%FROM%bulk_plans%WHERE tenant_id = @p1 AND id IN%")
-	t.Logf("cached plans after 40 batches: insert %d, read-back %d", inserts, reads)
+	t.Logf("plans after 40 batches: insert %d, read-back %d", inserts, reads)
 	// A zero would mean the filter matched nothing, not that the plans were
 	// bounded.
 	require.Positive(t, inserts)
@@ -211,19 +209,11 @@ func TestContentStore_BulkInsertMSSQLReadBackSeeks(t *testing.T) {
 		require.NoError(t, err, ddl)
 	}
 	store := db.NewContentStore(pool, schemas.Source())
+	keepPlans(t, pool)
 	_, err := store.BulkInsert(ctx, "bulk_seek", bulkTitles(128))
 	require.NoError(t, err)
 
-	row, err := pool.QueryRow(ctx, `SELECT CAST(qp.query_plan AS NVARCHAR(MAX))
-		FROM sys.dm_exec_cached_plans cp
-		CROSS APPLY sys.dm_exec_sql_text(cp.plan_handle) st
-		CROSS APPLY sys.dm_exec_query_plan(cp.plan_handle) qp
-		CROSS APPLY sys.dm_exec_plan_attributes(cp.plan_handle) pa
-		WHERE st.text LIKE $1 AND pa.attribute = 'dbid' AND CAST(pa.value AS INT) = DB_ID()`,
-		"%FROM%bulk_seek%WHERE tenant_id = @p1 AND id IN%")
-	require.NoError(t, err)
-	var plan string
-	require.NoError(t, row.Scan(&plan), "the read-back plan is cached")
+	plan, _ := keptPlan(t, pool, "%FROM%bulk_seek%WHERE tenant_id = @p1 AND id IN%")
 	var ops []string
 	for _, m := range regexp.MustCompile(`PhysicalOp="([^"]+)"`).FindAllStringSubmatch(plan, -1) {
 		ops = append(ops, m[1])

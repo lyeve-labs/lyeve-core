@@ -46,7 +46,7 @@ func (h *ContentHandler) Aggregate(w http.ResponseWriter, r *http.Request) {
 	h.draftResponse(w, r, schemaName)
 
 	out, err := h.store.Aggregate(r.Context(), schemaName, db.ListQuery{
-		Filters: filters, Ranges: ranges, Conditions: conds, PathGate: h.pathGate(w, r), Rows: reach,
+		Filters: filters, Ranges: ranges, Conditions: conds, PathGate: h.pathGate(w, r, h.relatedGate(r, schemaName)), Rows: reach,
 	}, groupBy)
 	if errors.Is(err, db.ErrNotGroupable) {
 		httpx.ErrorReq(w, r, http.StatusUnprocessableEntity,

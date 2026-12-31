@@ -215,18 +215,9 @@ func TestContentStore_DeleteMSSQLSeeksTheEntriesThatRequireIt(t *testing.T) {
 		SELECT NEWID(), '', REPLICATE(N'post', 250), '` + busy.ID.String() + `' FROM GENERATE_SERIES(1, 400)`)
 	run(`UPDATE STATISTICS ` + posts + ` WITH FULLSCAN`)
 
-	// The plan is read from the database's own query store, because a server
-	// other tests use drops the plans in its cache within seconds.
-	run(`ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL)`)
+	keepPlans(t, pool)
 	require.NoError(t, store.Delete(ctx, "rda_authors", busy.ID))
-	row, err := pool.QueryRow(ctx, `SELECT TOP 1 p.query_plan
-		FROM sys.query_store_plan p
-		JOIN sys.query_store_query q ON q.query_id = p.query_id
-		JOIN sys.query_store_query_text t ON t.query_text_id = q.query_text_id
-		WHERE t.query_sql_text LIKE $1`, "%SELECT id FROM%rda[_]posts%WHERE author[_]id = @p1%")
-	require.NoError(t, err)
-	var plan string
-	require.NoError(t, row.Scan(&plan), "the query store holds the plan of the search")
+	plan, _ := keptPlan(t, pool, "%SELECT id FROM%rda[_]posts%WHERE author[_]id = @p1%")
 	assert.Contains(t, plan, `PhysicalOp="Index Seek"`)
 	assert.NotContains(t, plan, `Scan"`, "the kept plan reads every post")
 }

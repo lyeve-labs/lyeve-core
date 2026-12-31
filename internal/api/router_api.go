@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/cache"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
@@ -46,8 +45,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// a custom path in the tenant its provider names.
 	chain := &tenantChain{}
 	applyCustomRoutes(r, o.customRoutes, chain)
-	r.Use(middleware.Recoverer)
-	r.Use(reportPanics)
+	r.Use(recoverPanics)
 	r.Use(apimw.AllowedHosts(cfg.AllowedHosts))
 	r.Use(apimw.HTTPSRedirect(cfg.SecureCookie))
 	// Content-Type enforcement: rejects mutation requests (POST/PUT/PATCH)

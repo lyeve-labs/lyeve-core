@@ -2812,10 +2812,21 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "items": {
-                  "type": "object"
+                "properties": {
+                  "items": {
+                    "items": {
+                      "description": "The fields of one record",
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
                 },
-                "type": "array"
+                "required": [
+                  "items"
+                ],
+                "type": "object"
               }
             }
           },
@@ -2824,6 +2835,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or its items list is missing, empty, too long or holds something other than objects"
           },
           "401": {
             "description": "Unauthorized"
@@ -3416,12 +3430,19 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "example": {
-                  "ids": [
-                    "\u003cuuid\u003e",
-                    "\u003cuuid\u003e"
-                  ]
+                "properties": {
+                  "ids": {
+                    "description": "The ids of every related record. An empty list clears the relation.",
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
                 },
+                "required": [
+                  "ids"
+                ],
                 "type": "object"
               }
             }
@@ -3429,14 +3450,23 @@ body (json, newline):
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "Replaced"
+          },
+          "400": {
+            "description": "The field is no many_to_many relation, or the body is not JSON or holds no list of ids"
           },
           "401": {
             "description": "Unauthorized"
           },
           "404": {
             "description": "Not found"
+          },
+          "422": {
+            "description": "An id names no record of the related content type, so nothing was stored"
+          },
+          "503": {
+            "description": "The database could not be reached, so nothing was stored"
           }
         },
         "security": [
@@ -5436,10 +5466,21 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "items": {
-                  "type": "object"
+                "properties": {
+                  "items": {
+                    "items": {
+                      "description": "The fields of one record",
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
                 },
-                "type": "array"
+                "required": [
+                  "items"
+                ],
+                "type": "object"
               }
             }
           },
@@ -5448,6 +5489,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or its items list is missing, empty, too long or holds something other than objects"
           },
           "401": {
             "description": "Unauthorized"
@@ -6040,12 +6084,19 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "example": {
-                  "ids": [
-                    "\u003cuuid\u003e",
-                    "\u003cuuid\u003e"
-                  ]
+                "properties": {
+                  "ids": {
+                    "description": "The ids of every related record. An empty list clears the relation.",
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
                 },
+                "required": [
+                  "ids"
+                ],
                 "type": "object"
               }
             }
@@ -6053,14 +6104,23 @@ body (json, newline):
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "Replaced"
+          },
+          "400": {
+            "description": "The field is no many_to_many relation, or the body is not JSON or holds no list of ids"
           },
           "401": {
             "description": "Unauthorized"
           },
           "404": {
             "description": "Not found"
+          },
+          "422": {
+            "description": "An id names no record of the related content type, so nothing was stored"
+          },
+          "503": {
+            "description": "The database could not be reached, so nothing was stored"
           }
         },
         "security": [

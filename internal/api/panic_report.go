@@ -5,15 +5,41 @@ import (
 	"runtime/debug"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/lyeve-labs/lyeve-core/internal/panicreport"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
+// recoverPanics logs and reports a panic raised below it and answers 500. When
+// the answer has started, a 500 can no longer be sent, and returning would end
+// the answer as a whole one. It then raises http.ErrAbortHandler, so the client
+// gets a cut connection and never takes half an answer for all of it. So does a
+// client that asked for an upgrade, which Recoverer sends no 500.
+func recoverPanics(next http.Handler) http.Handler {
+	reported := reportPanics(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		panicked, started := false, false
+		middleware.Recoverer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if rv := recover(); rv != nil {
+					// Read before Recoverer writes its 500.
+					panicked, started = true, ww.Status() != 0
+					panic(rv)
+				}
+			}()
+			reported.ServeHTTP(w, r)
+		})).ServeHTTP(ww, r)
+		if panicked && (started || ww.Status() == 0) {
+			panic(http.ErrAbortHandler)
+		}
+	})
+}
+
 // reportPanics hands a panic raised below it to the panic reporter and raises
-// it again, so middleware.Recoverer above still logs it and answers 500. It
-// is mounted directly under the recoverer, so a plugin handler's panic passes
-// through it like the engine's own.
+// it again, so recoverPanics above still logs it and answers. A plugin
+// handler's panic passes through it like the engine's own.
 //
 // The report names the route pattern, never the path, which can carry a
 // token, and nothing of the request's body, headers or query. The tenant is

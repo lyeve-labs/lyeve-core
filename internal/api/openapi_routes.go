@@ -184,8 +184,14 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 			Tags: []string{tag}, Summary: "Create records in bulk", Security: bearer,
 			Description: "Each record is written as a single create writes it, its many_to_many links included, and the batch is stored whole or not at all." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
-			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "array", "items": map[string]any{"type": "object"}}}}},
-			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
+			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{
+				"type": "object", "required": []string{"items"},
+				"properties": map[string]any{"items": map[string]any{
+					"type": "array", "minItems": 1, "maxItems": bulkCreateMaxItems,
+					"items": map[string]any{"type": "object", "description": "The fields of one record"},
+				}},
+			}}}},
+			Responses: map[string]any{"201": map[string]any{"description": "Created"}, "400": map[string]any{"description": "The body is not JSON, or its items list is missing, empty, too long or holds something other than objects"}, "401": err401, "422": err422, "503": err503Rules},
 		}, writers...),
 	}
 	paths[base+"/{id}"] = openAPIPath{
@@ -214,9 +220,15 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Replace the records a relation field points at", Security: bearer,
-			Parameters:  []openAPIParameter{schema, id, field},
-			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "object", "example": map[string]any{"ids": []string{"<uuid>", "<uuid>"}}}}}},
-			Responses:   map[string]any{"200": ok200, "401": err401, "404": err404},
+			Parameters: []openAPIParameter{schema, id, field},
+			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{
+				"type": "object", "required": []string{"ids"},
+				"properties": map[string]any{"ids": map[string]any{
+					"type": "array", "description": "The ids of every related record. An empty list clears the relation.",
+					"items": map[string]any{"type": "string", "format": "uuid"},
+				}},
+			}}}},
+			Responses: map[string]any{"204": map[string]any{"description": "Replaced"}, "400": map[string]any{"description": "The field is no many_to_many relation, or the body is not JSON or holds no list of ids"}, "401": err401, "404": err404, "422": map[string]any{"description": "An id names no record of the related content type, so nothing was stored"}, "503": map[string]any{"description": "The database could not be reached, so nothing was stored"}},
 		}, writers...),
 	}
 	paths[base+"/{id}/revisions"] = openAPIPath{
