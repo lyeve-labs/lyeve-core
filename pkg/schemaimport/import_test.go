@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -337,4 +339,58 @@ type previewFails struct{ *fakeEngine }
 
 func (previewFails) PreviewDDL(context.Context, string, json.RawMessage) ([]core.DDLStatement, error) {
 	return nil, errors.New("database unavailable")
+}
+
+// checkingEngine refuses a bundle for what its schemas make together.
+type checkingEngine struct {
+	*fakeEngine
+	asked  []map[string]json.RawMessage
+	refuse string
+	err    error
+}
+
+func (e *checkingEngine) CheckBundle(_ context.Context, definitions map[string]json.RawMessage) (string, error) {
+	e.asked = append(e.asked, definitions)
+	return e.refuse, e.err
+}
+
+// An engine that reads the schemas of an import together is asked once about
+// all of them, with the ones the import leaves alone and the ones no preview
+// validated left out.
+func TestPlanImport_AsksTheEngineAboutTheBundleAsAWhole(t *testing.T) {
+	changed := textSchema("changed")
+	changed.DisplayName = "Another name"
+	eng := &checkingEngine{fakeEngine: newFakeEngine(textSchema("same"), textSchema("changed"))}
+	_, err := PlanImport(context.Background(), eng, &Bundle{Schemas: []domain.Schema{
+		textSchema("same"), changed, textSchema("new"),
+		{Name: "dangling", Fields: []domain.SchemaField{relationField("author", "nobody", domain.RelBelongsTo)}},
+	}})
+	require.NoError(t, err)
+	require.Len(t, eng.asked, 1)
+	assert.ElementsMatch(t, []string{"changed", "new"}, slices.Collect(maps.Keys(eng.asked[0])))
+	assert.Contains(t, string(eng.asked[0]["changed"]), "Another name", "the engine read the stored definition")
+
+	eng.asked = nil
+	_, err = PlanImport(context.Background(), eng, &Bundle{Schemas: []domain.Schema{textSchema("same")}})
+	require.NoError(t, err)
+	assert.Empty(t, eng.asked, "an import that changes nothing has nothing to check")
+}
+
+func TestApplyBundle_AppliesNothingWhenTheEngineRefusesTheBundle(t *testing.T) {
+	bundle := &Bundle{Schemas: []domain.Schema{textSchema("a"), textSchema("b")}}
+	eng := &checkingEngine{fakeEngine: newFakeEngine(), refuse: "b",
+		err: fmt.Errorf("%w: a and b require each other", core.ErrValidation)}
+	_, err := ApplyBundle(context.Background(), eng, bundle)
+	var invalid *InvalidSchemaError
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "b", invalid.Name)
+	assert.Equal(t, `content type "b": a and b require each other`, err.Error())
+	assert.Empty(t, eng.applied)
+
+	// A check that could not be made is not a refusal, and applies nothing.
+	eng.err = errors.New("database unavailable")
+	_, err = ApplyBundle(context.Background(), eng, bundle)
+	require.ErrorIs(t, err, eng.err)
+	assert.False(t, errors.As(err, &invalid))
+	assert.Empty(t, eng.applied)
 }

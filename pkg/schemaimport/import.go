@@ -94,6 +94,17 @@ type Normalizer interface {
 	NormalizeDefinition(ctx context.Context, name string, definition json.RawMessage) (json.RawMessage, error)
 }
 
+// BundleChecker is an Engine that can refuse what the schemas of an import
+// make together, which a preview of each one alone cannot see. An import asks
+// it once every schema it would create or change has passed its own preview,
+// and before any is applied. definitions holds those schemas by name.
+//
+// It answers the name of the schema it refuses and a reason that wraps
+// core.ErrValidation. Any other error fails the plan.
+type BundleChecker interface {
+	CheckBundle(ctx context.Context, definitions map[string]json.RawMessage) (refused string, err error)
+}
+
 // InvalidSchemaError is an import the schema engine refused because one of
 // its definitions is invalid. Err is the engine's refusal, which names the
 // field it could not accept.
@@ -124,8 +135,9 @@ func (e *InvalidSchemaError) SchemaName() string { return e.Name }
 // the destructive ones before they run rather than after.
 //
 // Every schema the import would create or change is previewed through the
-// engine, which validates it. A schema the engine refuses as invalid fails the
-// plan with an *InvalidSchemaError.
+// engine, which validates it, and an engine that is a BundleChecker then reads
+// them together. A schema the engine refuses as invalid fails the plan with an
+// *InvalidSchemaError.
 func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 	if eng == nil {
 		return Plan{}, errors.New("no schema engine")
@@ -142,6 +154,7 @@ func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 	}
 
 	plan := Plan{Schemas: make([]PlannedSchema, 0, len(ordered)), SecondPass: cyclic}
+	previewed := map[string]json.RawMessage{}
 	for _, s := range ordered {
 		item := PlannedSchema{Name: s.Name, Dependencies: Dependencies(s)}
 		for _, dep := range item.Dependencies {
@@ -188,8 +201,19 @@ func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 			for _, st := range stmts {
 				item.DDL = append(item.DDL, st.SQL)
 			}
+			previewed[s.Name] = definition
 		}
 		plan.Schemas = append(plan.Schemas, item)
+	}
+
+	if c, ok := eng.(BundleChecker); ok && len(previewed) > 0 {
+		refused, err := c.CheckBundle(ctx, previewed)
+		if errors.Is(err, core.ErrValidation) {
+			return Plan{}, &InvalidSchemaError{Name: refused, Err: err}
+		}
+		if err != nil {
+			return Plan{}, fmt.Errorf("check the import: %w", err)
+		}
 	}
 	return plan, nil
 }
