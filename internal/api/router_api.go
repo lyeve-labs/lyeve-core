@@ -195,12 +195,12 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// Positioned after tenant/auth middleware so the captured entry
 		// includes the resolved TenantID. The bodies of a route that declared
 		// them sensitive stay out of it, and so do those of a request that
-		// matches no route. The lookup asks the outer router, which knows
-		// every pattern under this prefix.
+		// matches no route or gets a debug report. The lookup asks the outer
+		// router, which knows every pattern under this prefix.
 		// Debug mode, after it: X-Debug header gated behind super admin.
 		// Replaces response body with timing breakdown report.
 		chain.mws = append(chain.mws,
-			apimw.RequestCaptureWithPolicy(o.requestCapture, captureWithholds(root, o.declaredRouteSets()), o.capturePolicy, crossTenantCall(cfg.MultiTenant, root, o.declaredRouteSets())),
+			apimw.RequestCaptureWithPolicy(o.requestCapture, orDebugReport(cfg.DebugTracer, captureWithholds(root, o.declaredRouteSets())), o.capturePolicy, crossTenantCall(cfg.MultiTenant, root, o.declaredRouteSets())),
 			debug.Handler(cfg.DebugTracer, debug.SuperAdminFromClaims()))
 		chain.mws = append(chain.mws, o.admission...)
 		// A session the engine has ended reaches the plugin middleware with
@@ -212,7 +212,8 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// The idempotency slot, filled through
 		// core.IdempotencyMiddlewareProvider and mounted after every extra
 		// middleware and before the routes, the position that interface
-		// documents.
+		// documents. It sits inside the debug report, so it stores the route's
+		// own answer and never the report.
 		if o.idempotency != nil {
 			chain.mws = append(chain.mws, markSensitive(o.idempotency, sensitiveRoutes(root, o.declaredRouteSets())))
 		}

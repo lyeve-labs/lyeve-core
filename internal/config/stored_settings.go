@@ -19,7 +19,7 @@ import (
 // the resource limits. They keep the values Load read, because the engine is
 // already running on them, and the resolver never answers one of their keys
 // from the stored layer. PoolSizing has no key here, because its POOL_*
-// variables are read from the environment alone.
+// variables are in envOnlyKeys.
 var bootFields = map[string][]string{
 	"Mode":                      {"LYEVE_MODE", "LYEVE_SETUP_MODE"},
 	"AdminListenAddr":           {"ADMIN_LISTEN_ADDR"},
@@ -72,6 +72,40 @@ var bootKeys = func() map[string]bool {
 	}
 	return out
 }()
+
+// envOnlyKeys are the settings the engine reads straight from the environment.
+// No reader of one asks the resolver for the value it acts on, so a value
+// saved for it would do nothing at any start. JWT_ALG is here because the
+// signing reads the variable, while Load only checks that a value set for it is
+// one the engine knows. API_KEY_PEPPER can come from a plugin that holds
+// secrets too, and the last three are read by the Go runtime itself.
+var envOnlyKeys = map[string]bool{
+	"POOL_MAX_CLIENT_CONN":        true,
+	"POOL_DEFAULT_POOL_SIZE":      true,
+	"POOL_RESERVE_POOL_SIZE":      true,
+	"POOL_TENANT_SIZES":           true,
+	"POOL_HEALTH_MAX_LATENCY":     true,
+	"POOL_HEALTH_MIN_IDLE":        true,
+	"POOL_HEALTH_MAX_UTIL":        true,
+	"POOL_EXHAUSTION_THRESHOLD":   true,
+	"HEALTH_REDIS_PROBE_REQUIRED": true,
+	"HEALTH_DISK_PATH":            true,
+	"HEALTH_DISK_MIN_MB":          true,
+	"HEALTH_GOROUTINE_MAX":        true,
+	"COMPRESS_GZIP_JSON_LEVEL":    true,
+	"COMPRESS_BROTLI_JSON_LEVEL":  true,
+	"COMPRESS_GZIP_TEXT_LEVEL":    true,
+	"COMPRESS_BROTLI_TEXT_LEVEL":  true,
+	"JWT_ALG":                     true,
+	"CONTROL_STRICT_MODE":         true,
+	"LYEVE_GDPR_HOLD_CHECK":       true,
+	ConfigPathEnv:                 true,
+	OverridableEnvKey:             true,
+	"API_KEY_PEPPER":              true,
+	"GOMEMLIMIT":                  true,
+	"GOGC":                        true,
+	"GOMAXPROCS":                  true,
+}
 
 // ApplyStoredSettings reads the engine's settings again now that the stored
 // layer is installed, and writes into c each one a stored value changed. The

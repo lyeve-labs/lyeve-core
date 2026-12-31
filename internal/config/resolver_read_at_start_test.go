@@ -170,3 +170,30 @@ func TestResolver_OpeningABootKeyDoesNotOfferItForASave(t *testing.T) {
 	assert.True(t, cors.Opened)
 	assert.True(t, cors.Overridable)
 }
+
+// A setting read from the environment alone has no second reader, so the
+// stored layer never answers for it and boot names a value stored earlier.
+func TestResolver_EnvironmentOnlyKeyIgnoresTheAdminLayer(t *testing.T) {
+	stored := map[string]string{}
+	for key := range envOnlyKeys {
+		stored[key] = "stored"
+	}
+	r := NewResolver(nil)
+	r.SetAdminLayer(stored)
+	for key := range envOnlyKeys {
+		res := r.Resolve(key)
+		assert.True(t, res.EnvOnly, key)
+		assert.False(t, res.Overridable, "%s is offered as editable", key)
+		assert.Empty(t, res.Value, "%s reports a stored value the engine does not run on", key)
+	}
+	assert.Len(t, r.IgnoredAdminKeys(), len(envOnlyKeys))
+
+	t.Setenv(OverridableEnvKey, "POOL_MAX_CLIENT_CONN")
+	t.Setenv("POOL_MAX_CLIENT_CONN", "50")
+	r = NewResolver(nil)
+	r.SetAdminLayer(stored)
+	res := r.Resolve("pool.max-client-conn")
+	assert.Equal(t, "50", res.Value)
+	assert.Equal(t, SourceEnv, res.From)
+	assert.False(t, res.Overridable, "opening a key does not give it a second reader")
+}

@@ -270,6 +270,53 @@ func TestConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
 	assert.Empty(t, out.Saved)
 }
 
+// LYEVE_OVERRIDABLE cannot open an operator-only key, so a refusal of one the
+// environment sets must not point there.
+func TestConfigSave_RefusesAnOperatorOnlyKeyTheEnvironmentHolds(t *testing.T) {
+	t.Setenv("STORAGE_S3_BUCKET", "media")
+	withResolver(t, nil)
+	store := configStore(t)
+
+	rec, out := saveSettings(t, store, `{"values":{"storage_s3_bucket":"elsewhere"}}`)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Len(t, out.Refused, 1)
+	assert.Contains(t, out.Refused[0].Reason, "only by the operator")
+	assert.NotContains(t, out.Refused[0].Reason, config.OverridableEnvKey)
+}
+
+// Nothing reads these but the environment, so a saved value would do nothing
+// and neither would one in the file. The refusal names the environment alone,
+// whether or not the variable is set.
+func TestConfigSave_RefusesAKeyReadFromTheEnvironmentAlone(t *testing.T) {
+	t.Setenv("POOL_HEALTH_MIN_IDLE", "2")
+	withResolver(t, nil)
+	store := configStore(t)
+	keys := []string{
+		"POOL_MAX_CLIENT_CONN", "POOL_DEFAULT_POOL_SIZE", "POOL_RESERVE_POOL_SIZE", "POOL_TENANT_SIZES",
+		"POOL_HEALTH_MAX_LATENCY", "POOL_HEALTH_MIN_IDLE", "POOL_HEALTH_MAX_UTIL", "POOL_EXHAUSTION_THRESHOLD",
+		"API_KEY_PEPPER", "GOMEMLIMIT", "GOGC", "GOMAXPROCS",
+		"JWT_ALG", "HEALTH_DISK_PATH", "COMPRESS_GZIP_JSON_LEVEL", "CONTROL_STRICT_MODE",
+	}
+	values := map[string]string{}
+	for _, key := range keys {
+		values[key] = "1"
+	}
+	body, err := json.Marshal(map[string]any{"values": values})
+	require.NoError(t, err)
+
+	rec, out := saveSettings(t, store, string(body))
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	assert.Empty(t, out.Saved)
+	require.Len(t, out.Refused, len(keys))
+	for _, refused := range out.Refused {
+		assert.Contains(t, refused.Reason, "never read from the stored settings. Set the environment variable", refused.Key)
+		assert.NotContains(t, refused.Reason, config.OverridableEnvKey, refused.Key)
+		assert.NotContains(t, refused.Reason, "configuration file", refused.Key)
+	}
+}
+
 func TestConfigSave_StoresAKeyTheEngineReadsAtStartForTheNextStart(t *testing.T) {
 	// The token lifetime is read while the engine starts, so a save is kept
 	// and reported as applying at the next start rather than at once.

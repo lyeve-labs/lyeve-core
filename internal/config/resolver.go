@@ -90,7 +90,7 @@ type Resolution struct {
 	// Overridable reports whether the admin layer is allowed to set this key.
 	// False when the environment supplies it, when a file supplies it without
 	// the !overridable tag, when the key is operator-only, or when the engine
-	// reads it before the admin layer loads.
+	// reads it before the admin layer loads or from the environment alone.
 	Overridable bool
 
 	// Opened reports whether the deployment supplies the key and opened it,
@@ -105,6 +105,10 @@ type Resolution struct {
 	// OperatorOnly marks a key the admin layer may never set
 	// (core.OperatorOnlyKeys), whatever the other layers hold.
 	OperatorOnly bool
+
+	// EnvOnly marks a key the engine reads from the environment alone, so
+	// neither a stored value nor one in the file changes what it does.
+	EnvOnly bool
 
 	// ReadAtStart marks a key the engine reads only while it starts. A value
 	// stored for it applies at the next start rather than at once.
@@ -211,6 +215,8 @@ func (r *Resolver) Resolve(key string) Resolution {
 	}
 	res.ReadAtStart = r.readOnlyAtStart(name)
 	res.BeforeAdmin = bootKeys[name]
+	res.EnvOnly = envOnlyKeys[name]
+	res.OperatorOnly = core.IsOperatorOnlyKey(name)
 
 	fv, inFile := r.fileValue(name)
 
@@ -233,8 +239,7 @@ func (r *Resolver) Resolve(key string) Resolution {
 	// from the admin layer. A value the admin layer holds for it, stored before
 	// the key was reserved or written around the save route, is ignored, and so
 	// is LYEVE_OVERRIDABLE naming it.
-	if core.IsOperatorOnlyKey(name) {
-		res.OperatorOnly = true
+	if res.OperatorOnly {
 		switch {
 		case inEnv:
 			res.Value, res.From = envValue, SourceEnv
@@ -250,8 +255,9 @@ func (r *Resolver) Resolve(key string) Resolution {
 	// A key the engine acts on before the admin layer loads answers from the
 	// environment or the file, and a stored value for it is ignored. Answering
 	// with that value would report a pool size or a listener the engine does
-	// not run with.
-	if res.BeforeAdmin {
+	// not run with. A key read from the environment alone has no reader that
+	// would see a stored value either.
+	if res.BeforeAdmin || res.EnvOnly {
 		switch {
 		case inEnv:
 			res.Value, res.From = envValue, SourceEnv
@@ -442,9 +448,9 @@ func (r *Resolver) FileKeys() int {
 
 // IgnoredAdminKeys reports the keys the admin layer holds a value for that the
 // resolver ignores: the operator-only ones, and the ones the engine reads
-// before the admin layer loads. An install that stored one would otherwise
-// change behavior with no word: backups encrypted with KMS would fall back to
-// local keys. Boot names them.
+// before the admin layer loads or from the environment alone. An install that
+// stored one would otherwise change behavior with no word: backups encrypted
+// with KMS would fall back to local keys. Boot names them.
 func (r *Resolver) IgnoredAdminKeys() []string {
 	if r == nil {
 		return nil
@@ -455,7 +461,7 @@ func (r *Resolver) IgnoredAdminKeys() []string {
 	}
 	var out []string
 	for k := range *admin {
-		if core.IsOperatorOnlyKey(k) || bootKeys[k] {
+		if core.IsOperatorOnlyKey(k) || bootKeys[k] || envOnlyKeys[k] {
 			out = append(out, k)
 		}
 	}

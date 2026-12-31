@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/lyeve-labs/lyeve-core/internal/debug"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
@@ -85,6 +86,20 @@ func captureWithholds(mux routeFinder, sets []plugin.PluginRoutes) func(*http.Re
 	return func(r *http.Request) bool {
 		pattern := routePatternOf(mux, r)
 		return unserved(r, pattern) || inRoutes(sensitive, r.Method, pattern)
+	}
+}
+
+// orDebugReport answers what sensitive does, and true as well for a request a
+// debug report may answer. Only a super admin may read a report, and what the
+// request capture and the idempotency slot keep is read by every admin of the
+// tenant. sensitive may be nil, and with the tracer off it is returned as it is.
+func orDebugReport(tracer bool, sensitive func(*http.Request) bool) func(*http.Request) bool {
+	if !tracer {
+		return sensitive
+	}
+	reports := debug.Reports(tracer, debug.SuperAdminFromClaims())
+	return func(r *http.Request) bool {
+		return reports(r) || (sensitive != nil && sensitive(r))
 	}
 }
 
@@ -186,9 +201,9 @@ func crossTenantCall(multiTenant bool, mux routeFinder, sets []plugin.PluginRout
 }
 
 // markSensitive wraps the idempotency slot's middleware so it meets a request
-// for a credential route already marked for core.IsSensitiveRoute. The routes
-// are the ones request capture withholds the bodies of: the declared ones
-// sensitive answers for, and the engine's own.
+// for a credential route already marked for core.IsSensitiveRoute. The requests
+// are the ones request capture withholds the bodies of: those sensitive answers
+// for, and those for the engine's own credential routes.
 func markSensitive(slot func(http.Handler) http.Handler, sensitive func(*http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		h := slot(next)
