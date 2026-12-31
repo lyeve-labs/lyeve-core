@@ -106,7 +106,7 @@ type Resolution struct {
 	// (core.OperatorOnlyKeys), whatever the other layers hold.
 	OperatorOnly bool
 
-	// EnvOnly marks a key the engine reads from the environment alone, so
+	// EnvOnly marks a key that is read from the environment alone, so
 	// neither a stored value nor one in the file changes what it does.
 	EnvOnly bool
 
@@ -215,7 +215,7 @@ func (r *Resolver) Resolve(key string) Resolution {
 	}
 	res.ReadAtStart = r.readOnlyAtStart(name)
 	res.BeforeAdmin = bootKeys[name]
-	res.EnvOnly = envOnlyKeys[name]
+	res.EnvOnly = readFromEnvOnly(name)
 	res.OperatorOnly = core.IsOperatorOnlyKey(name)
 
 	fv, inFile := r.fileValue(name)
@@ -461,7 +461,7 @@ func (r *Resolver) IgnoredAdminKeys() []string {
 	}
 	var out []string
 	for k := range *admin {
-		if core.IsOperatorOnlyKey(k) || bootKeys[k] || envOnlyKeys[k] {
+		if core.IsOperatorOnlyKey(k) || bootKeys[k] || readFromEnvOnly(k) {
 			out = append(out, k)
 		}
 	}

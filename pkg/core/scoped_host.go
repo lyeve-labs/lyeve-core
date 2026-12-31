@@ -1439,6 +1439,7 @@ var SecretKeys = map[string]bool{
 	"license_key":          true,
 	"license_cache_dir":    true,
 	"rate_limit_redis_url": true,
+	"realtime_redis_url":   true,
 	// Still verifies console signatures during a rotation, so it is as secret
 	// as the current key. The _key suffix rule does not reach it.
 	"admin_console_key_previous": true,

@@ -558,7 +558,7 @@ func TestSecretKeys_Canonical(t *testing.T) {
 		"redis_url", "storage_s3_key", "storage_s3_secret",
 		"search_es_api_key", "search_es_password", "search_meili_api_key",
 		"smtp_pass", "smtp_user", "license_key", "license_cache_dir",
-		"rate_limit_redis_url", "admin_console_key_previous", "lyeve_console_key_previous",
+		"rate_limit_redis_url", "realtime_redis_url", "admin_console_key_previous", "lyeve_console_key_previous",
 	}
 	for _, key := range required {
 		if !SecretKeys[key] {

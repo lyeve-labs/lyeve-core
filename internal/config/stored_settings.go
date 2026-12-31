@@ -3,6 +3,7 @@ package config
 import (
 	"reflect"
 	"sort"
+	"strings"
 )
 
 // Settings the engine reads at boot and their stored values.
@@ -115,6 +116,13 @@ var envOnlyKeys = map[string]bool{
 	"SYNTHETIC_MONITORING_HTTP_TIMEOUT":    true,
 	"SYNTHETIC_MONITORING_ALLOWED_TARGETS": true,
 	"SYNTHETIC_MONITORING_MAX_TREND_RANGE": true,
+}
+
+// readFromEnvOnly reports whether the only reader of a key reads the
+// environment. The AWS_ variables are the ones AWS documents for credentials,
+// profiles and endpoints, and a plugin looks them up as an AWS SDK does.
+func readFromEnvOnly(name string) bool {
+	return envOnlyKeys[name] || strings.HasPrefix(name, "AWS_")
 }
 
 // ApplyStoredSettings reads the engine's settings again now that the stored
