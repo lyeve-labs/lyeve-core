@@ -72,6 +72,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On MySQL, a statement whose caller has gone stops on the database server, as it does on PostgreSQL and SQL Server. Before, the engine only closed the connection, which MySQL notices once it has rows to send. A slow read kept its share of the server for up to 30 seconds after its request ended, and a write ran to its end and was committed although the request had failed. Each connection pool opens one more session on the server, only while there are such statements to stop. That session has to reach the same server, so behind an address that spreads connections over several servers a statement can still run on.
 - On MySQL, a date field sent a time with a zone offset, such as `2026-12-14T01:00:00+02:00`, stores the day as written, as it does on PostgreSQL and SQL Server. Before, it stored the day in UTC, which near midnight is the day before or after. A date stored that way stays as it is.
 - `plugintest.DropColumn` works on MySQL for a column in an index whose name starts with `sys_`. Before, the test failed with a syntax error.
+- The request limits count a link-local IPv6 address by its /64 like any other. Each such address carries the name of the network link it arrived on and was counted on its own, so a host on the engine's own link could start a fresh allowance from every address it picked.
 
 ## [0.70.0] - 2026-12-28
 

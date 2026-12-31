@@ -16,7 +16,10 @@ func TestBucketAddress(t *testing.T) {
 		"2001:db8:1:2:aaaa:bbbb:cc:1": "2001:db8:1:2::/64",
 		"2001:db8:1:2::ffff":          "2001:db8:1:2::/64",
 		"2001:db8:1:3::1":             "2001:db8:1:3::/64",
+		"fe80::1%eth0":                "fe80::/64",
+		"fe80::2%25":                  "fe80::/64",
 		"not an address":              "not an address",
+		"not%an address":              "not%an address",
 	} {
 		assert.Equal(t, want, bucketAddress(in), in)
 	}
@@ -56,6 +59,8 @@ func TestRateLimiters_OneIPv6HostSharesItsPrefixBucket(t *testing.T) {
 			assert.Equal(t, http.StatusOK, serve("2001:db8:1:2::1"))
 			assert.Equal(t, http.StatusTooManyRequests, serve("2001:db8:1:2::2"), "another address in the same /64 is the same client")
 			assert.Equal(t, http.StatusOK, serve("2001:db8:1:3::1"), "the next /64 is another client")
+			assert.Equal(t, http.StatusOK, serve("fe80::1%eth0"))
+			assert.Equal(t, http.StatusTooManyRequests, serve("fe80::2%eth0"), "a link-local host shares its /64 too, whatever zone the address carries")
 		})
 	}
 }
