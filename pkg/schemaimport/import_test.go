@@ -258,6 +258,40 @@ func TestApplyBundle_SecondPassCarriesAnIndexOverARelation(t *testing.T) {
 	assert.Equal(t, []domain.SchemaIndex{index}, last.Indexes)
 }
 
+// Every table of a stored cycle exists, so a change to its types is applied
+// whole. Applied without its relations first, a type would be left without them
+// when a later one fails, and the import run again would read them as new.
+func TestApplyBundle_AppliesAStoredCycleWhole(t *testing.T) {
+	cycle := func(extra ...domain.Schema) *Bundle {
+		return &Bundle{Schemas: append([]domain.Schema{
+			{Name: "a", Fields: []domain.SchemaField{relationField("b", "b", domain.RelBelongsTo)}},
+			{Name: "b", Fields: []domain.SchemaField{relationField("a", "a", domain.RelBelongsTo)}},
+		}, extra...)}
+	}
+	eng := newFakeEngine()
+	_, err := ApplyBundle(context.Background(), eng, cycle())
+	require.NoError(t, err)
+
+	eng.applied, eng.defs = nil, nil
+	b := cycle()
+	b.Schemas[0].DisplayName, b.Schemas[1].DisplayName = "Another A", "Another B"
+	eng.failOn = "a"
+	plan, err := ApplyBundle(context.Background(), eng, b)
+	require.Error(t, err)
+	assert.Empty(t, plan.SecondPass)
+	require.Equal(t, []string{"b"}, eng.applied)
+	assert.Len(t, eng.defs[0].Fields, 1, "the import stopped with a type left without its relation")
+
+	// A type that joins the cycle has no table yet, so it and the one that
+	// references it take two passes.
+	eng.failOn = ""
+	b = cycle(domain.Schema{Name: "c", Fields: []domain.SchemaField{relationField("a", "a", domain.RelBelongsTo)}})
+	b.Schemas[0].Fields = append(b.Schemas[0].Fields, relationField("c", "c", domain.RelBelongsTo))
+	plan, err = ApplyBundle(context.Background(), eng, b)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a", "c"}, plan.SecondPass)
+}
+
 func TestApplyBundle_ReportsTheSchemaThatFailed(t *testing.T) {
 	eng := newFakeEngine()
 	eng.failOn = "article"
@@ -355,15 +389,14 @@ func (e *checkingEngine) CheckBundle(_ context.Context, definitions map[string]j
 }
 
 // An engine that reads the schemas of an import together is asked once about
-// all of them, with the ones the import leaves alone and the ones no preview
-// validated left out.
+// all of them, with the ones the import leaves alone left out. A blocked
+// import is not asked about, because it applies nothing.
 func TestPlanImport_AsksTheEngineAboutTheBundleAsAWhole(t *testing.T) {
 	changed := textSchema("changed")
 	changed.DisplayName = "Another name"
 	eng := &checkingEngine{fakeEngine: newFakeEngine(textSchema("same"), textSchema("changed"))}
 	_, err := PlanImport(context.Background(), eng, &Bundle{Schemas: []domain.Schema{
 		textSchema("same"), changed, textSchema("new"),
-		{Name: "dangling", Fields: []domain.SchemaField{relationField("author", "nobody", domain.RelBelongsTo)}},
 	}})
 	require.NoError(t, err)
 	require.Len(t, eng.asked, 1)
@@ -374,6 +407,14 @@ func TestPlanImport_AsksTheEngineAboutTheBundleAsAWhole(t *testing.T) {
 	_, err = PlanImport(context.Background(), eng, &Bundle{Schemas: []domain.Schema{textSchema("same")}})
 	require.NoError(t, err)
 	assert.Empty(t, eng.asked, "an import that changes nothing has nothing to check")
+
+	eng.refuse, eng.err = "changed", fmt.Errorf("%w: refused", core.ErrValidation)
+	plan, err := PlanImport(context.Background(), eng, &Bundle{Schemas: []domain.Schema{
+		changed, {Name: "dangling", Fields: []domain.SchemaField{relationField("author", "nobody", domain.RelBelongsTo)}},
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dangling"}, plan.Blocked())
+	assert.Empty(t, eng.asked, "a blocked import was checked beside a stale definition")
 }
 
 func TestApplyBundle_AppliesNothingWhenTheEngineRefusesTheBundle(t *testing.T) {
