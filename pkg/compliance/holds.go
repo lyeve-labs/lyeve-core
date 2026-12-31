@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -114,6 +115,76 @@ func CheckTenantHolds(ctx context.Context, resourceType string) ([]HoldRef, erro
 	holds, err := checker.TenantHolds(ctx, resourceType)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrHoldCheckUnavailable, err)
+	}
+	return holds, nil
+}
+
+// RetentionHoldChecker is the optional interface a HoldChecker implements for a
+// caller that deletes by retention. It also counts a hold released within the checker's
+// grace window, so a hold released by mistake and placed again the next day
+// leaves no day in which a prune deletes what the audit log keeps.
+type RetentionHoldChecker interface {
+	RetentionSubjectHolds(ctx context.Context, identifier string) ([]HoldRef, error)
+}
+
+// CheckDeleteHolds asks the registered checker which active holds cover the
+// person whose account id is accountID, for a caller about to delete what that
+// person wrote. It asks for every name of the person, as CheckSubjectHolds
+// does, so a hold placed on their address counts. With no checker registered
+// nothing is held. A name that cannot be read or answered for returns
+// ErrHoldCheckUnavailable whatever LYEVE_GDPR_HOLD_CHECK says, for the reason
+// CheckTenantHolds gives.
+//
+// It reads the person's accounts, so a caller asks once for each person. The
+// id of anything but an account has one name, and SubjectHolds answers it. An
+// account whose record was deleted has only the names a plugin still keeps for
+// it.
+//
+// It can run inside the caller's transaction. A failure there ends the
+// transaction on Postgres unless a savepoint is around the call, and a lost
+// deadlock comes back as one, so the caller can start over. The holds can be of
+// any tenant, so their reasons are for a super admin alone.
+func CheckDeleteHolds(ctx context.Context, accountID string) ([]HoldRef, error) {
+	checker := RegisteredHoldChecker()
+	if checker == nil {
+		return nil, nil
+	}
+	return deleteHolds(ctx, accountID, checker.SubjectHolds)
+}
+
+// CheckRetentionHolds is CheckDeleteHolds for a caller that deletes by age. It
+// also counts a hold released within the checker's grace window, when the
+// checker has one.
+func CheckRetentionHolds(ctx context.Context, accountID string) ([]HoldRef, error) {
+	checker := RegisteredHoldChecker()
+	if checker == nil {
+		return nil, nil
+	}
+	ask := checker.SubjectHolds
+	if r, ok := checker.(RetentionHoldChecker); ok {
+		ask = r.RetentionSubjectHolds
+	}
+	return deleteHolds(ctx, accountID, ask)
+}
+
+// deleteHolds stops at the first name that cannot be read or answered for,
+// because later statements on a transaction that has ended hide why it did.
+func deleteHolds(ctx context.Context, accountID string, ask func(context.Context, string) ([]HoldRef, error)) ([]HoldRef, error) {
+	names, err := subjectNames(ctx, canonicalSubject(accountID), SubjectErasers())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrHoldCheckUnavailable, err)
+	}
+	var holds []HoldRef
+	for _, name := range names {
+		found, err := ask(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrHoldCheckUnavailable, err)
+		}
+		for _, h := range found {
+			if !slices.Contains(holds, h) {
+				holds = append(holds, h)
+			}
+		}
 	}
 	return holds, nil
 }
