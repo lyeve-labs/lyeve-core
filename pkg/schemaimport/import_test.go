@@ -168,6 +168,55 @@ func TestApplyBundle_AppliesInDependencyOrder(t *testing.T) {
 		"the referenced table has to exist before the foreign key is added")
 }
 
+// A relation can spell its target in another case than the schema does. The
+// import orders by the schema it means, whether the bundle or the target holds
+// it, leaves it out of the first pass of a cycle like any other, and stores the
+// schema's own name.
+func TestApplyBundle_FindsATargetSpelledInAnotherCase(t *testing.T) {
+	eng := newFakeEngine(textSchema("tag"))
+	plan, err := ApplyBundle(context.Background(), eng, &Bundle{Schemas: []domain.Schema{
+		{Name: "article", Fields: []domain.SchemaField{
+			relationField("author", "Person", domain.RelBelongsTo),
+			relationField("tag", "TAG", domain.RelBelongsTo),
+		}},
+		{Name: "person", Fields: []domain.SchemaField{relationField("latest", "Article", domain.RelBelongsTo)}},
+	}})
+	require.NoError(t, err)
+	assert.Empty(t, plan.Blocked())
+	assert.Equal(t, []string{"article", "person"}, plan.SecondPass)
+
+	var stored domain.Schema
+	require.NoError(t, json.Unmarshal(eng.stored["article"], &stored))
+	require.Len(t, stored.Fields, 2)
+	assert.Equal(t, "person", stored.Fields[0].RelationTo)
+	assert.Equal(t, "tag", stored.Fields[1].RelationTo)
+}
+
+// A bundle written by hand keeps its spelling, and the target stores the
+// schema's own. That is no change.
+func TestPlanImport_AnotherCaseOfATargetIsNoChange(t *testing.T) {
+	note := func(target string) domain.Schema {
+		return domain.Schema{Name: "note", Fields: []domain.SchemaField{relationField("author", target, domain.RelBelongsTo)}}
+	}
+	eng := newFakeEngine(textSchema("person"), note("person"))
+	plan, err := PlanImport(context.Background(), eng, &Bundle{Schemas: []domain.Schema{note("Person")}})
+	require.NoError(t, err)
+	require.Len(t, plan.Schemas, 1)
+	assert.Equal(t, ActionUnchanged, plan.Schemas[0].Action)
+}
+
+// Two schemas whose names differ only in case are two schemas, and a relation
+// that names one of them exactly means that one.
+func TestPlanImport_KeepsATargetThatIsASchemasOwnName(t *testing.T) {
+	b := &Bundle{Schemas: []domain.Schema{
+		{Name: "article", Fields: []domain.SchemaField{relationField("author", "Person", domain.RelBelongsTo)}},
+		textSchema("person"), textSchema("Person"),
+	}}
+	_, err := PlanImport(context.Background(), newFakeEngine(), b)
+	require.NoError(t, err)
+	assert.Equal(t, "Person", b.Schemas[0].Fields[0].RelationTo)
+}
+
 func TestApplyBundle_RefusesToStartWhenBlocked(t *testing.T) {
 	eng := newFakeEngine()
 	_, err := ApplyBundle(context.Background(), eng, &Bundle{Schemas: []domain.Schema{

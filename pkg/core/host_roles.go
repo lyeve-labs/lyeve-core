@@ -110,7 +110,9 @@ type LicenseHost interface {
 // A write can open a transaction of its own on ctx's tenant connection. Make
 // none while a transaction the plugin began on that connection is open: MySQL
 // and SQL Server refuse the second one, and on PostgreSQL its end also ends
-// the plugin's. A write inside a serialized write joins its transaction.
+// the plugin's. A write inside a serialized write joins its transaction,
+// except a delete on SQL Server of a type without soft delete, which is
+// refused there.
 type ContentWriter interface {
 	// UpsertContent writes a content row under an explicit id, updating an
 	// existing row or inserting a missing one. A soft-deleted row under the
