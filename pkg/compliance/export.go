@@ -129,8 +129,11 @@ type SubjectExportResult struct {
 	// Each value is a JSON-serializable map from ExportSubject.
 	Plugins map[string]any `json:"plugins"`
 
-	// Incomplete reports that at least one exporter failed, so the bundle is
-	// missing data the subject is entitled to. Without it a caller would have
+	// Incomplete reports that the bundle is missing data the subject is
+	// entitled to: an exporter failed, a tenant with an account of the
+	// subject was not read, or a plugin that is not running left rows. On a
+	// super admin's export it also reports that an address another account
+	// shares was left out. Without it a caller would have
 	// to notice a non-empty Errors array to tell a partial export from a whole
 	// one. A partial export that reads as complete is the failure mode that
 	// matters: the subject is told this is everything held about them when it
@@ -175,11 +178,13 @@ type ExportSummary struct {
 
 // ExportError records a non-fatal error from a single exporter.
 type ExportError struct {
-	// Index is the exporter's position in the registry.
+	// Index is the exporter's position in the registry, or -1 where no
+	// exporter failed.
 	Index int `json:"index"`
 
 	// Section names the section the failed exporter answers for, on an
-	// export of chosen sections.
+	// export of chosen sections. On every export it names the plugin that is
+	// not running and left rows.
 	Section string `json:"section,omitempty"`
 
 	// Error is the error message.
@@ -194,6 +199,12 @@ type ExportError struct {
 // addresses are then resolved, as an erasure resolves them, and every
 // exporter reads them through SubjectAddresses. A set that cannot be
 // read returns ErrSubjectAddressesUnresolved and no bundle.
+//
+// It reads the tenant of ctx alone, and the erasure of the same identifier
+// reaches every tenant the subject has an account in. So the result names
+// each of those it did not read and is incomplete. A person can also leave
+// rows in a tenant they are a member of or only visited. The result does not
+// know of those, and only RunSubjectExportAcrossTenants finds them.
 func RunSubjectExport(ctx context.Context, identifier string) (*SubjectExportResult, error) {
 	identifier = canonicalSubject(identifier)
 	ctx, err := resolveExportAddresses(ctx, identifier)
@@ -229,7 +240,9 @@ func RunSubjectExport(ctx context.Context, identifier string) (*SubjectExportRes
 	if per.Summary.TotalRecords > 0 && tenant != "" {
 		result.MatchedTenants = []string{tenant}
 	}
-	result.Incomplete = len(result.Errors) > 0 || scope.Covered < scope.Requested
+	noteUnreadTenants(ctx, result, scope.Tenants)
+	result.Errors = append(result.Errors, exportGaps(ctx)...)
+	result.Incomplete = len(result.Errors) > 0 || result.Scope.Covered < result.Scope.Requested
 	return result, nil
 }
 

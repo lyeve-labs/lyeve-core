@@ -20,7 +20,8 @@ import (
 // the data of one plugin that is running now, named by the plugin, or the
 // engine's own data, named EngineExportSection. A plugin that is not running
 // offers no section and contributes nothing, even though an exporter it
-// registered earlier stays in the registry.
+// registered earlier stays in the registry. The rows it left make every bundle
+// incomplete, because nobody could choose them.
 //
 // The routes that export everything, RunSubjectExport and
 // RunSubjectExportAcrossTenants, do not read sections at all.
@@ -228,14 +229,19 @@ func RunSubjectExportSections(ctx context.Context, identifier string, sections [
 			Error: "some data is held by an exporter that answers for no section, so no export of chosen sections reaches it",
 		})
 	}
+	// A shared address stays out of what the person is told, because it says
+	// that somebody else holds it.
+	per.Errors = append(per.Errors, stoppedPluginGaps(ctx)...)
 	result := &SubjectExportResult{
 		Identifier: identifier,
 		Plugins:    per.Plugins,
 		Errors:     per.Errors,
 		Summary:    per.Summary,
 		Scope:      ExportScope{Mode: "tenant", Tenants: []string{tenant}, Requested: 1, Covered: 1},
-		Incomplete: len(per.Errors) > 0,
 	}
+	// A person can be signed in to a tenant their account is not at home in.
+	noteUnreadTenants(ctx, result, result.Scope.Tenants)
+	result.Incomplete = len(result.Errors) > 0
 	if per.Summary.TotalRecords > 0 {
 		result.MatchedTenants = []string{tenant}
 	}

@@ -1155,6 +1155,7 @@ body (json, newline):
     },
     "/api/admin/gdpr/export": {
       "post": {
+        "description": "Reads the request's tenant, or every tenant with all_tenants, which alone finds rows the subject left in a tenant without an account there. incomplete is true and errors says why when a part could not be read: a tenant with an account of the subject was not asked, rows were left out because they cannot be told apart from another account's data, or a plugin that is not running left rows.",
         "operationId": "exportSubjectData",
         "requestBody": {
           "content": {
@@ -2182,7 +2183,10 @@ body (json, newline):
             "description": "Not found"
           },
           "409": {
-            "description": "The account's erasure is not complete, so it is kept"
+            "description": "The account is kept: a legal hold covers it, or its erasure is not complete"
+          },
+          "503": {
+            "description": "The legal hold status or the account could not be read, or the delete failed, so nothing was deleted. Repeat the request"
           }
         },
         "security": [

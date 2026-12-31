@@ -96,7 +96,7 @@ func TestRunSubjectExport_HandsExportersTheAddressesTheErasureReaches(t *testing
 		// Any spelling of the id names the account, as it does for the erasure.
 		res, err := compliance.RunSubjectExport(core.WithTenantID(ctx, "acme"), "{"+strings.ToUpper(id.String())+"}")
 		require.NoError(t, err)
-		assert.False(t, res.Incomplete)
+		assert.True(t, res.Incomplete, "the account's own tenant was not read")
 		assert.Equal(t, id.String(), res.Identifier)
 		assert.ElementsMatch(t, all, rec.runs["acme"], "a single-tenant export by account id on %s", host.Dialect())
 
