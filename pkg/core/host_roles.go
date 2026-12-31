@@ -106,6 +106,11 @@ type LicenseHost interface {
 // tables, so a plugin that owns an editorial store can mirror its writes into
 // the tables the public read routes and GraphQL serve. The id is the source
 // record's id, so the mirrored row and the source record stay aligned.
+//
+// A write can open a transaction of its own on ctx's tenant connection. Make
+// none while a transaction the plugin began on that connection is open: MySQL
+// and SQL Server refuse the second one, and on PostgreSQL its end also ends
+// the plugin's. A write inside a serialized write joins its transaction.
 type ContentWriter interface {
 	// UpsertContent writes a content row under an explicit id, updating an
 	// existing row or inserting a missing one. A soft-deleted row under the
