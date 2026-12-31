@@ -527,12 +527,14 @@ func TestApplySave_TellsTheOthersWhenItsOwnReadFails(t *testing.T) {
 func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 	t.Setenv("RATE_LIMIT_RPS", "777")
 	t.Setenv("KMS_REGION", "eu-west-1")
+	t.Setenv("EVENT_BUS", "nats")
+	t.Setenv(config.OverridableEnvKey, "KMS_REGION,EVENT_BUS")
 	withResolver(t, map[string]config.FileValue{
 		"CORS_MAX_AGE": {Value: "3600", Origin: "lyeve.yaml:33"},
 		"LOG_LEVEL":    {Value: "info", Overridable: true, Origin: "lyeve.yaml:34"},
 		"KMS_ENDPOINT": {Value: "https://kms.example", Overridable: true, Origin: "lyeve.yaml:35"},
 	})
-	for _, key := range []string{"RATE_LIMIT_RPS", "KMS_REGION", "DATABASE_MAX_CONNECTIONS", "POOL_TENANT_SIZES"} {
+	for _, key := range []string{"RATE_LIMIT_RPS", "KMS_REGION", "DATABASE_MAX_CONNECTIONS", "POOL_TENANT_SIZES", "EVENT_BUS"} {
 		config.ActiveResolver().Get(key)
 	}
 
@@ -556,4 +558,6 @@ func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 	assert.Equal(t, "boot", got["DATABASE_MAX_CONNECTIONS"])
 	assert.Equal(t, "env_only", got["POOL_TENANT_SIZES"])
 	assert.Nil(t, got["LOG_LEVEL"])
+	assert.Contains(t, got, "EVENT_BUS")
+	assert.Nil(t, got["EVENT_BUS"], "LYEVE_OVERRIDABLE opened it")
 }
