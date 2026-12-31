@@ -168,11 +168,19 @@ func FirstPass(s domain.Schema) domain.Schema {
 // withoutRelations returns s without its relations to the other schemas leave
 // reports, and without the indexes over them.
 func withoutRelations(s domain.Schema, leave func(target string) bool) domain.Schema {
+	return withoutFields(s, func(f domain.SchemaField) bool {
+		return f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name && leave(f.RelationTo)
+	})
+}
+
+// withoutFields returns s without the fields leave reports, and without the
+// indexes over them.
+func withoutFields(s domain.Schema, leave func(domain.SchemaField) bool) domain.Schema {
 	out := s
 	out.Fields = make([]domain.SchemaField, 0, len(s.Fields))
 	removed := map[string]struct{}{}
 	for _, f := range s.Fields {
-		if f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name && leave(f.RelationTo) {
+		if leave(f) {
 			removed[f.Name] = struct{}{}
 			continue
 		}
