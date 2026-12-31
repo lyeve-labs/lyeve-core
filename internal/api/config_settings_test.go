@@ -563,3 +563,41 @@ func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 	assert.Contains(t, got, "EVENT_BUS")
 	assert.Nil(t, got["EVENT_BUS"], "LYEVE_OVERRIDABLE opened it")
 }
+
+// A plugin reads these from the environment alone, so neither the !overridable
+// tag nor LYEVE_OVERRIDABLE gives a saved value a reader.
+func TestConfigProvenance_OffersNoWayToOpenAVariableOnlyAPluginReads(t *testing.T) {
+	fromFile := []string{"REALTIME_REDIS_URL", "OAUTH_HEALTH_CHECK_TIMEOUT", "SYNTHETIC_MONITORING_HTTP_TIMEOUT", "SYNTHETIC_MONITORING_MAX_TREND_RANGE"}
+	files := map[string]config.FileValue{
+		"SYNTHETIC_MONITORING_ALLOWED_TARGETS": {Value: "10.0.0.0/8", Origin: "lyeve.yaml:1"},
+	}
+	for _, key := range fromFile {
+		files[key] = config.FileValue{Value: "5", Overridable: true, Origin: "lyeve.yaml:2"}
+	}
+	t.Setenv("REALTIME_BACKEND", "redis")
+	t.Setenv(config.OverridableEnvKey, "REALTIME_BACKEND")
+	withResolver(t, files)
+	config.ActiveResolver().Get("REALTIME_BACKEND")
+
+	rec := httptest.NewRecorder()
+	configProvenanceHandler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var out struct {
+		Settings []struct {
+			Key      string `json:"key"`
+			PinnedBy string `json:"pinned_by"`
+			Editable bool   `json:"editable"`
+		} `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	got := map[string]string{}
+	for _, s := range out.Settings {
+		got[s.Key] = s.PinnedBy
+		if s.PinnedBy == "env_only" {
+			assert.False(t, s.Editable, s.Key)
+		}
+	}
+	for _, key := range append(fromFile, "REALTIME_BACKEND", "SYNTHETIC_MONITORING_ALLOWED_TARGETS") {
+		assert.Equal(t, "env_only", got[key], key)
+	}
+}
