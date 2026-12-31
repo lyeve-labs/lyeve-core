@@ -71,6 +71,33 @@ func TestRunSubjectExport_NamesTheTenantsItDidNotRead(t *testing.T) {
 	})
 }
 
+// A person can be signed in to a tenant their account is not at home in. The
+// export they run there reads that tenant alone and read as complete.
+func TestRunSubjectExportSections_NamesTheHomeTenantItDidNotRead(t *testing.T) {
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		cleanExportRegistries(t)
+		ctx := context.Background()
+		id := uuid.New()
+		_, err := host.Querier(ctx).Exec(ctx, `INSERT INTO sys_users (id, email, password_hash, tenant_id) VALUES ($1, $2, '', 'acme')`,
+			id, "kim-"+id.String()[:8]+"@example.com")
+		require.NoError(t, err)
+		compliance.RegisterSubjectEraser(plugintest.SubjectAccounts(host))
+		compliance.RegisterSubjectExporterAs(compliance.EngineExportSection, &addressExporter{})
+		own := []string{compliance.EngineExportSection}
+
+		away, err := compliance.RunSubjectExportSections(core.WithTenantID(ctx, "globex"), id.String(), own)
+		require.NoError(t, err)
+		assert.True(t, away.Incomplete)
+		assert.Contains(t, errorTexts(away.SubjectExportResult), "acme")
+		assert.Equal(t, compliance.ExportScope{Mode: "tenant", Tenants: []string{"globex"}, Requested: 2, Covered: 1}, away.Scope)
+
+		home, err := compliance.RunSubjectExportSections(core.WithTenantID(ctx, "acme"), id.String(), own)
+		require.NoError(t, err)
+		assert.False(t, home.Incomplete, "%v", home.Errors)
+		assert.Equal(t, compliance.ExportScope{Mode: "tenant", Tenants: []string{"acme"}, Requested: 1, Covered: 1}, home.Scope)
+	})
+}
+
 // An address another account of the tenant holds is left out of an export as
 // it is left out of the erasure. The erasure said so and the export did not.
 func TestSubjectExports_SayThatASharedAddressWasLeftOut(t *testing.T) {

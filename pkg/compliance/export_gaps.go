@@ -99,8 +99,8 @@ type subjectTenantsKey struct{}
 
 // unreadTenants returns the home tenants of the subject's accounts that read
 // does not name. An erasure reaches the subject's rows there, so an export
-// that did not read them is short. Rows a person left in a tenant they only
-// visited are not known here, because nothing records the visit.
+// that did not read them is short. Rows a person left in any other tenant are
+// not known here, whether they are a member of it or only visited it.
 func unreadTenants(ctx context.Context, read []string) []string {
 	homes, _ := ctx.Value(subjectTenantsKey{}).([]string)
 	var unread []string

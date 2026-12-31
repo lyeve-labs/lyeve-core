@@ -131,8 +131,9 @@ type SubjectExportResult struct {
 
 	// Incomplete reports that the bundle is missing data the subject is
 	// entitled to: an exporter failed, a tenant with an account of the
-	// subject was not read, an address another account shares was left out,
-	// or a plugin that is not running left rows. Without it a caller would have
+	// subject was not read, or a plugin that is not running left rows. On a
+	// super admin's export it also reports that an address another account
+	// shares was left out. Without it a caller would have
 	// to notice a non-empty Errors array to tell a partial export from a whole
 	// one. A partial export that reads as complete is the failure mode that
 	// matters: the subject is told this is everything held about them when it
@@ -202,8 +203,8 @@ type ExportError struct {
 // It reads the tenant of ctx alone, and the erasure of the same identifier
 // reaches every tenant the subject has an account in. So the result names
 // each of those it did not read and is incomplete. A person can also leave
-// rows in a tenant they only visited, which nothing records, and only
-// RunSubjectExportAcrossTenants finds those.
+// rows in a tenant they are a member of or only visited. The result does not
+// know of those, and only RunSubjectExportAcrossTenants finds them.
 func RunSubjectExport(ctx context.Context, identifier string) (*SubjectExportResult, error) {
 	identifier = canonicalSubject(identifier)
 	ctx, err := resolveExportAddresses(ctx, identifier)

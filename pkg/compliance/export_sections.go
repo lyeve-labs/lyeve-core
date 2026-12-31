@@ -238,8 +238,10 @@ func RunSubjectExportSections(ctx context.Context, identifier string, sections [
 		Errors:     per.Errors,
 		Summary:    per.Summary,
 		Scope:      ExportScope{Mode: "tenant", Tenants: []string{tenant}, Requested: 1, Covered: 1},
-		Incomplete: len(per.Errors) > 0,
 	}
+	// A person can be signed in to a tenant their account is not at home in.
+	noteUnreadTenants(ctx, result, result.Scope.Tenants)
+	result.Incomplete = len(result.Errors) > 0
 	if per.Summary.TotalRecords > 0 {
 		result.MatchedTenants = []string{tenant}
 	}
