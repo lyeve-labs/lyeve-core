@@ -1,8 +1,10 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/google/uuid"
@@ -96,8 +98,12 @@ func testErasureRepeatByAddress(t *testing.T, pool db.DB) {
 	assert.Empty(t, res.Warnings, "the first answer reports the shared address itself")
 
 	for _, address := range []string{own, "nobody-" + tag + "@example.com"} {
+		logged := captureLog(t)
 		res, err = compliance.RunSubjectErasureWithHolds(ctx, address)
 		require.NoError(t, err)
+		assert.Contains(t, logged.String(), "no account is registered under the address")
+		assert.Contains(t, logged.String(), compliance.SubjectRef(address))
+		assert.NotContains(t, logged.String(), address)
 		assert.Zero(t, res.Shared)
 		assert.Zero(t, res.Rows)
 		assert.Equal(t, []string{noAccountWarning}, res.Warnings)
@@ -161,10 +167,12 @@ func testErasureRepeatAfterAnUnfinishedRun(t *testing.T, pool db.DB) {
 	assert.Empty(t, res.Warnings, "no run came before the first")
 
 	away = nil
+	logged := captureLog(t)
 	res, err = compliance.RunSubjectErasureWithHolds(ctx, subject.String())
 	require.NoError(t, err)
 	assert.Zero(t, res.Shared)
 	assert.Equal(t, []string{unfinishedBeforeWarning}, res.Warnings)
+	assert.Contains(t, logged.String(), "an earlier run did not finish")
 }
 
 // eraserOnly leaves the account eraser over pool as the only one registered.
@@ -175,4 +183,14 @@ func eraserOnly(t *testing.T, pool db.DB) {
 	compliance.ResetSubjectErasers()
 	t.Cleanup(compliance.ResetSubjectErasers)
 	compliance.RegisterSubjectEraser(newSysUserEraser(testhost.New(pool)))
+}
+
+// captureLog collects what is logged from here to the end of the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
 }

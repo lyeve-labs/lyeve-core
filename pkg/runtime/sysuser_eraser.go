@@ -245,11 +245,13 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 // proof that nothing is left. Neither the address nor a count is stored to
 // answer it, because that would be a record about an erased person.
 //
-// So an address no account is registered under may be an erased account's, and
-// cannot be told from one that never had an account. The warning says both.
+// So an address no account is registered under may be an erased account's. It
+// cannot be told from one that never had an account or whose account was
+// deleted, and all three are answered alike.
 func (e *sysUserEraser) warnErasedBefore(ctx context.Context, q core.Querier, boolTrue, identifier string) error {
 	if strings.Contains(identifier, "@") {
 		compliance.WarnErasure(ctx, noAccountWarning)
+		slog.InfoContext(logging.WithoutTenant(ctx), "sys_users erasure: no account is registered under the address", "subject_ref", compliance.SubjectRef(identifier))
 		return nil
 	}
 	id, err := uuid.Parse(identifier)
@@ -276,7 +278,7 @@ func (e *sysUserEraser) warnErasedBefore(ctx context.Context, q core.Querier, bo
 const (
 	erasedBeforeWarning     = "this account was already erased. " + earlierRunWarning
 	unfinishedBeforeWarning = "an earlier request started to erase this account and did not finish. " + earlierRunWarning
-	noAccountWarning        = "no account is registered under this address. Either none ever did, or an earlier request erased it. " + earlierRunWarning
+	noAccountWarning        = "no account is registered under this address. An earlier request may have erased one that was. " + earlierRunWarning
 
 	earlierRunWarning = "This request cannot tell whether an earlier one kept rows that could not be told apart from another account's data. If that request was made on this route, its answer and the server log say whether it did"
 )
@@ -368,6 +370,7 @@ func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) erro
 	}
 	if pending {
 		compliance.WarnErasure(ctx, unfinishedBeforeWarning)
+		slog.InfoContext(logging.WithoutTenant(ctx), "sys_users erasure: an earlier run did not finish", "subject_ref", compliance.SubjectRef(identifier))
 	}
 	// erasure_pending_at keeps the lock: while it is set, the engine's enable
 	// and a directory's reactivation leave the account disabled. A retry
