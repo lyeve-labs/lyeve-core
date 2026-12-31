@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -577,6 +578,56 @@ func TestDSARHandler_Erase_UnresolvedAddressesIsRetryable(t *testing.T) {
 	}
 	if strings.Contains(body, "127.0.0.1") {
 		t.Errorf("raw driver error text leaked into response: %s", body)
+	}
+}
+
+// lockedAccount signs the subject out and cannot read its accounts after it.
+type lockedAccount struct {
+	unresolvableAccount
+	failure   error
+	signedOut bool
+}
+
+func (a *lockedAccount) EndSessions(context.Context, string) error {
+	a.signedOut = true
+	return nil
+}
+
+func (a *lockedAccount) SubjectAccounts(context.Context, string) ([]compliance.SubjectAccount, error) {
+	if !a.signedOut {
+		return nil, nil
+	}
+	return nil, a.failure
+}
+
+// An erasure that stopped after the sign-out erased nothing, but the account
+// is locked. The answer has to say so, because the person cannot sign in,
+// also when a legal hold check is what failed.
+func TestDSARHandler_Erase_SaysWhenTheAccountIsLeftLocked(t *testing.T) {
+	for name, failure := range map[string]error{
+		"the database fails": errors.New("connection refused: 127.0.0.1:5432"),
+		"a hold check fails": fmt.Errorf("%w: 127.0.0.1:5432", compliance.ErrHoldCheckUnavailable),
+	} {
+		t.Run(name, func(t *testing.T) {
+			compliance.RegisterSubjectEraser(&lockedAccount{failure: failure})
+			defer compliance.ResetSubjectErasers()
+
+			req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "user@example.com"}`))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
+
+			if rr.Code != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503, got %d: %s", rr.Code, rr.Body.String())
+			}
+			body := rr.Body.String()
+			if !strings.Contains(body, "signed out and locked") || strings.Contains(body, "not attempted") {
+				t.Errorf("the answer does not say that the account is locked: %s", body)
+			}
+			if strings.Contains(body, "127.0.0.1") {
+				t.Errorf("raw driver error text leaked into response: %s", body)
+			}
+		})
 	}
 }
 

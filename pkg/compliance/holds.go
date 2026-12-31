@@ -70,8 +70,14 @@ var ErrSubjectNotSignedOut = errors.New("the subject could not be signed out")
 
 // ErrSubjectAddressesUnresolved is returned when the subject's addresses
 // could not be read. The erasure then runs no eraser and the export runs no
-// exporter, and repeating either is safe.
+// exporter, and repeating either is safe. An erasure that had already signed
+// the subject out returns ErrSubjectLocked with it.
 var ErrSubjectAddressesUnresolved = errors.New("the subject's addresses could not be resolved")
+
+// ErrSubjectLocked is returned with the error that stopped an erasure after
+// the subject was signed out and before any eraser ran. Nothing is erased, and
+// the account stays locked until the erasure is repeated and finishes.
+var ErrSubjectLocked = errors.New("the subject is signed out and locked")
 
 var (
 	holdMu      sync.RWMutex
