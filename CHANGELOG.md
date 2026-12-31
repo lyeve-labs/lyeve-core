@@ -80,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A setting saved on one replica reaches the others within about a second when the engine runs with replication. Each reads the stored settings again and reloads its plugins. Before, only the replica that served the save used the new value, and the others kept the old one until they restarted. A save whose browser left before the answer is applied too.
 - An erasure that cannot read the subject's addresses, for example because no legal hold check answers for another account that holds one of them, stops before it signs the subject out. Before, it locked the account, erased nothing and answered `503` with `erasure was not attempted`. An erasure that fails to read them only after the sign-out says that the account stays locked.
 - An engine whose storage directory cannot be created logs the path and starts with no local storage, so a plugin that needs one answers that it has none. Before, the first read or write of a file panicked and nothing in the log named the directory.
+- A response that a handler cuts part way, such as an export or a masked answer that fails after its first bytes, leaves one line in the access log and counts in `lyeve_requests_total` and `lyeve_request_duration_seconds`. Before, it left neither. The line carries `"aborted": true`, because the status of such a response is often 200.
 
 ### Security
 
