@@ -77,7 +77,8 @@ var bootKeys = func() map[string]bool {
 // No reader of one asks the resolver for the value it acts on, so a value
 // saved for it would do nothing at any start. JWT_ALG is here because the
 // signing reads the variable, while Load only checks that a value set for it is
-// one the engine knows.
+// one the engine knows. API_KEY_PEPPER can come from a plugin that holds
+// secrets too, and the last three are read by the Go runtime itself.
 var envOnlyKeys = map[string]bool{
 	"POOL_MAX_CLIENT_CONN":        true,
 	"POOL_DEFAULT_POOL_SIZE":      true,
@@ -100,6 +101,10 @@ var envOnlyKeys = map[string]bool{
 	"LYEVE_GDPR_HOLD_CHECK":       true,
 	ConfigPathEnv:                 true,
 	OverridableEnvKey:             true,
+	"API_KEY_PEPPER":              true,
+	"GOMEMLIMIT":                  true,
+	"GOGC":                        true,
+	"GOMAXPROCS":                  true,
 }
 
 // ApplyStoredSettings reads the engine's settings again now that the stored

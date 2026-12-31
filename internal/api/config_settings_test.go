@@ -295,6 +295,7 @@ func TestConfigSave_RefusesAKeyReadFromTheEnvironmentAlone(t *testing.T) {
 	keys := []string{
 		"POOL_MAX_CLIENT_CONN", "POOL_DEFAULT_POOL_SIZE", "POOL_RESERVE_POOL_SIZE", "POOL_TENANT_SIZES",
 		"POOL_HEALTH_MAX_LATENCY", "POOL_HEALTH_MIN_IDLE", "POOL_HEALTH_MAX_UTIL", "POOL_EXHAUSTION_THRESHOLD",
+		"API_KEY_PEPPER", "GOMEMLIMIT", "GOGC", "GOMAXPROCS",
 		"JWT_ALG", "HEALTH_DISK_PATH", "COMPRESS_GZIP_JSON_LEVEL", "CONTROL_STRICT_MODE",
 	}
 	values := map[string]string{}
@@ -310,7 +311,7 @@ func TestConfigSave_RefusesAKeyReadFromTheEnvironmentAlone(t *testing.T) {
 	assert.Empty(t, out.Saved)
 	require.Len(t, out.Refused, len(keys))
 	for _, refused := range out.Refused {
-		assert.Contains(t, refused.Reason, "from the environment alone", refused.Key)
+		assert.Contains(t, refused.Reason, "never read from the stored settings. Set the environment variable", refused.Key)
 		assert.NotContains(t, refused.Reason, config.OverridableEnvKey, refused.Key)
 		assert.NotContains(t, refused.Reason, "configuration file", refused.Key)
 	}
