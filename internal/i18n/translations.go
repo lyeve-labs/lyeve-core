@@ -285,6 +285,10 @@ var translations = map[Code]map[string]string{
 		"en": "Only the site's staff can publish an entry or change its status, so the field {field} cannot be written.",
 		"fr": "Seule l'équipe du site peut publier une entrée ou changer son statut. Le champ {field} ne peut donc pas être écrit.",
 	},
+	CodeValidationStatusNotUpdatable: {
+		"en": "An update does not change an entry's status, so the field {field} must hold the status the entry has or be left out. Send PUT to the entry's /publish or /unpublish route to change it.",
+		"fr": "Une mise à jour ne change pas le statut d'une entrée. Le champ {field} doit donc contenir son statut actuel ou être omis. Pour le changer, envoyez un PUT à la route /publish ou /unpublish de l'entrée.",
+	},
 
 	// Schema Validation
 	CodeSchemaValidationEmail: {

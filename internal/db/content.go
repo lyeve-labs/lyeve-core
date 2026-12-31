@@ -1548,6 +1548,13 @@ func (w *actionWalker) exec(q string, args ...any) (int64, error) {
 	return n, nil
 }
 
+// childPlan has SQL Server plan the search for the entries that require a
+// deleted one for the average entry. The plan it kept for an entry with
+// 200,000 of them scanned the table for every later delete, 19 ms at 400,000
+// rows, not 0.5. A cascade runs the search once for each child, so it keeps
+// one plan rather than compiling each time.
+const childPlan = " OPTION (OPTIMIZE FOR UNKNOWN)"
+
 func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 	key := schemaName + "/" + id.String()
 	if w.seen[key] {
@@ -1574,7 +1581,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 					}
 					continue
 				}
-				children, err := w.ids(fmt.Sprintf(`SELECT id FROM %s WHERE %s = $1 AND tenant_id = $2`, table, fk), id, w.tenantID)
+				children, err := w.ids(fmt.Sprintf(`SELECT id FROM %s WHERE %s = $1 AND tenant_id = $2%s`, table, fk, childPlan), id, w.tenantID)
 				if err != nil {
 					return 0, fmt.Errorf("delete %s: find %s rows: %w", schemaName, sc.Name, err)
 				}

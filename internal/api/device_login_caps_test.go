@@ -40,6 +40,15 @@ func startFrom(h *deviceLoginHandler, remote string) *httptest.ResponseRecorder 
 	return rec
 }
 
+func TestDeviceLogin_StartRefusesTextAfterItsBody(t *testing.T) {
+	h := &deviceLoginHandler{now: time.Now}
+	for _, body := range []string{``, `{"client_name":"cli"} x`, `{"client_name":"cli"}{}`} {
+		rec := httptest.NewRecorder()
+		h.Start(rec, httptest.NewRequest(http.MethodPost, "/api/admin/auth/device", strings.NewReader(body)))
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "%q: %s", body, rec.Body.String())
+	}
+}
+
 func TestDeviceLogin_OneIPv6BlockCannotShutOtherNetworksOut(t *testing.T) {
 	h, _ := newDeviceStartHandler(t)
 	refused := 0

@@ -119,6 +119,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	sort := openAPIParameter{Name: "sort", In: "query", Description: "The field to order by, written sort=field, or sort=-field for the reverse order: created_at, updated_at, or a number, integer, decimal, date or datetime field. Records with no value come last either way, and records with equal values follow their id. Any other field answers 400, and one a field mask hides from this caller answers 403. Without it the list is newest first and the cursor list follows the record id.", Schema: map[string]any{"type": "string"}}
 	err400 := map[string]any{"description": "A query parameter that cannot be read"}
 	err503Locale := map[string]any{"description": "The translations could not be read"}
+	err400Body := map[string]any{"description": "The body is not JSON, or it holds no data object"}
 	err422 := map[string]any{"description": "Validation failed"}
 	err409Race := map[string]any{"description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"}
 	err503Rules := map[string]any{"description": "The content rules could not be checked, so nothing was stored"}
@@ -136,10 +137,10 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"post": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Create a record", Security: bearer,
-			Description: "A many_to_many field in data writes its links with the record, in one transaction." + relationWrites,
+			Description: "The record's fields go in a data object, and a body without one is refused. A many_to_many field in data writes its links with the record, in one transaction." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
 			RequestBody: body,
-			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
+			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "400": err400Body, "401": err401, "422": err422, "503": err503Rules},
 		}, writers...),
 	}
 	paths[base+"/cursor"] = openAPIPath{
@@ -195,9 +196,9 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
-			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
+			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. An update does not change _status: the status the record has is accepted, and any other answers 422. The publish and unpublish routes change it." + relationWrites,
 			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
-			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
+			Responses: map[string]any{"200": ok200, "400": err400Body, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),
 		"delete": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Delete a record", Security: bearer,

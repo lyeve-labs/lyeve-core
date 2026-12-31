@@ -190,6 +190,9 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
+	if refuseNoData(w, r, input.Data) {
+		return
+	}
 	if err := coerceNumbers(sc, input.Data); err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 		return
@@ -269,6 +272,9 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
+	if refuseNoData(w, r, input.Data) {
+		return
+	}
 	sent := input.Data
 	input.Data = withoutStatus(sent)
 	if err := coerceNumbers(sc, input.Data); err != nil {
@@ -276,21 +282,29 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.reachedRow(r, schemaName, id, reach)
+	// A status in the body is compared with the entry's, and the item cache can
+	// hold the one another replica has since changed.
+	read := h.reachedRow
+	if _, named := sent[core.ContentStatusKey]; named {
+		read = h.currentRow
+	}
+	existing, err := read(r, schemaName, id, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to get content for update")
 		return
 	}
 
-	// The stamps and a member's status are judged after the row, so a body that
+	// The stamps and the status are judged after the row, so a body that
 	// carries one says nothing about a row the caller does not reach.
-	readable := mask(existing.Data)
-	input.Data, ok = dropStamps(w, r, sc, input.Data, readable)
-	if !ok || refuseMemberStatus(w, r, sc, sent, readable) {
+	input.Data, ok = dropStamps(w, r, sc, input.Data, mask(existing.Data))
+	if !ok {
 		return
 	}
 
 	item, existing, err := h.saveRacing(r, schemaName, id, existing, reach, func(current *domain.Content) (*domain.Content, error) {
+		if refuseStatus(w, r, sc, sent, mask(current.Data)) {
+			return nil, errAnswered
+		}
 		if !h.validatePatch(w, r, sc, input.Data, current.Data) {
 			return nil, errAnswered
 		}
@@ -327,6 +341,18 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, item)
 }
 
+// refuseNoData answers 400 when a write body holds no data object, and reports
+// whether it did. The decoder passes over a key it does not know, so fields
+// sent beside data and not in it would be lost under a success. An empty
+// object is an entry with no values, and is stored.
+func refuseNoData(w http.ResponseWriter, r *http.Request, data map[string]any) bool {
+	if data != nil {
+		return false
+	}
+	httpx.ErrorReq(w, r, http.StatusBadRequest, "the request body must carry the entry's fields in a data object")
+	return true
+}
+
 // errAnswered is what a save passed to saveRacing returns once it has
 // answered the request itself.
 var errAnswered = errors.New("content: request answered")
@@ -350,11 +376,7 @@ func (h *ContentHandler) saveRacing(r *http.Request, schemaName string, id uuid.
 	if !errors.Is(err, db.ErrContentConflict) {
 		return item, existing, err
 	}
-	if reach.All {
-		existing, err = h.store.GetCurrent(r.Context(), schemaName, id)
-	} else {
-		existing, err = h.reachedRow(r, schemaName, id, reach)
-	}
+	existing, err = h.currentRow(r, schemaName, id, reach)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -442,6 +464,10 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, item := range body.Items {
+		if item == nil {
+			httpx.ErrorReq(w, r, http.StatusBadRequest, "each item must be an object holding the entry's fields")
+			return
+		}
 		if err := coerceNumbers(sc, item); err != nil {
 			httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 			return
@@ -488,6 +514,7 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 
 	for _, item := range results {
 		h.publishAfter(r, core.AfterCreate, schemaName, item.ID.String(), nil, item.Data)
+		h.runAfterResponse(r, schemaName, "create", item.Data)
 		item.Data = mask(item.Data)
 	}
 

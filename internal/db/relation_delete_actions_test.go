@@ -2,14 +2,18 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
@@ -132,6 +136,58 @@ func TestContentStore_DeleteAppliesEveryReferentialAction(t *testing.T) {
 			t.Errorf("second delete: %v, want not found", err)
 		}
 	})
+}
+
+// A delete on SQL Server looks up the entries that require the deleted one.
+// The first author deleted here has half of all posts, and a plan made for
+// that author scans the table for every author after it.
+func TestContentStore_DeleteMSSQLSeeksTheEntriesThatRequireIt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("mssql") {
+		t.Skip("CI_DIALECT != mssql")
+	}
+	pool := testdb.MSSQL(t)
+	ctx := context.Background()
+	_, store := applyAuthorsPostsComments(t, pool)
+	posts := domain.TableName("rda_posts")
+	run := func(stmt string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	run(`INSERT INTO _rda_authors (id, tenant_id, name) SELECT CAST(HASHBYTES('MD5', CONCAT('a', value)) AS UNIQUEIDENTIFIER), '', 'quiet' FROM GENERATE_SERIES(1, 400)`)
+	run(`INSERT INTO ` + posts + ` (id, tenant_id, title, author_id)
+		SELECT NEWID(), '', REPLICATE(N'post', 250), CAST(HASHBYTES('MD5', CONCAT('a', value)) AS UNIQUEIDENTIFIER) FROM GENERATE_SERIES(1, 400)`)
+	run(`CREATE INDEX ix_rda_posts_author ON ` + posts + ` (author_id)`)
+
+	// SQL Server empties the plan cache of every database when one is dropped,
+	// so on a server other tests use the plan can be gone before it is read.
+	var plan string
+	for try := 0; try < 10 && plan == ""; try++ {
+		busy, err := store.Insert(ctx, "rda_authors", map[string]any{"name": "busy"})
+		require.NoError(t, err)
+		run(`INSERT INTO ` + posts + ` (id, tenant_id, title, author_id)
+			SELECT NEWID(), '', REPLICATE(N'post', 250), '` + busy.ID.String() + `' FROM GENERATE_SERIES(1, 400)`)
+		run(`UPDATE STATISTICS ` + posts + ` WITH FULLSCAN`)
+		require.NoError(t, store.Delete(ctx, "rda_authors", busy.ID))
+
+		row, err := pool.QueryRow(ctx, `SELECT CAST(qp.query_plan AS NVARCHAR(MAX))
+			FROM sys.dm_exec_cached_plans cp
+			CROSS APPLY sys.dm_exec_sql_text(cp.plan_handle) st
+			CROSS APPLY sys.dm_exec_query_plan(cp.plan_handle) qp
+			CROSS APPLY sys.dm_exec_plan_attributes(cp.plan_handle) pa
+			WHERE st.text LIKE $1 AND pa.attribute = 'dbid' AND CAST(pa.value AS INT) = DB_ID()`,
+			"%SELECT id FROM%rda[_]posts%WHERE author[_]id = @p1%")
+		require.NoError(t, err)
+		if err := row.Scan(&plan); !errors.Is(err, sql.ErrNoRows) {
+			require.NoError(t, err)
+		}
+	}
+	require.NotEmpty(t, plan, "the plan of the search was never kept")
+	assert.Contains(t, plan, `PhysicalOp="Index Seek"`)
+	assert.NotContains(t, plan, `Scan"`, "the kept plan reads every post")
 }
 
 // The behavior test above reads a delete three tables away from the key that

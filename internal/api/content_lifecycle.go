@@ -41,7 +41,7 @@ func actorIDFromCtx(ctx context.Context) *uuid.UUID {
 // PUT /api/v1/content/{schema}/{id}/publish
 func (h *ContentHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
@@ -60,7 +60,7 @@ func (h *ContentHandler) Publish(w http.ResponseWriter, r *http.Request) {
 // PUT /api/v1/content/{schema}/{id}/unpublish
 func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
@@ -89,13 +89,7 @@ func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 // between shows there, and the last event names the status the entry has.
 func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schemaName string, id uuid.UUID, reach core.RowReach, status, failure string) {
 	var before map[string]any
-	var existing *domain.Content
-	var err error
-	if reach.All {
-		existing, err = h.store.GetCurrent(r.Context(), schemaName, id)
-	} else {
-		existing, err = h.reachedRow(r, schemaName, id, reach)
-	}
+	existing, err := h.currentRow(r, schemaName, id, reach)
 	if err != nil && !reach.All {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), failure)
 		return
@@ -135,6 +129,9 @@ func revisionError(w http.ResponseWriter, r *http.Request, err error, failure st
 // GET /api/v1/content/{schema}/{id}/revisions
 func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
+	if !h.runBeforeRequest(w, r, schemaName, "list") {
+		return
+	}
 	reach, ok := h.checkPermission(w, r, schemaName, "read")
 	if !ok {
 		return
@@ -179,6 +176,7 @@ func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rev.Data = mask(rev.Data)
+		h.runAfterResponse(r, schemaName, "list", rev.Data)
 		served = append(served, rev)
 	}
 	respond(w, http.StatusOK, served)
@@ -188,7 +186,7 @@ func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 // PUT /api/v1/content/{schema}/{id}/revisions/{rev_id}/restore
 func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
