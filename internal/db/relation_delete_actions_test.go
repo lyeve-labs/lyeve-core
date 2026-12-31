@@ -24,15 +24,22 @@ import (
 // on what deleting an author does.
 func applyAuthorsPostsComments(t *testing.T, pool db.DB) (*testRegistry, *db.ContentStore) {
 	t.Helper()
+	return applyPostsRelatedTo(t, pool, "rda_authors")
+}
+
+// applyPostsRelatedTo is applyAuthorsPostsComments with the relations of a
+// post spelling the authors' type as authors.
+func applyPostsRelatedTo(t *testing.T, pool db.DB, authors string) (*testRegistry, *db.ContentStore) {
+	t.Helper()
 	ctx := context.Background()
 	reg := newTestRegistry(t, pool)
 	for _, sc := range []*domain.Schema{
 		{Name: "rda_authors", Fields: []domain.SchemaField{{Name: "name", FieldType: "text"}}},
 		{Name: "rda_posts", Fields: []domain.SchemaField{
 			{Name: "title", FieldType: "text"},
-			{Name: "author", FieldType: "relation", RelationType: domain.RelBelongsTo, RelationTo: "rda_authors", Required: true},
-			{Name: "editor", FieldType: "relation", RelationType: domain.RelBelongsTo, RelationTo: "rda_authors"},
-			{Name: "reviewers", FieldType: "relation", RelationType: domain.RelManyToMany, RelationTo: "rda_authors"},
+			{Name: "author", FieldType: "relation", RelationType: domain.RelBelongsTo, RelationTo: authors, Required: true},
+			{Name: "editor", FieldType: "relation", RelationType: domain.RelBelongsTo, RelationTo: authors},
+			{Name: "reviewers", FieldType: "relation", RelationType: domain.RelManyToMany, RelationTo: authors},
 		}},
 		{Name: "rda_comments", Fields: []domain.SchemaField{
 			{Name: "body", FieldType: "text"},
@@ -56,9 +63,20 @@ func TestSchema_TwoRelationsToOneSchemaApplyOnEveryDialect(t *testing.T) {
 }
 
 func TestContentStore_DeleteAppliesEveryReferentialAction(t *testing.T) {
+	deleteAppliesEveryAction(t, "rda_authors")
+}
+
+// A relation's key goes into the table of its target, which a definition can
+// spell in another case than the type does.
+func TestContentStore_DeleteAppliesTheActionsOfATargetInAnotherCase(t *testing.T) {
+	deleteAppliesEveryAction(t, "RDA_Authors")
+}
+
+func deleteAppliesEveryAction(t *testing.T, authors string) {
+	t.Helper()
 	eachDialect(t, func(t *testing.T, pool db.DB) {
 		ctx := context.Background()
-		reg, store := applyAuthorsPostsComments(t, pool)
+		reg, store := applyPostsRelatedTo(t, pool, authors)
 		insert := func(schema string, data map[string]any) uuid.UUID {
 			t.Helper()
 			c, err := store.Insert(ctx, schema, data)
@@ -96,6 +114,8 @@ func TestContentStore_DeleteAppliesEveryReferentialAction(t *testing.T) {
 				reviewers = f
 			}
 		}
+		// The pairs are read under the type's own name.
+		reviewers.RelationTo = "rda_authors"
 		if err := store.SetRelations(ctx, "rda_posts", byBob, reviewers, []uuid.UUID{ann, bob}); err != nil {
 			t.Fatalf("set reviewers: %v", err)
 		}
@@ -135,6 +155,34 @@ func TestContentStore_DeleteAppliesEveryReferentialAction(t *testing.T) {
 			t.Errorf("second delete: %v, want not found", err)
 		}
 	})
+}
+
+// SQL Server finds a type by its name in any case, and an entry can require
+// itself. The walk then meets the entry it began with under the name the
+// definition has, and deletes it once.
+func TestContentStore_DeleteMSSQLOfAnEntryThatRequiresItself(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("mssql") {
+		t.Skip("CI_DIALECT != mssql")
+	}
+	pool := testdb.MSSQL(t)
+	ctx := context.Background()
+	reg := newTestRegistry(t, pool)
+	threads := &domain.Schema{Name: "rda_threads", Fields: []domain.SchemaField{
+		{Name: "title", FieldType: "text"},
+		{Name: "parent", FieldType: "relation", RelationType: domain.RelBelongsTo, RelationTo: "rda_threads", Required: true},
+	}}
+	require.NoError(t, reg.Upsert(ctx, threads))
+	id := uuid.New()
+	_, err := pool.Exec(ctx, `INSERT INTO _rda_threads (id, tenant_id, title, parent_id) VALUES ($1, '', 'own parent', $1)`, id)
+	require.NoError(t, err)
+
+	store := db.NewContentStore(pool, foldingSource{reg.Source()})
+	require.NoError(t, store.Delete(ctx, "RDA_Threads", id), "the row went, so the delete says so")
+	_, err = store.GetByID(ctx, "rda_threads", id)
+	require.ErrorIs(t, err, domain.ErrNotFound)
 }
 
 // A delete on SQL Server looks up the entries that require the deleted one.
