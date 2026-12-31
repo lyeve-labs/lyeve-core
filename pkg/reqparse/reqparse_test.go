@@ -196,6 +196,32 @@ func TestClientIPTrusted(t *testing.T) {
 		req.Header.Set("X-Forwarded-For", "203.0.113.10, 172.16.1.1")
 		assert.Equal(t, "203.0.113.10", ClientIPTrusted(req, []*net.IPNet{trusted172}))
 	})
+
+	// net/http reports a link-local peer with its zone, and a proxy written in
+	// Go forwards it that way. A range cannot name a zone.
+	_, linkLocal, _ := net.ParseCIDR("fe80::/10")
+	t.Run("link-local addresses are read without their zone", func(t *testing.T) {
+		for _, c := range []struct {
+			name, remote, xff string
+			trusted           []*net.IPNet
+			want              string
+		}{
+			{"peer", "[fe80::1%eth0]:5000", "", nil, "fe80::1"},
+			{"peer without port", "fe80::1%eth0", "", nil, "fe80::1"},
+			{"untrusted peer", "[fe80::1%eth0]:5000", "1.2.3.4", []*net.IPNet{trusted10}, "fe80::1"},
+			{"trusted peer", "[fe80::2%eth0]:5000", "203.0.113.10", []*net.IPNet{linkLocal}, "203.0.113.10"},
+			{"client in the chain", "10.0.0.1:8080", "fe80::1%eth0", []*net.IPNet{trusted10}, "fe80::1"},
+			{"proxy in the chain", "10.0.0.1:8080", "203.0.113.10, fe80::2%eth0", []*net.IPNet{trusted10, linkLocal}, "203.0.113.10"},
+			{"zone on an IPv4 entry", "10.0.0.1:8080", "203.0.113.10%eth0", []*net.IPNet{trusted10}, "10.0.0.1"},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = c.remote
+			if c.xff != "" {
+				req.Header.Set("X-Forwarded-For", c.xff)
+			}
+			assert.Equal(t, c.want, ClientIPTrusted(req, c.trusted), c.name)
+		}
+	})
 }
 
 func TestParsePagination(t *testing.T) {

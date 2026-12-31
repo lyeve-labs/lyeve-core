@@ -669,6 +669,12 @@ func TestAdminToken_TenantAndAddress(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), msgAdminTokenAddress)
 	rec = rg.do(tokenCall{method: http.MethodGet, path: "/api/admin/schemas", bearer: held, remote: "198.51.100.7:4000"})
 	assert.Equal(t, http.StatusOK, rec.Code)
+
+	linked, _ := rg.issue(session, []string{core.AdminGrantSchemasRead}, map[string]any{"allowed_ips": []string{"fe80::1"}})
+	rec = rg.do(tokenCall{method: http.MethodGet, path: "/api/admin/schemas", bearer: linked, remote: "[fe80::1%eth0]:4000"})
+	assert.Equal(t, http.StatusOK, rec.Code, "a link-local client connects with a zone the range cannot name")
+	rec = rg.do(tokenCall{method: http.MethodGet, path: "/api/admin/schemas", bearer: linked, remote: "[fe80::2%eth0]:4000"})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 // A super admin of the default tenant issues a token for acme, and the
