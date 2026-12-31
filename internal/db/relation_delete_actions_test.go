@@ -2,7 +2,6 @@ package db_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -162,30 +161,24 @@ func TestContentStore_DeleteMSSQLSeeksTheEntriesThatRequireIt(t *testing.T) {
 		SELECT NEWID(), '', REPLICATE(N'post', 250), CAST(HASHBYTES('MD5', CONCAT('a', value)) AS UNIQUEIDENTIFIER) FROM GENERATE_SERIES(1, 400)`)
 	run(`CREATE INDEX ix_rda_posts_author ON ` + posts + ` (author_id)`)
 
-	// SQL Server empties the plan cache of every database when one is dropped,
-	// so on a server other tests use the plan can be gone before it is read.
-	var plan string
-	for try := 0; try < 10 && plan == ""; try++ {
-		busy, err := store.Insert(ctx, "rda_authors", map[string]any{"name": "busy"})
-		require.NoError(t, err)
-		run(`INSERT INTO ` + posts + ` (id, tenant_id, title, author_id)
-			SELECT NEWID(), '', REPLICATE(N'post', 250), '` + busy.ID.String() + `' FROM GENERATE_SERIES(1, 400)`)
-		run(`UPDATE STATISTICS ` + posts + ` WITH FULLSCAN`)
-		require.NoError(t, store.Delete(ctx, "rda_authors", busy.ID))
+	busy, err := store.Insert(ctx, "rda_authors", map[string]any{"name": "busy"})
+	require.NoError(t, err)
+	run(`INSERT INTO ` + posts + ` (id, tenant_id, title, author_id)
+		SELECT NEWID(), '', REPLICATE(N'post', 250), '` + busy.ID.String() + `' FROM GENERATE_SERIES(1, 400)`)
+	run(`UPDATE STATISTICS ` + posts + ` WITH FULLSCAN`)
 
-		row, err := pool.QueryRow(ctx, `SELECT CAST(qp.query_plan AS NVARCHAR(MAX))
-			FROM sys.dm_exec_cached_plans cp
-			CROSS APPLY sys.dm_exec_sql_text(cp.plan_handle) st
-			CROSS APPLY sys.dm_exec_query_plan(cp.plan_handle) qp
-			CROSS APPLY sys.dm_exec_plan_attributes(cp.plan_handle) pa
-			WHERE st.text LIKE $1 AND pa.attribute = 'dbid' AND CAST(pa.value AS INT) = DB_ID()`,
-			"%SELECT id FROM%rda[_]posts%WHERE author[_]id = @p1%")
-		require.NoError(t, err)
-		if err := row.Scan(&plan); !errors.Is(err, sql.ErrNoRows) {
-			require.NoError(t, err)
-		}
-	}
-	require.NotEmpty(t, plan, "the plan of the search was never kept")
+	// The plan is read from the database's own query store, because a server
+	// other tests use drops the plans in its cache within seconds.
+	run(`ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL)`)
+	require.NoError(t, store.Delete(ctx, "rda_authors", busy.ID))
+	row, err := pool.QueryRow(ctx, `SELECT TOP 1 p.query_plan
+		FROM sys.query_store_plan p
+		JOIN sys.query_store_query q ON q.query_id = p.query_id
+		JOIN sys.query_store_query_text t ON t.query_text_id = q.query_text_id
+		WHERE t.query_sql_text LIKE $1`, "%SELECT id FROM%rda[_]posts%WHERE author[_]id = @p1%")
+	require.NoError(t, err)
+	var plan string
+	require.NoError(t, row.Scan(&plan), "the query store holds the plan of the search")
 	assert.Contains(t, plan, `PhysicalOp="Index Seek"`)
 	assert.NotContains(t, plan, `Scan"`, "the kept plan reads every post")
 }
