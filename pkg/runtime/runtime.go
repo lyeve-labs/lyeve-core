@@ -37,7 +37,6 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/panicreport"
 	"github.com/lyeve-labs/lyeve-core/internal/provider"
 	"github.com/lyeve-labs/lyeve-core/internal/runtimetune"
-	"github.com/lyeve-labs/lyeve-core/internal/storage"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -572,10 +571,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Storage backend
 	// Default to local filesystem storage. A plugin implementing StorageSetter
 	// can replace it on activation.
-	storageBackend, _ := storage.NewLocal(cfg.StorageLocalPath, cfg.StorageBaseURL)
-	if setter, ok := hostBase.(interface{ WithStorage(core.Storage) }); ok {
-		setter.WithStorage(storageBackend)
-	}
+	wireLocalStorage(hostBase, cfg, logger)
 
 	// Wire scaling engine into host
 	if setter, ok := hostBase.(interface{ WithWorkerPool(*engine.WorkerPool) }); ok {
