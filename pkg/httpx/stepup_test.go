@@ -66,6 +66,12 @@ func TestConfirmStepUp(t *testing.T) {
 		{"right code", &stepUpHost{code: expects("123456"), password: expects("right")}, " 123456 ", "", http.StatusOK, "", 0},
 		{"password beside an authenticator app", &stepUpHost{code: expects("123456"), password: expects("right")}, "", "right", http.StatusForbidden, "mfa_code is required: this account has MFA enrolled.", 0},
 		{"wrong code", &stepUpHost{code: expects("123456"), password: expects("right")}, "000000", "right", http.StatusForbidden, "The MFA code is not valid.", 0},
+		{"code already used", &stepUpHost{code: func(answer string) error {
+			if answer == "" {
+				return core.ErrStepUpRequired
+			}
+			return core.ErrStepUpReplayed
+		}, password: expects("right")}, "123456", "right", http.StatusForbidden, "This MFA code was already used. Wait for the next one.", 0},
 		{"code locked", &stepUpHost{code: lockedOnAnswer, password: expects("right")}, "123456", "", http.StatusTooManyRequests, "Too many MFA attempts. Try again later.", 0},
 		{"passkey only", &stepUpHost{code: always(core.ErrStepUpPasskeyOnly), password: expects("right")}, "", "right", http.StatusForbidden, "This account's only second factor is a passkey, which cannot confirm this change.", 0},
 		{"no factor at all", &stepUpHost{code: noApp, password: noApp}, "", "right", http.StatusForbidden, "This change needs a signed-in session whose account has a password or an authenticator app.", 1},
