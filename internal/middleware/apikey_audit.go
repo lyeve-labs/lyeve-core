@@ -67,7 +67,7 @@ type statusRecorder struct {
 // WriteHeader captures the HTTP status code before delegating. The first one is
 // what the client reads.
 func (s *statusRecorder) WriteHeader(code int) {
-	if !s.wrote {
+	if !s.wrote && !informational(code) {
 		s.status = code
 		s.wrote = true
 	}

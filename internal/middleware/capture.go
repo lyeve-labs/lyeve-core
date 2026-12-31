@@ -213,7 +213,7 @@ type captureResponseWriter struct {
 
 // WriteHeader records the status code then delegates to the real writer.
 func (c *captureResponseWriter) WriteHeader(code int) {
-	if !c.wroteHdr {
+	if !c.wroteHdr && !informational(code) {
 		c.statusCode = code
 		c.wroteHdr = true
 	}
