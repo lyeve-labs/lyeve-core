@@ -161,8 +161,8 @@ type ContentUpdater interface {
 // is ErrValidation, because it would compare nothing.
 //
 // The caller holds no lock. The host runs the before_update subscribers inside
-// the call, and one that takes a serialized write lock of its own is refused
-// under a caller's SerializeWrite.
+// the call, and under a caller's SerializeWrite one that takes a write lock of
+// its own takes it in the caller's transaction and holds it until that ends.
 //
 // It is an interface of its own, so a host or a fake that implements
 // ContentUpdater keeps compiling and keeps satisfying it.

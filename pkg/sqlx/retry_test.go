@@ -24,6 +24,7 @@ func TestIsRetryableTxError(t *testing.T) {
 		{"pg unique violation", &pgconn.PgError{Code: "23505"}, false},
 		{"mysql deadlock", &mysql.MySQLError{Number: 1213}, true},
 		{"mysql lock wait timeout", &mysql.MySQLError{Number: 1205}, true},
+		{"mysql user lock deadlock", &mysql.MySQLError{Number: 3058}, true},
 		{"mysql duplicate entry", &mysql.MySQLError{Number: 1062}, false},
 		{"mssql deadlock victim", mssql.Error{Number: 1205}, true},
 		{"mssql pk violation", mssql.Error{Number: 2627}, false},

@@ -32,6 +32,26 @@ import (
 // host.Querier(ctx), with that ctx. A count read any other way is the
 // unserialized count the lock exists to replace.
 //
+// A SerializeWrite inside fn, with the context fn is handed, takes a second
+// lock for the rest of the same transaction and runs its own fn there. A write
+// may ask again for a key it holds. The outer write decides both: its commit
+// makes both durable, its rollback undoes both, and the two locks end with it.
+// Nothing the inner fn wrote is rolled back alone, so the outer fn has to return
+// the inner one's error.
+//
+// Take several locks in one order everywhere, and the one most writes want
+// last, because a write that waits for its second lock holds the first. Two
+// writes that take the same two in opposite orders deadlock, and the database
+// refuses one of them, or both, with an error the mappers above answer as 503.
+//
+// Retry the outer write, and nothing inside it. A deadlock over rows or over a
+// second lock ends the whole write. The outer write then fails, with one
+// exception that fn has to cover: MySQL can report the deadlock of a locking
+// read (FOR UPDATE, FOR SHARE) while its rows are read. fn must return the error
+// of such a read, because after it MySQL commits each statement alone. A second
+// lock that is not granted in time leaves the inner fn unrun, and the outer fn
+// has to return that error too.
+//
 // key names what is serialized and the host adds nothing to it. Name it by
 // the owner and the scope, such as "flow.flows:" plus the tenant for a
 // per-tenant ceiling, so two plugins never share a lock by accident.

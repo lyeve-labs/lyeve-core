@@ -159,15 +159,17 @@ func TestPluginContentUpdateAt_WritesOnlyTheRowItWasReadAt(t *testing.T) {
 				}
 				defer func() { onUpdate = func(context.Context) error { return nil } }()
 
-				// Under the caller's own lock the subscriber is refused.
-				err := core.SerializeWrite(ctx, flow, "test.caller", func(ctx context.Context) error {
-					return flow.UpdateContent(ctx, schema, id, patch)
-				})
-				require.ErrorIs(t, err, db.ErrNestedWriteLock)
-
 				require.NoError(t, flow.UpdateContentAt(ctx, schema, id, patch, at))
 				title, _ := read(id)
 				assert.Equal(t, "patched", title)
+
+				// Under the caller's own lock the subscriber takes its lock in
+				// the caller's transaction.
+				require.NoError(t, core.SerializeWrite(ctx, flow, "test.caller", func(ctx context.Context) error {
+					return flow.UpdateContent(ctx, schema, id, map[string]any{"title": "under both"})
+				}))
+				title, _ = read(id)
+				assert.Equal(t, "under both", title)
 			})
 
 			t.Run("a refusal and a missing updated_at write nothing", func(t *testing.T) {
