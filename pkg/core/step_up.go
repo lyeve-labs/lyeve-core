@@ -33,11 +33,12 @@ type StepUpChecker interface {
 	// caller that offers the password in place of a code can tell that account
 	// from one with no second factor.
 	// ErrStepUpRequired means the answer is empty, and is never counted.
-	// ErrStepUpRefused is a wrong answer, which was counted, or a code
-	// already accepted within its window, which is refused without being
-	// counted. ErrStepUpLocked means the factor's lockout is reached and
-	// nothing was checked. Any other error, a factor the engine does not
-	// check among them, wraps ErrServiceUnavailable.
+	// ErrStepUpRefused is a wrong answer. ErrStepUpReplayed wraps it for
+	// a code already accepted within its window, so a caller can tell the
+	// person to wait for the next one. Both are counted. ErrStepUpLocked
+	// means the factor's lockout is reached and nothing was checked. Any
+	// other error, a factor the engine does not check among them, wraps
+	// ErrServiceUnavailable.
 	CheckStepUp(r *http.Request, factor, answer string) error
 }
 
@@ -55,5 +56,6 @@ var (
 	ErrStepUpRequired    = errors.New("step-up: no answer was given")
 	ErrStepUpRefused     = errors.New("step-up: the answer is not valid")
 	ErrStepUpLocked      = errors.New("step-up: too many wrong answers")
+	ErrStepUpReplayed    = fmt.Errorf("step-up: the code was already used: %w", ErrStepUpRefused)
 	ErrStepUpPasskeyOnly = fmt.Errorf("step-up: the only second factor is a passkey: %w", ErrStepUpUnavailable)
 )

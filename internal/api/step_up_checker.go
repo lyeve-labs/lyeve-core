@@ -32,6 +32,7 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 		return err
 	}
 	var status int
+	var msg string
 	switch factor {
 	case core.StepUpPassword:
 		if !hasPassword(u.PasswordHash) {
@@ -66,7 +67,7 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 		if answer == "" {
 			return core.ErrStepUpRequired
 		}
-		status, _ = h.stepUpCode(r, u, encSecret, answer)
+		status, msg = h.stepUpCode(r, u, encSecret, answer)
 	default:
 		return fmt.Errorf("step-up factor %q is not one the engine checks: %w", factor, core.ErrServiceUnavailable)
 	}
@@ -74,6 +75,9 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 	case 0:
 		return nil
 	case http.StatusForbidden:
+		if msg == usedCodeMessage {
+			return core.ErrStepUpReplayed
+		}
 		return core.ErrStepUpRefused
 	case http.StatusTooManyRequests:
 		return core.ErrStepUpLocked

@@ -88,7 +88,8 @@ func TestCheckStepUp_Password(t *testing.T) {
 
 // A plugin checks a current authenticator code the way the token routes do:
 // a wrong code is counted, an accepted code is not accepted again in its
-// window, and an account with no authenticator cannot give one.
+// window and is counted when it comes again, and an account with no
+// authenticator cannot give one.
 func TestCheckStepUp_Code(t *testing.T) {
 	key, err := totp.Generate(totp.GenerateOpts{Issuer: "LyEve", AccountName: "owner@example.com"})
 	require.NoError(t, err)
@@ -101,11 +102,20 @@ func TestCheckStepUp_Code(t *testing.T) {
 	u, _ := rg.user("user")
 
 	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, " "), core.ErrStepUpRequired)
-	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, "000000"), core.ErrStepUpRefused)
+	wrong := checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, "000000")
+	assert.ErrorIs(t, wrong, core.ErrStepUpRefused)
+	assert.NotErrorIs(t, wrong, core.ErrStepUpReplayed)
 	code, err := totp.GenerateCode(key.Secret(), time.Now())
 	require.NoError(t, err)
 	assert.NoError(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code))
-	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code), core.ErrStepUpRefused, "a replayed code")
+	replayed := checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code)
+	assert.ErrorIs(t, replayed, core.ErrStepUpReplayed)
+	assert.ErrorIs(t, replayed, core.ErrStepUpRefused, "a caller that knows only a refusal still reads one")
+	// The wrong code and the used one spent two of the five attempts.
+	for i := range 3 {
+		assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code), core.ErrStepUpReplayed, "used code %d", i)
+	}
+	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code), core.ErrStepUpLocked, "a used code is counted")
 
 	for name, store := range map[string]security.MFAStore{"none enrolled": &fakeMFAStore{}, "passkey only": &passkeyOnlyStore{}} {
 		host := &stepUpHost{}

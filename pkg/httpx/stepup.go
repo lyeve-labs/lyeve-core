@@ -51,6 +51,8 @@ func ConfirmStepUp(w http.ResponseWriter, r *http.Request, host core.Host, mfaCo
 		return true
 	case errors.Is(err, core.ErrStepUpRequired):
 		Error(w, http.StatusForbidden, "password is required to confirm this change.")
+	case errors.Is(err, core.ErrStepUpReplayed):
+		Error(w, http.StatusForbidden, "This MFA code was already used. Wait for the next one.")
 	case errors.Is(err, core.ErrStepUpRefused) && factor == core.StepUpCode:
 		Error(w, http.StatusForbidden, "The MFA code is not valid.")
 	case errors.Is(err, core.ErrStepUpRefused):
