@@ -527,6 +527,7 @@ func TestApplySave_TellsTheOthersWhenItsOwnReadFails(t *testing.T) {
 func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 	t.Setenv("RATE_LIMIT_RPS", "777")
 	t.Setenv("KMS_REGION", "eu-west-1")
+	t.Setenv("STORAGE_S3_BUCKET", "media")
 	t.Setenv("EVENT_BUS", "nats")
 	t.Setenv(config.OverridableEnvKey, "KMS_REGION,EVENT_BUS")
 	withResolver(t, map[string]config.FileValue{
@@ -534,7 +535,7 @@ func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 		"LOG_LEVEL":    {Value: "info", Overridable: true, Origin: "lyeve.yaml:34"},
 		"KMS_ENDPOINT": {Value: "https://kms.example", Overridable: true, Origin: "lyeve.yaml:35"},
 	})
-	for _, key := range []string{"RATE_LIMIT_RPS", "KMS_REGION", "DATABASE_MAX_CONNECTIONS", "POOL_TENANT_SIZES", "EVENT_BUS"} {
+	for _, key := range []string{"RATE_LIMIT_RPS", "KMS_REGION", "STORAGE_S3_BUCKET", "DATABASE_MAX_CONNECTIONS", "POOL_TENANT_SIZES", "EVENT_BUS"} {
 		config.ActiveResolver().Get(key)
 	}
 
@@ -555,6 +556,7 @@ func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 	assert.Equal(t, "file", got["CORS_MAX_AGE"])
 	assert.Equal(t, "operator", got["KMS_ENDPOINT"], "the tag cannot open it")
 	assert.Equal(t, "operator", got["KMS_REGION"], "LYEVE_OVERRIDABLE cannot open it")
+	assert.Equal(t, "operator", got["STORAGE_S3_BUCKET"], "a variable holds it, and naming it would not open it")
 	assert.Equal(t, "boot", got["DATABASE_MAX_CONNECTIONS"])
 	assert.Equal(t, "env_only", got["POOL_TENANT_SIZES"])
 	assert.Nil(t, got["LOG_LEVEL"])
