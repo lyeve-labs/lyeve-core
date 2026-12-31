@@ -82,6 +82,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An engine whose storage directory cannot be created logs the path and starts with no local storage, so a plugin that needs one answers that it has none. Before, the first read or write of a file panicked and nothing in the log named the directory.
 - A response that a handler cuts part way, such as an export or a masked answer that fails after its first bytes, leaves one line in the access log and counts in `lyeve_requests_total` and `lyeve_request_duration_seconds`. Before, it left neither. The line carries `"aborted": true`, because the status of such a response is often 200.
 - The engine's own local storage answers a key that holds a null byte, or a name longer than the disk allows, with an error that wraps `core.ErrValidation`. Before, a write or a read of one read as a disk that is down, and a caller tried it again. A delete of a name that is too long succeeds, because no such file can exist.
+- `PUT /api/admin/config` refuses a setting the engine reads from the environment alone, such as the `POOL_*`, `HEALTH_*` and `COMPRESS_*` variables or `JWT_ALG`, and the reason says so. Before, the save was accepted and changed nothing. A value stored for one earlier is still ignored, and the boot log names it.
+- A save of an operator-only setting that an environment variable sets, such as `STORAGE_S3_BUCKET`, is refused with the reason that only the operator sets it. Before, the reason said to name it in `LYEVE_OVERRIDABLE`, which does not open such a setting.
 
 ### Security
 

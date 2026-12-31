@@ -38,10 +38,10 @@ func loadPluginConfigOverlay(ctx context.Context, store config.AdminConfigStore,
 		logger.Warn("settings suppressed by empty environment variables", "keys", blanked)
 	}
 	// Operator-only settings stored through the admin API are ignored, and so
-	// are the ones the engine read before this layer loaded. Move them to the
-	// environment or the configuration file to keep them.
+	// are the ones the engine read before this layer loaded or reads from the
+	// environment alone. The environment sets every one of them.
 	if ignored := resolver.IgnoredAdminKeys(); len(ignored) > 0 {
-		logger.Error("settings stored through the admin API are ignored, because only the environment or the configuration file can set them - move them there",
+		logger.Error("settings stored through the admin API are ignored, because only the deployment can set them - move them to the environment",
 			"keys", ignored)
 	}
 
