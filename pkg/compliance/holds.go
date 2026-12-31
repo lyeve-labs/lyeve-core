@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -179,7 +180,11 @@ func deleteHolds(ctx context.Context, accountID string, ask func(context.Context
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrHoldCheckUnavailable, err)
 		}
-		holds = append(holds, found...)
+		for _, h := range found {
+			if !slices.Contains(holds, h) {
+				holds = append(holds, h)
+			}
+		}
 	}
 	return holds, nil
 }

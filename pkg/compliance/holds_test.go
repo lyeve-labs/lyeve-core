@@ -387,6 +387,9 @@ func TestCheckDeleteHolds_ALostDeadlockReachesTheCaller(t *testing.T) {
 				if !errors.Is(err, compliance.ErrHoldCheckUnavailable) || !sqlx.IsRetryableTxError(err) {
 					t.Fatalf("err = %v, want an unanswered check the caller can retry", err)
 				}
+				if name == "serialized write" && tx.asked != 1 {
+					t.Fatalf("%d statements went to a transaction that had ended, want none after the first", tx.asked-1)
+				}
 			})
 		}
 	}
