@@ -79,6 +79,16 @@ var ErrSubjectAddressesUnresolved = errors.New("the subject's addresses could no
 // the account stays locked until the erasure is repeated and finishes.
 var ErrSubjectLocked = errors.New("the subject is signed out and locked")
 
+// ErrErasureAwaitsHold is what an erasure returns when no eraser failed and it
+// still kept rows under an address, because a legal hold covers another
+// account that holds the address. The subject's account is not erased, and
+// nor is what the plugins resolve its addresses by: they are the only record
+// of which rows are left. The account stays signed out and locked, and a
+// repeat of the erasure after the hold ends reads its addresses again and
+// finishes. No copy of an address is kept for that, because by then it could
+// be somebody else's.
+var ErrErasureAwaitsHold = errors.New("the erasure waits for a legal hold on another account to end")
+
 var (
 	holdMu      sync.RWMutex
 	holdChecker HoldChecker

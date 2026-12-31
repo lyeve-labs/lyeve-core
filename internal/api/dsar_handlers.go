@@ -225,9 +225,12 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 // names each eraser that failed or never ran, and the account is among them:
 // the erasure signs the subject out and locks the account first, and
 // anonymizes it only once every other eraser has succeeded. Repeating the
-// request runs every eraser again and finishes the erasure. Complete is also
-// false when another account holds one of the subject's addresses: rows under
-// it are kept, because they cannot be told apart from that account's data.
+// request runs every eraser again and finishes the erasure. When a legal hold
+// covers another account that holds one of the subject's addresses, rows under
+// it are kept and the account is left the same way, and the repeat finishes
+// once that hold has ended. Complete is also false when another account of the
+// same tenant holds one of the addresses: rows under it are kept, because they
+// cannot be told apart from that account's data.
 //
 // Warnings says what an eraser left for a person to check, such as rows whose
 // owner it could not read, or that an earlier request may have kept some: the
@@ -350,8 +353,19 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		resp.Errors = []string{
 			"not finished: " + strings.Join(result.Failed, ", "),
 			"the account was not erased: it is signed out and locked until every other part has erased",
-			"repeat the request to finish the erasure",
 		}
+		switch {
+		case errors.Is(err, compliance.ErrErasureAwaitsHold):
+		case result.AwaitingHold > 0:
+			resp.Errors = append(resp.Errors, "repeat the request now to erase the part that failed")
+		default:
+			resp.Errors = append(resp.Errors, "repeat the request to finish the erasure")
+		}
+	}
+	if result.AwaitingHold > 0 {
+		// No address and no account is named here either.
+		resp.Errors = append(resp.Errors,
+			"some rows were kept because a legal hold covers another account's data; repeat the request once that hold has ended to finish the erasure")
 	}
 	if result.Shared > 0 {
 		// The answer names no address and no account, as the log names none:

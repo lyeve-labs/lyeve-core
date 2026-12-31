@@ -1017,7 +1017,7 @@ body (json, newline):
                       "type": "boolean"
                     },
                     "errors": {
-                      "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it",
+                      "description": "What is unfinished, that the account was not erased, and when repeating the request finishes it",
                       "items": {
                         "type": "string"
                       },
@@ -1073,7 +1073,7 @@ body (json, newline):
                       "type": "boolean"
                     },
                     "errors": {
-                      "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it",
+                      "description": "What is unfinished, that the account was not erased, and when repeating the request finishes it",
                       "items": {
                         "type": "string"
                       },
@@ -1117,7 +1117,7 @@ body (json, newline):
                 }
               }
             },
-            "description": "Partly erased: either the account was not erased, failed names the owners left, and repeating the request finishes it, or some rows were kept because they cannot be told apart from another account's data"
+            "description": "Partly erased. Either the account was not erased: failed names the owners left, and repeating the request finishes it, once the hold has ended when a legal hold on another account keeps rows. Or some rows were kept because they cannot be told apart from another account's data"
           },
           "400": {
             "description": "Bad request"
