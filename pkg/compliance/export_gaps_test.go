@@ -95,13 +95,6 @@ func TestSubjectExports_SayThatASharedAddressWasLeftOut(t *testing.T) {
 			"every tenant": func() (*compliance.SubjectExportResult, error) {
 				return compliance.RunSubjectExportAcrossTenants(ctx, subject.String(), []string{"acme", "globex"}, nil)
 			},
-			"chosen sections": func() (*compliance.SubjectExportResult, error) {
-				res, err := compliance.RunSubjectExportSections(ctx, subject.String(), []string{compliance.EngineExportSection})
-				if err != nil {
-					return nil, err
-				}
-				return res.SubjectExportResult, nil
-			},
 		}
 		for name, export := range exports {
 			res, err := export()
@@ -111,8 +104,11 @@ func TestSubjectExports_SayThatASharedAddressWasLeftOut(t *testing.T) {
 			assert.NotContains(t, res.Errors[0].Error, "@", name)
 			assert.NotContains(t, res.Errors[0].Error, other.String(), name)
 		}
+		own, err := compliance.RunSubjectExportSections(ctx, subject.String(), []string{compliance.EngineExportSection})
+		require.NoError(t, err)
+		assert.False(t, own.Incomplete, "a person's own export tells them of the other account: %v", own.Errors)
 
-		_, err := host.Querier(ctx).Exec(ctx, `UPDATE sys_users SET provider_email = NULL WHERE id = $1`, other)
+		_, err = host.Querier(ctx).Exec(ctx, `UPDATE sys_users SET provider_email = NULL WHERE id = $1`, other)
 		require.NoError(t, err)
 		for name, export := range exports {
 			res, err := export()

@@ -11,9 +11,9 @@ import (
 )
 
 // exportGaps returns an error entry for each part of the subject's data that
-// this export cannot list although no exporter failed, and that the erasure
-// of the same request reaches or reports. It runs once per bundle, because
-// neither answer depends on the tenant.
+// a super admin's export knows it did not list although no exporter failed.
+// It runs once per bundle, because neither answer depends on the tenant. It
+// knows nothing of a running plugin that registers no exporter.
 //
 // A shared address is told without the address and without the account that
 // holds it too: either would tell the reader about somebody else.
@@ -73,6 +73,7 @@ func (e *DeclaredEraser) holdsRows(ctx context.Context) (bool, error) {
 		if e.host.Dialect() == "mssql" {
 			query = `SELECT TOP (1) 1 FROM ` + table
 		}
+		// lyeve:cross-tenant the tables of a declared erasure, asks only whether any row is left, because the set does not say which column holds the tenant
 		found, err := e.anyRow(ctx, query)
 		if found || err != nil {
 			return found, err
@@ -98,7 +99,8 @@ type subjectTenantsKey struct{}
 
 // unreadTenants returns the home tenants of the subject's accounts that read
 // does not name. An erasure reaches the subject's rows there, so an export
-// that did not read them is short.
+// that did not read them is short. Rows a person left in a tenant they only
+// visited are not known here, because nothing records the visit.
 func unreadTenants(ctx context.Context, read []string) []string {
 	homes, _ := ctx.Value(subjectTenantsKey{}).([]string)
 	var unread []string

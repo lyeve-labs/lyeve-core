@@ -229,7 +229,9 @@ func RunSubjectExportSections(ctx context.Context, identifier string, sections [
 			Error: "some data is held by an exporter that answers for no section, so no export of chosen sections reaches it",
 		})
 	}
-	per.Errors = append(per.Errors, exportGaps(ctx)...)
+	// A shared address stays out of what the person is told, because it says
+	// that somebody else holds it.
+	per.Errors = append(per.Errors, stoppedPluginGaps(ctx)...)
 	result := &SubjectExportResult{
 		Identifier: identifier,
 		Plugins:    per.Plugins,

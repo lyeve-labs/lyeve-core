@@ -201,7 +201,9 @@ type ExportError struct {
 //
 // It reads the tenant of ctx alone, and the erasure of the same identifier
 // reaches every tenant the subject has an account in. So the result names
-// each of those it did not read and is incomplete.
+// each of those it did not read and is incomplete. A person can also leave
+// rows in a tenant they only visited, which nothing records, and only
+// RunSubjectExportAcrossTenants finds those.
 func RunSubjectExport(ctx context.Context, identifier string) (*SubjectExportResult, error) {
 	identifier = canonicalSubject(identifier)
 	ctx, err := resolveExportAddresses(ctx, identifier)
