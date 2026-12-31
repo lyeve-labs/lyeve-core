@@ -209,6 +209,16 @@ func (c *configAdapter) String(key string) string {
 		// own tokens and reads the expiry directly gets the configured value.
 		// The value is seconds, as the key says.
 		return strconv.FormatInt(c.cfg.JWTExpirySecs, 10)
+	case "rate_limit_backend":
+		// The limit the engine enforces. The plugin that shares it across
+		// replicas has to count the same one, and a value from the resolver
+		// can differ: when one stored setting is invalid, the engine starts
+		// with none of them.
+		return c.cfg.RateLimitBackend
+	case "rate_limit_rps":
+		return strconv.FormatFloat(c.cfg.RateLimitRPS, 'f', -1, 64)
+	case "rate_limit_burst":
+		return strconv.Itoa(c.cfg.RateLimitBurst)
 	case "instance_id":
 
 		return c.cfg.InstanceID

@@ -3,6 +3,7 @@ package config
 import (
 	"reflect"
 	"sort"
+	"strings"
 )
 
 // Settings the engine reads at boot and their stored values.
@@ -78,7 +79,7 @@ var bootKeys = func() map[string]bool {
 // saved for it would do nothing at any start. JWT_ALG is here because the
 // signing reads the variable, while Load only checks that a value set for it is
 // one the engine knows. API_KEY_PEPPER can come from a plugin that holds
-// secrets too, and the last three are read by the Go runtime itself.
+// secrets too, and the three GO keys are read by the Go runtime itself.
 var envOnlyKeys = map[string]bool{
 	"POOL_MAX_CLIENT_CONN":        true,
 	"POOL_DEFAULT_POOL_SIZE":      true,
@@ -105,6 +106,32 @@ var envOnlyKeys = map[string]bool{
 	"GOMEMLIMIT":                  true,
 	"GOGC":                        true,
 	"GOMAXPROCS":                  true,
+
+	// A plugin is the only reader of these, and it reads the variable.
+	// SYNTHETIC_MONITORING_ALLOWED_TARGETS opens private networks to probes,
+	// so a saved value must never reach it.
+	"REALTIME_BACKEND":                     true,
+	"REALTIME_REDIS_URL":                   true,
+	"OAUTH_HEALTH_CHECK_TIMEOUT":           true,
+	"SYNTHETIC_MONITORING_HTTP_TIMEOUT":    true,
+	"SYNTHETIC_MONITORING_ALLOWED_TARGETS": true,
+	"SYNTHETIC_MONITORING_MAX_TREND_RANGE": true,
+
+	// Go's HTTP client and the Postgres driver look these up themselves.
+	"HTTP_PROXY":  true,
+	"HTTPS_PROXY": true,
+	"NO_PROXY":    true,
+	"PGPASSWORD":  true,
+}
+
+// readFromEnvOnly reports whether the only reader of a key reads the
+// environment. The AWS_ variables are the ones AWS documents for credentials,
+// profiles and endpoints, and a plugin looks them up as an AWS SDK does. The
+// OTEL_ variables are read by the OpenTelemetry exporters themselves, except
+// the endpoint and the TLS switch, which the engine resolves at boot.
+func readFromEnvOnly(name string) bool {
+	return envOnlyKeys[name] || strings.HasPrefix(name, "AWS_") ||
+		strings.HasPrefix(name, "OTEL_") && !bootKeys[name]
 }
 
 // ApplyStoredSettings reads the engine's settings again now that the stored

@@ -35,6 +35,7 @@ func TestConfigAdapter_String_ConcealedKeys(t *testing.T) {
 		"license_key":          "license_key",
 		"llm_api_key":          "llm_api_key",
 		"rate_limit_redis_url": "rate_limit_redis_url",
+		"realtime_redis_url":   "realtime_redis_url",
 	} {
 		t.Run("String_concealed_"+name, func(t *testing.T) {
 			assert.Equal(t, "", adapter.String(key), "String(%q) must not leak secrets", key)
@@ -74,6 +75,7 @@ func TestConfigAdapter_Strings_ConcealedKeys(t *testing.T) {
 		"license_key":          "license_key",
 		"llm_api_key":          "llm_api_key",
 		"rate_limit_redis_url": "rate_limit_redis_url",
+		"realtime_redis_url":   "realtime_redis_url",
 	} {
 		t.Run("Strings_concealed_"+name, func(t *testing.T) {
 			result := adapter.Strings(key)
@@ -134,4 +136,18 @@ func TestConfigAdapter_String_InstanceRegionIsTheOneTheEngineBootedWith(t *testi
 	assert.Equal(t, "eu-west-1", (&configAdapter{cfg: &config.Config{InstanceRegion: "eu-west-1"}}).String("instance_region"))
 	assert.Equal(t, "", (&configAdapter{cfg: &config.Config{}}).String("instance_region"),
 		"an engine that booted with no region names none")
+}
+
+// The engine enforces the limits it booted with, and the plugin that shares
+// them across replicas has to count the same ones, whatever a later save says.
+func TestConfigAdapter_AnswersTheRateLimitsTheEngineRunsOn(t *testing.T) {
+	r := config.NewResolver(nil)
+	r.SetAdminLayer(map[string]string{"RATE_LIMIT_BACKEND": "redis", "RATE_LIMIT_RPS": "33", "RATE_LIMIT_BURST": "44"})
+	prev := config.SetActiveResolver(r)
+	t.Cleanup(func() { config.SetActiveResolver(prev) })
+	adapter := &configAdapter{cfg: &config.Config{RateLimitBackend: "memory", RateLimitRPS: 2.5, RateLimitBurst: 5}}
+
+	assert.Equal(t, "memory", adapter.String("rate_limit_backend"))
+	assert.Equal(t, "2.5", adapter.String("rate_limit_rps"))
+	assert.Equal(t, "5", adapter.String("rate_limit_burst"))
 }
