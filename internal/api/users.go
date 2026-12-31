@@ -495,7 +495,8 @@ func respondIssuerAccount(w http.ResponseWriter, r *http.Request) {
 	httpx.ErrorReq(w, r, http.StatusConflict, "this account signs in through a trusted issuer and has no password")
 }
 
-// Delete removes a user.
+// Delete removes a user. An account under a legal hold is kept, as an erasure
+// keeps it.
 // DELETE /api/admin/users/{id}
 // Auth: super_admin.
 func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -521,6 +522,18 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respondStoreErrCode(w, r, httpx.StoreStatusFor(err), err, i18n.CodeDatabaseError)
+		return
+	}
+	// A hold can name the person by an address, and the account's record is
+	// what ties the address to what they wrote. With the record gone, the
+	// next prune would find no hold and delete what the hold keeps.
+	holds, err := compliance.CheckDeleteHolds(r.Context(), id.String())
+	if err != nil {
+		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeUserHoldsUnknown)
+		return
+	}
+	if len(holds) > 0 {
+		respondErrCode(w, r, http.StatusConflict, i18n.CodeUserHeld, nil)
 		return
 	}
 	if err := h.users.Delete(r.Context(), id); err != nil {

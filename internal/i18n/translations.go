@@ -157,6 +157,14 @@ var translations = map[Code]map[string]string{
 		"en": "The account cannot be enabled or deleted until its erasure is complete.",
 		"fr": "Le compte ne peut être ni réactivé ni supprimé avant la fin de son effacement.",
 	},
+	CodeUserHeld: {
+		"en": "The account is under a legal hold and cannot be deleted until the hold is released.",
+		"fr": "Le compte fait l'objet d'une conservation légale et ne peut pas être supprimé avant la levée de celle-ci.",
+	},
+	CodeUserHoldsUnknown: {
+		"en": "The legal hold status could not be read, so the account was not deleted. Try again.",
+		"fr": "L'état de conservation légale n'a pas pu être lu, le compte n'a donc pas été supprimé. Réessayez.",
+	},
 	CodePasskeysNotRemoved: {
 		"en": "The passkeys could not be removed, so the password was not changed. Try again.",
 		"fr": "Les clés d'accès n'ont pas pu être supprimées, le mot de passe n'a donc pas été modifié. Réessayez.",

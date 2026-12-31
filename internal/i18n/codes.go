@@ -60,6 +60,11 @@ const (
 	// CodeUserErasurePending refuses to enable or delete an account whose
 	// erasure has not finished.
 	CodeUserErasurePending Code = "USER_ERASURE_PENDING"
+	// CodeUserHeld refuses to delete an account a legal hold covers.
+	CodeUserHeld Code = "USER_HELD"
+	// CodeUserHoldsUnknown refuses to delete an account while nobody can say
+	// whether a legal hold covers it.
+	CodeUserHoldsUnknown Code = "USER_HOLDS_UNKNOWN"
 	// CodePasskeysNotRemoved refuses to set a password whose reset was to
 	// remove the account's passkeys and could not.
 	CodePasskeysNotRemoved Code = "PASSKEYS_NOT_REMOVED"
