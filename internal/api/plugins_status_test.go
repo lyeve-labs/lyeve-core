@@ -67,6 +67,12 @@ func TestPluginsStatus_CarriesTheManifestOnBothRouters(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c.h.ServeHTTP(rec, c.req)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "the report is the install's state now")
+
+			anonymous := httptest.NewRecorder()
+			c.h.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/api/admin/plugins/status", nil))
+			assert.Equal(t, http.StatusUnauthorized, anonymous.Code, "a caller without credentials")
 
 			var body struct {
 				Plugins []map[string]json.RawMessage `json:"plugins"`
