@@ -2,6 +2,7 @@ package compliance_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -143,4 +144,138 @@ func TestSubjectExports_SayThatASharedAddressWasLeftOut(t *testing.T) {
 			assert.False(t, res.Incomplete, "%s: %v", name, res.Errors)
 		}
 	})
+}
+
+// memberResolver is the account resolver of an install whose accounts are
+// members of further tenants. The engine reads those from a plugin's reader.
+type memberResolver struct {
+	compliance.SubjectAccountResolver
+	tenants map[string][]string
+	err     error
+	asked   *int
+}
+
+func (memberResolver) EraseSubject(context.Context, string) (int64, error) { return 0, nil }
+
+func (m memberResolver) SubjectMemberships(_ context.Context, accountID string) ([]string, error) {
+	if m.asked != nil {
+		*m.asked++
+	}
+	return m.tenants[accountID], m.err
+}
+
+// An account can act in a tenant it is not at home in, and leaves rows there.
+// The erasure reaches them, and an export of the home tenant read as complete.
+func TestSubjectExports_NameTheMembershipTenantsTheyDidNotRead(t *testing.T) {
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		ctx := context.Background()
+		acme := core.WithTenantID(ctx, "acme")
+		id := uuid.New()
+		address := "ida-" + id.String()[:8] + "@example.com"
+		_, err := host.Querier(ctx).Exec(ctx, `INSERT INTO sys_users (id, email, password_hash, tenant_id) VALUES ($1, $2, '', 'acme')`, id, address)
+		require.NoError(t, err)
+		accounts := plugintest.SubjectAccounts(host).(compliance.SubjectAccountResolver)
+		own := []string{compliance.EngineExportSection}
+
+		exports := map[string]func() (*compliance.SubjectExportResult, error){
+			"by id":      func() (*compliance.SubjectExportResult, error) { return compliance.RunSubjectExport(acme, id.String()) },
+			"by address": func() (*compliance.SubjectExportResult, error) { return compliance.RunSubjectExport(acme, address) },
+			"a sweep of one tenant": func() (*compliance.SubjectExportResult, error) {
+				return compliance.RunSubjectExportAcrossTenants(ctx, id.String(), []string{"acme"}, nil)
+			},
+			"the person's own": func() (*compliance.SubjectExportResult, error) {
+				res, err := compliance.RunSubjectExportSections(acme, id.String(), own)
+				if err != nil {
+					return nil, err
+				}
+				return res.SubjectExportResult, nil
+			},
+		}
+		register := func(t *testing.T, m memberResolver) {
+			t.Helper()
+			cleanExportRegistries(t)
+			m.SubjectAccountResolver = accounts
+			compliance.RegisterSubjectEraser(m)
+			compliance.RegisterSubjectExporterAs(compliance.EngineExportSection, &addressExporter{})
+		}
+
+		t.Run("a second tenant is named once", func(t *testing.T) {
+			// The home tenant and a repeated one in another case add nothing.
+			register(t, memberResolver{tenants: map[string][]string{id.String(): {"ACME", "globex", "Globex"}}})
+			for name, export := range exports {
+				res, err := export()
+				require.NoError(t, err, name)
+				assert.True(t, res.Incomplete, name)
+				require.Len(t, res.Errors, 1, name)
+				assert.Contains(t, res.Errors[0].Error, "member of a tenant this export did not read: globex", name)
+				assert.Equal(t, 2, res.Scope.Requested, name)
+				assert.Equal(t, 1, res.Scope.Covered, name)
+			}
+			res, err := compliance.RunSubjectExportAcrossTenants(ctx, id.String(), []string{"acme", "globex"}, nil)
+			require.NoError(t, err)
+			assert.False(t, res.Incomplete, "%v", res.Errors)
+		})
+
+		t.Run("no membership adds nothing", func(t *testing.T) {
+			register(t, memberResolver{})
+			for name, export := range exports {
+				res, err := export()
+				require.NoError(t, err, name)
+				assert.False(t, res.Incomplete, "%s: %v", name, res.Errors)
+			}
+		})
+
+		t.Run("a reader that fails is a gap", func(t *testing.T) {
+			register(t, memberResolver{err: errors.New("pq: relation is locked")})
+			for name, export := range exports {
+				res, err := export()
+				require.NoError(t, err, name)
+				assert.True(t, res.Incomplete, name)
+				assert.Contains(t, errorTexts(res), "could not be read", name)
+				assert.NotContains(t, errorTexts(res), "locked", "%s: driver text stays in the log", name)
+			}
+		})
+	})
+}
+
+// An erasure follows the account id into every tenant without knowing the
+// memberships, so a reader that is down must not reach it or its hold check.
+func TestRunSubjectErasure_NeverAsksForMemberships(t *testing.T) {
+	cleanExportRegistries(t)
+	// Without a checker the hold check answers before it resolves anybody.
+	holds := &holdsNobody{}
+	compliance.RegisterHoldChecker(holds)
+	t.Cleanup(compliance.ResetHoldChecker)
+	id := uuid.NewString()
+	asked := 0
+	compliance.RegisterSubjectEraser(memberResolver{
+		SubjectAccountResolver: fixedAccounts{{ID: id, Tenant: "acme", Addresses: []string{"lee@example.com"}}},
+		err:                    errors.New("store is down"),
+		asked:                  &asked,
+	})
+	_, err := compliance.RunSubjectErasure(context.Background(), id)
+	require.NoError(t, err)
+	_, err = compliance.CheckSubjectHolds(context.Background(), id)
+	require.NoError(t, err)
+	assert.Contains(t, holds.asked, "lee@example.com", "the hold check resolved the account")
+	assert.Zero(t, asked)
+
+	_, err = compliance.RunSubjectExport(core.WithTenantID(context.Background(), "acme"), id)
+	require.NoError(t, err)
+	assert.Equal(t, 1, asked, "an export asks once for each account")
+}
+
+// holdsNobody keeps the names it was asked about and holds none of them.
+type holdsNobody struct{ asked []string }
+
+func (h *holdsNobody) SubjectHolds(_ context.Context, identifier string) ([]compliance.HoldRef, error) {
+	h.asked = append(h.asked, identifier)
+	return nil, nil
+}
+
+// fixedAccounts resolves every identifier to the same accounts.
+type fixedAccounts []compliance.SubjectAccount
+
+func (f fixedAccounts) SubjectAccounts(context.Context, string) ([]compliance.SubjectAccount, error) {
+	return f, nil
 }

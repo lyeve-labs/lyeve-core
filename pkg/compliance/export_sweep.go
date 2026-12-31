@@ -32,9 +32,10 @@ type ExportScope struct {
 	Tenants []string `json:"tenants"`
 
 	// Requested is how many tenants the export had to cover: the ones it was
-	// asked for and each other one the subject has an account in. Covered is
-	// how many it reached. They differ when a tenant could not be scoped or
-	// was not asked for, which makes the bundle incomplete.
+	// asked for and each other one the subject has an account in or is a
+	// member of. Covered is how many it reached. They differ when a tenant
+	// could not be scoped or was not asked for, which makes the bundle
+	// incomplete.
 	Requested int `json:"tenants_requested"`
 	Covered   int `json:"tenants_covered"`
 }
