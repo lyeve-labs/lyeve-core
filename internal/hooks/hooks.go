@@ -40,6 +40,10 @@ const (
 	AfterDelete EventType = "after_delete"
 	// BeforeRequest fires at the start of every content handler, before the
 	// request body is decoded. Returning an error aborts with HTTP 403.
+	// It also fires, as a "list", for each other content type a read takes
+	// entries or values from. Returning an error there refuses a relation's
+	// entries with the same 403, leaves the type out of a populate, and makes a
+	// filter through it an unknown field.
 	BeforeRequest EventType = "before_request"
 	// AfterResponse fires after data is fetched and before it is serialized.
 	// Hooks may delete keys from Event.Data to implement field masking.

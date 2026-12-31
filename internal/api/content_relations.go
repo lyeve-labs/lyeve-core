@@ -18,7 +18,8 @@ import (
 // GET /api/v1/content/{schema}/{id}/relations/{field}
 //
 // The items belong to the field's target schema, so the caller needs read on
-// both, and the target's field mask applies to what is returned. The field
+// both, the target answers as its own list does when it is not served, and its
+// field mask applies to what is returned. The field
 // itself belongs to the source schema, so a field the source's mask hides
 // answers 403: the items say which records the hidden field links to.
 func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +65,9 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	f, err := h.relationField(r, schemaName, fieldName)
 	if err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid relation field")
+		return
+	}
+	if core.TableName(f.RelationTo) != core.TableName(schemaName) && !h.runBeforeRequest(w, r, f.RelationTo, "list") {
 		return
 	}
 	related, ok := h.checkPermission(w, r, f.RelationTo, "read")
