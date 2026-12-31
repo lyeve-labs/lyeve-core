@@ -3,6 +3,7 @@ package middleware
 import (
 	"net"
 	"net/http"
+	"strings"
 )
 
 // StripUntrustedProxyHeaders strips proxy-set headers when the peer is not
@@ -29,7 +30,8 @@ func StripUntrustedProxyHeaders(trustedCIDRs []*net.IPNet) func(http.Handler) ht
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !unconditional {
-				peer := peerIP(r.RemoteAddr)
+				// A range cannot name the zone of a link-local peer.
+				peer, _, _ := strings.Cut(peerIP(r.RemoteAddr), "%")
 				for _, cidr := range trustedCIDRs {
 					if parsed := net.ParseIP(peer); parsed != nil && cidr.Contains(parsed) {
 						// Peer is trusted: leave proxy headers intact.

@@ -73,6 +73,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On MySQL, a date field sent a time with a zone offset, such as `2026-12-14T01:00:00+02:00`, stores the day as written, as it does on PostgreSQL and SQL Server. Before, it stored the day in UTC, which near midnight is the day before or after. A date stored that way stays as it is.
 - `plugintest.DropColumn` works on MySQL for a column in an index whose name starts with `sys_`. Before, the test failed with a syntax error.
 - The request limits count a link-local IPv6 address by its /64 like any other. Each such address carries the name of the network link it arrived on and was counted on its own, so a host on the engine's own link could start a fresh allowance from every address it picked.
+- A client or a proxy that connects from a link-local IPv6 address, such as `fe80::1%eth0`, is matched against `IP_ALLOWLIST`, `TRUSTED_PROXIES`, an admin token's `allowed_ips` and an incoming webhook's `allowed_ips` by the address without its zone. Before, no range matched an address that carried a zone, so a listed client was refused with 403 and a trusted proxy was not trusted, and every request the console signed for a browser on such an address answered 401. An entry such as `fe80::1` or `fe80::/10` now matches on every network interface. `TRUSTED_PROXIES` takes ranges only, so one address is written there as `fe80::1/128`. A range there lets each host it matches name the client address in `X-Forwarded-For`, so remove a link-local one unless a proxy connects that way.
+
+### Security
+
+- The answer to `POST /api/admin/gdpr/export`, `/erase` and `/subject-digests` is no longer kept for an `Idempotency-Key`, with an idempotency plugin that reads the engine's mark. Before, the export a super admin asked for with a key was stored under the tenant they worked in, also when the person belonged to another one, and an admin of that tenant could read it at `GET /api/admin/idempotency/{key}`. A retry of a request that succeeded now answers 409, so finishing an erasure that answered 207 needs a new key. The routes under `/api/v1/gdpr/` are marked too. An answer stored in Redis before the upgrade stays readable until it expires, after 24 hours by default, or until its key is deleted.
+- The engine hands the bodies of the same routes to no request capture plugin. The LyEve request capture plugin already stored none of these calls.
 
 ## [0.70.0] - 2026-12-28
 

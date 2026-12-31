@@ -35,6 +35,18 @@ func TestStripUntrustedProxyHeaders(t *testing.T) {
 		assert.Equal(t, "ja4=abc123", rec.Header().Get("X-Tls-Fingerprint-Received"))
 	})
 
+	t.Run("trusted peer over link-local passes header through", func(t *testing.T) {
+		_, linkLocal, _ := net.ParseCIDR("fe80::/64")
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "[fe80::1%eth0]:8080"
+		req.Header.Set("X-TLS-Fingerprint", "ja4=abc123")
+
+		rec := httptest.NewRecorder()
+		StripUntrustedProxyHeaders([]*net.IPNet{linkLocal})(echo).ServeHTTP(rec, req)
+
+		assert.Equal(t, "ja4=abc123", rec.Header().Get("X-Tls-Fingerprint-Received"))
+	})
+
 	t.Run("untrusted peer strips header", func(t *testing.T) {
 		mw := StripUntrustedProxyHeaders([]*net.IPNet{trusted10})
 		req := httptest.NewRequest(http.MethodGet, "/", nil)

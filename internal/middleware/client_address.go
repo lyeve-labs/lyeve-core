@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -77,8 +78,9 @@ func ConsoleHostSignature(key []byte, unixTime, requestSignature, host string) s
 }
 
 // ClientAddress sets r.RemoteAddr to the address of the caller the engine is
-// serving. It must run after StripUntrustedProxyHeaders and before anything
-// that keys on an address.
+// serving, without the zone a link-local address arrives with. It must run
+// after StripUntrustedProxyHeaders and before anything that keys on an
+// address.
 //
 // Two sources can name a caller other than the socket peer:
 //
@@ -144,11 +146,11 @@ func clientAddress(trustedCIDRs []*net.IPNet, consoleKeys [][]byte, now func() t
 				if host != "" && validConsoleHost(host) {
 					r = r.WithContext(core.WithRequestHost(r.Context(), strings.ToLower(host)))
 				}
-			} else if len(trustedCIDRs) > 0 {
+			} else {
 				resolved = reqparse.ClientIPTrusted(r, trustedCIDRs)
 			}
 
-			if resolved != "" && resolved != peerIP(r.RemoteAddr) {
+			if resolved != peerIP(r.RemoteAddr) {
 				r.RemoteAddr = net.JoinHostPort(resolved, "0")
 			}
 			r.Header.Del("X-Forwarded-For")
@@ -160,11 +162,12 @@ func clientAddress(trustedCIDRs []*net.IPNet, consoleKeys [][]byte, now func() t
 }
 
 // verifyConsoleSignature returns the client address in its canonical form, so
-// ::ffff:a.b.c.d and a.b.c.d share one limiter bucket, and the key that
+// ::ffff:a.b.c.d and a.b.c.d share one limiter bucket, without the zone a
+// browser on the console's own link arrives with, and the key that
 // signed it, or the reason the signature was refused.
 func verifyConsoleSignature(keys [][]byte, now time.Time, r *http.Request, client, stamp, sig string) (string, []byte, string) {
-	ip := net.ParseIP(client)
-	if ip == nil {
+	ip, err := netip.ParseAddr(client)
+	if err != nil {
 		return "", nil, "client address does not parse"
 	}
 	secs, err := strconv.ParseInt(stamp, 10, 64)
@@ -178,7 +181,7 @@ func verifyConsoleSignature(keys [][]byte, now time.Time, r *http.Request, clien
 	for _, key := range keys {
 		want := ConsoleSignature(key, stamp, r.Method, r.URL.Path, r.URL.RawQuery, client, r.Header.Get("Authorization"))
 		if hmac.Equal([]byte(want), []byte(sig)) {
-			return ip.String(), key, ""
+			return ip.Unmap().WithZone("").String(), key, ""
 		}
 	}
 	return "", nil, "signature does not match"
