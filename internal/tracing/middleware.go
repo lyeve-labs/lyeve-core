@@ -67,36 +67,44 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 			ww := &tracingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 			r = r.WithContext(ctx)
 
-			next.ServeHTTP(ww, r)
-
-			// Enrich span with attributes available after handler chain runs.
-			attrs := []attribute.KeyValue{
-				attribute.Int("http.response.status_code", ww.statusCode),
-			}
-			// Tenant ID: use raw context key to avoid importing core
-			// (which creates an import cycle through config -> db -> tracing).
-			if tenantID := tenantIDFromCtx(r.Context()); tenantID != "" {
-				attrs = append(attrs, attribute.String("tenant.id", tenantID))
-			}
-			// HTTP route pattern: set by chi after handler matching.
-			if rctx := chi.RouteContext(r.Context()); rctx != nil {
-				if route := rctx.RoutePattern(); route != "" {
-					attrs = append(attrs, attribute.String("http.route", route))
-					span.SetName(methodName + " " + route)
+			// Enriched in a deferred call, because a handler that cuts its
+			// response panics with http.ErrAbortHandler and never returns here.
+			returned := false
+			defer func() {
+				attrs := []attribute.KeyValue{
+					attribute.Int("http.response.status_code", ww.statusCode),
 				}
-			}
-			span.SetAttributes(attrs...)
-			if ww.statusCode >= 400 {
-				span.SetStatus(codes.Error, http.StatusText(ww.statusCode))
-			}
+				// Tenant ID: use raw context key to avoid importing core
+				// (which creates an import cycle through config -> db -> tracing).
+				if tenantID := tenantIDFromCtx(r.Context()); tenantID != "" {
+					attrs = append(attrs, attribute.String("tenant.id", tenantID))
+				}
+				// HTTP route pattern: set by chi after handler matching.
+				if rctx := chi.RouteContext(r.Context()); rctx != nil {
+					if route := rctx.RoutePattern(); route != "" {
+						attrs = append(attrs, attribute.String("http.route", route))
+						span.SetName(methodName + " " + route)
+					}
+				}
+				span.SetAttributes(attrs...)
+				if ww.statusCode >= 400 {
+					span.SetStatus(codes.Error, http.StatusText(ww.statusCode))
+				}
+				if !returned {
+					span.SetStatus(codes.Error, "response cut")
+				}
 
-			slog.Debug("http span",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"status", ww.statusCode,
-				"trace_id", span.SpanContext().TraceID().String(),
-				"span_id", span.SpanContext().SpanID().String(),
-			)
+				slog.Debug("http span",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", ww.statusCode,
+					"trace_id", span.SpanContext().TraceID().String(),
+					"span_id", span.SpanContext().SpanID().String(),
+				)
+			}()
+
+			next.ServeHTTP(ww, r)
+			returned = true
 		})
 	}
 }

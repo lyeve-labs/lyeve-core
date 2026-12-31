@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/lyeve-labs/lyeve-core/internal/logstream"
 )
@@ -148,4 +149,31 @@ func TestHTTPMiddleware_SpansDoNotKeepTheRequest(t *testing.T) {
 			assert.LessOrEqual(t, grown, uint64(16<<20), "the spans keep the requests")
 		})
 	}
+}
+
+// A handler that cuts its response never returns, and its span still names the
+// route and carries the status it sent. It counts as failed, because a cut
+// response often has the status 200.
+func TestHTTPMiddleware_SpanOfACutResponseNamesTheRoute(t *testing.T) {
+	exp, tp := testTraceProvider()
+	defer tp.Shutdown(context.Background())
+	defer resetTracing()
+
+	r := chi.NewRouter()
+	r.Use(HTTPMiddleware("test-service"))
+	r.Get("/items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		panic(http.ErrAbortHandler)
+	})
+	require.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items/42", nil))
+	})
+
+	spans := exp.GetSpans()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "GET /items/{id}", spans[0].Name)
+	attrs := spanAttrs(spans[0])
+	assert.Equal(t, "/items/{id}", attrs["http.route"])
+	assert.Equal(t, "200", attrs["http.response.status_code"])
+	assert.Equal(t, codes.Error, spans[0].Status.Code)
 }
