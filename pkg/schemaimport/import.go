@@ -51,9 +51,24 @@ type Plan struct {
 	// created, which are applied twice: once to create the table, and again once
 	// every table exists to add the constraints the first pass had to leave out.
 	// A schema whose own table and every table it references exist is applied
-	// whole, so an import that stops halfway never leaves one without the
-	// relations it had.
+	// whole. Plan.FirstPass answers what the first of the two applies stores.
 	SecondPass []string `json:"second_pass,omitempty"`
+}
+
+// FirstPass returns the definition a schema named in SecondPass is applied with
+// the first time. A schema the plan creates leaves out every relation to
+// another schema, as FirstPass does. One that is stored already leaves out only
+// its relations to schemas the plan creates, so it keeps the ones it has when
+// the import stops before the second pass.
+func (p Plan) FirstPass(s domain.Schema) domain.Schema {
+	created := make(map[string]bool, len(p.Schemas))
+	for _, item := range p.Schemas {
+		created[item.Name] = item.Action == ActionCreate
+	}
+	if created[s.Name] {
+		return FirstPass(s)
+	}
+	return withoutRelations(s, func(target string) bool { return created[target] })
 }
 
 // Blocked reports the schemas whose dependencies cannot be satisfied. An import
@@ -261,7 +276,7 @@ func ApplyBundle(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 			return nil
 		}
 		if !full {
-			s = FirstPass(s)
+			s = plan.FirstPass(s)
 		}
 		definition, err := json.Marshal(s)
 		if err != nil {

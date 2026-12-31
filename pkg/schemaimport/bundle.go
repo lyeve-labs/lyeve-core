@@ -161,11 +161,17 @@ func Dependencies(s domain.Schema) []string {
 // An index over a relation that is left out is left out with it, because it
 // would name a field the definition no longer has. The second pass adds it.
 func FirstPass(s domain.Schema) domain.Schema {
+	return withoutRelations(s, func(string) bool { return true })
+}
+
+// withoutRelations returns s without its relations to the other schemas leave
+// reports, and without the indexes over them.
+func withoutRelations(s domain.Schema, leave func(target string) bool) domain.Schema {
 	out := s
 	out.Fields = make([]domain.SchemaField, 0, len(s.Fields))
 	removed := map[string]struct{}{}
 	for _, f := range s.Fields {
-		if f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name {
+		if f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name && leave(f.RelationTo) {
 			removed[f.Name] = struct{}{}
 			continue
 		}

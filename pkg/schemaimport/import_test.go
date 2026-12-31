@@ -283,13 +283,21 @@ func TestApplyBundle_AppliesAStoredCycleWhole(t *testing.T) {
 	assert.Len(t, eng.defs[0].Fields, 1, "the import stopped with a type left without its relation")
 
 	// A type that joins the cycle has no table yet, so it and the one that
-	// references it take two passes.
+	// references it take two passes. The stored one leaves out the relation to
+	// the new type alone, so it keeps the one it has if the import stops there.
 	eng.failOn = ""
+	eng.applied, eng.defs = nil, nil
 	b = cycle(domain.Schema{Name: "c", Fields: []domain.SchemaField{relationField("a", "a", domain.RelBelongsTo)}})
 	b.Schemas[0].Fields = append(b.Schemas[0].Fields, relationField("c", "c", domain.RelBelongsTo))
 	plan, err = ApplyBundle(context.Background(), eng, b)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"a", "c"}, plan.SecondPass)
+	at := slices.Index(eng.applied, "a")
+	require.GreaterOrEqual(t, at, 0)
+	assert.Equal(t, []domain.SchemaField{relationField("b", "b", domain.RelBelongsTo)}, eng.defs[at].Fields)
+	var stored domain.Schema
+	require.NoError(t, json.Unmarshal(eng.stored["a"], &stored))
+	assert.Len(t, stored.Fields, 2, "the second pass adds the relation to the new type")
 }
 
 func TestApplyBundle_ReportsTheSchemaThatFailed(t *testing.T) {
