@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
@@ -46,10 +47,28 @@ type PlannedSchema struct {
 type Plan struct {
 	Schemas []PlannedSchema `json:"schemas"`
 
-	// SecondPass names schemas caught in a reference cycle, which are applied
-	// twice: once to create the table, and again once every table exists to add
-	// the constraints the first pass had to leave out.
+	// SecondPass names schemas in a reference cycle with a table still to be
+	// created, which are applied twice: once to create the table, and again once
+	// every table exists to add the constraints the first pass had to leave out.
+	// A schema whose own table and every table it references exist is applied
+	// whole. Plan.FirstPass answers what the first of the two applies stores.
 	SecondPass []string `json:"second_pass,omitempty"`
+}
+
+// FirstPass returns the definition a schema named in SecondPass is applied with
+// the first time. A schema the plan creates leaves out every relation to
+// another schema, as FirstPass does. One that is stored already leaves out only
+// its relations to schemas the plan creates, so it keeps the ones it has when
+// the import stops before the second pass.
+func (p Plan) FirstPass(s domain.Schema) domain.Schema {
+	created := make(map[string]bool, len(p.Schemas))
+	for _, item := range p.Schemas {
+		created[item.Name] = item.Action == ActionCreate
+	}
+	if created[s.Name] {
+		return FirstPass(s)
+	}
+	return withoutRelations(s, func(target string) bool { return created[target] })
 }
 
 // Blocked reports the schemas whose dependencies cannot be satisfied. An import
@@ -94,6 +113,18 @@ type Normalizer interface {
 	NormalizeDefinition(ctx context.Context, name string, definition json.RawMessage) (json.RawMessage, error)
 }
 
+// BundleChecker is an Engine that can refuse what the schemas of an import
+// make together, which a preview of each one alone cannot see. An import asks
+// it once every schema it would create or change has passed its own preview,
+// and before any is applied. It does not ask about an import with a missing
+// dependency. definitions holds those schemas by name.
+//
+// It answers the name of the schema it refuses and a reason that wraps
+// core.ErrValidation. Any other error fails the plan.
+type BundleChecker interface {
+	CheckBundle(ctx context.Context, definitions map[string]json.RawMessage) (refused string, err error)
+}
+
 // InvalidSchemaError is an import the schema engine refused because one of
 // its definitions is invalid. Err is the engine's refusal, which names the
 // field it could not accept.
@@ -124,8 +155,9 @@ func (e *InvalidSchemaError) SchemaName() string { return e.Name }
 // the destructive ones before they run rather than after.
 //
 // Every schema the import would create or change is previewed through the
-// engine, which validates it. A schema the engine refuses as invalid fails the
-// plan with an *InvalidSchemaError.
+// engine, which validates it, and an engine that is a BundleChecker then reads
+// them together. A schema the engine refuses as invalid fails the plan with an
+// *InvalidSchemaError.
 func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 	if eng == nil {
 		return Plan{}, errors.New("no schema engine")
@@ -141,7 +173,15 @@ func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 		inBundle[s.Name] = struct{}{}
 	}
 
-	plan := Plan{Schemas: make([]PlannedSchema, 0, len(ordered)), SecondPass: cyclic}
+	plan := Plan{Schemas: make([]PlannedSchema, 0, len(ordered))}
+	for _, name := range cyclic {
+		i := slices.IndexFunc(b.Schemas, func(s domain.Schema) bool { return s.Name == name })
+		tables := append(Dependencies(b.Schemas[i]), name)
+		if slices.ContainsFunc(tables, func(t string) bool { _, ok := existing[t]; return !ok }) {
+			plan.SecondPass = append(plan.SecondPass, name)
+		}
+	}
+	previewed := map[string]json.RawMessage{}
 	for _, s := range ordered {
 		item := PlannedSchema{Name: s.Name, Dependencies: Dependencies(s)}
 		for _, dep := range item.Dependencies {
@@ -188,8 +228,21 @@ func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 			for _, st := range stmts {
 				item.DDL = append(item.DDL, st.SQL)
 			}
+			previewed[s.Name] = definition
 		}
 		plan.Schemas = append(plan.Schemas, item)
+	}
+
+	// A blocked import applies nothing, and the schemas it is blocked on were
+	// not previewed, so the engine would read the rest beside stale ones.
+	if c, ok := eng.(BundleChecker); ok && len(previewed) > 0 && len(plan.Blocked()) == 0 {
+		refused, err := c.CheckBundle(ctx, previewed)
+		if errors.Is(err, core.ErrValidation) {
+			return Plan{}, &InvalidSchemaError{Name: refused, Err: err}
+		}
+		if err != nil {
+			return Plan{}, fmt.Errorf("check the import: %w", err)
+		}
 	}
 	return plan, nil
 }
@@ -223,7 +276,7 @@ func ApplyBundle(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 			return nil
 		}
 		if !full {
-			s = FirstPass(s)
+			s = plan.FirstPass(s)
 		}
 		definition, err := json.Marshal(s)
 		if err != nil {

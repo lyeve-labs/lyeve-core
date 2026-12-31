@@ -150,7 +150,7 @@ func TestApplyBundle_UnchangedCycleIsNotAppliedAgain(t *testing.T) {
 	eng.applied = nil
 	plan, err := ApplyBundle(ctx, eng, cycle())
 	require.NoError(t, err)
-	require.NotEmpty(t, plan.SecondPass)
+	assert.Empty(t, plan.SecondPass, "every table exists")
 	assert.Zero(t, plan.Changes())
 	assert.Empty(t, eng.applied, "the second pass rewrote a content type the import left unchanged")
 }
