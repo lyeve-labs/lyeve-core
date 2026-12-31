@@ -43,6 +43,11 @@ type Conversion struct {
 
 	// Notes records approximations and omissions.
 	Notes []Note `json:"notes,omitempty"`
+
+	// sources holds the source name of each converted type, by its name here.
+	sources map[string]string
+	// clash is the first pair of source types that folded into one name.
+	clash error
 }
 
 func (c *Conversion) note(schema, field, format string, args ...any) {
@@ -81,6 +86,9 @@ func (c *Conversion) finish(source string) (*Conversion, error) {
 		return c.Notes[i].Message < c.Notes[j].Message
 	})
 
+	if c.clash != nil {
+		return nil, fmt.Errorf("%s: %w", source, c.clash)
+	}
 	if err := c.Bundle.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
@@ -173,6 +181,7 @@ func displayName(raw string) string {
 // builder accumulates one schema's fields while keeping names unique.
 type builder struct {
 	schema domain.Schema
+	source string
 	taken  map[string]bool
 	conv   *Conversion
 }
@@ -190,8 +199,9 @@ func newBuilder(conv *Conversion, rawName, display string) *builder {
 			WithCreatedAt: true,
 			WithUpdatedAt: true,
 		},
-		taken: map[string]bool{},
-		conv:  conv,
+		source: rawName,
+		taken:  map[string]bool{},
+		conv:   conv,
 	}
 }
 
@@ -211,7 +221,20 @@ func (b *builder) add(rawName string, f domain.SchemaField) string {
 	return name
 }
 
-func (b *builder) done() domain.Schema { return b.schema }
+// done returns the finished schema. Two source types can fold into one name,
+// which only the source names explain to whoever has to rename one.
+func (b *builder) done() domain.Schema {
+	name := b.schema.Name
+	other, taken := b.conv.sources[name]
+	if taken && other != b.source && b.conv.clash == nil {
+		b.conv.clash = fmt.Errorf("content types %q and %q both become %q, so rename one of them", other, b.source, name)
+	}
+	if b.conv.sources == nil {
+		b.conv.sources = map[string]string{}
+	}
+	b.conv.sources[name] = b.source
+	return b.schema
+}
 
 // sourceDefault decodes a source's default for a field that is not an
 // integer or a decimal, with numbers as float64.

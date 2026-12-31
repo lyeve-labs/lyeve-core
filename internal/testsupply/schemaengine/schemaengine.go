@@ -234,7 +234,7 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 			// keep nothing here, as the engine an install runs keeps nothing:
 			// they read the key of a belongs_to on their target.
 			switch f.RelationType {
-			case core.RelBelongsTo:
+			case core.RelBelongsTo, "":
 				// The column alone is not the relation. What happens to a row
 				// whose target is deleted is declared by the key, and the
 				// content store relies on the database to apply it, so a
