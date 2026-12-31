@@ -77,21 +77,26 @@ var ErrSchemaExists = fmt.Errorf("the tenant already holds a content type of tha
 type SchemaRenames interface {
 	// RenamedFrom lists the types of the tenant on ctx that were named origin
 	// before and have another name or table now, and those the tenant deleted
-	// under another name. A type renamed back to origin is not listed. The
-	// tenant can have given a deleted name to another type since, so a caller
-	// looks the name up before it takes what is kept there for the deleted
-	// type's. A ctx with no tenant is an error, never every tenant.
+	// under another name. A type that is still there is listed a second time,
+	// with no table, when all that is kept under its name is its own (see
+	// RenamedType). A type renamed back to origin is not listed, unless it
+	// brought along what is kept from another type. Origin is then listed with
+	// its own table, also once the type is deleted. The tenant can have given a
+	// deleted name to another type since, so a caller looks the name up before
+	// it takes a live entry there for the deleted type's. A ctx with no tenant
+	// is an error, never every tenant.
 	RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error)
 }
 
 // RenamedType is one type SchemaRenames answers. A caller reads rows from
 // Table and never derives it from Name, because a rename that stopped partway
-// leaves the old name on a table that has already moved. An empty Table names
-// a type that was deleted under Name: it has no rows, and only the copies a
-// plugin keeps under that name are left.
+// leaves the old name on a table that has already moved. An empty Table stands
+// for the copies a plugin keeps under Name from a type that was named origin and
+// is deleted. A name that one answer lists with its table alone can hold copies
+// kept from another deleted type, so nothing tells whose a kept copy there is.
 type RenamedType struct {
 	Name  string // the type's name now, or the name it was deleted under
-	Table string // its table now, or empty for a deleted type
+	Table string // its table now, or empty for the copies kept from deleted types
 }
 
 // SchemaValidationError is a single schema validation failure returned by
