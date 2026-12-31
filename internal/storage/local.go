@@ -2,11 +2,13 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -37,7 +39,7 @@ func (l *Local) Put(ctx context.Context, key, contentType string, r io.Reader) (
 		return nil, fmt.Errorf("storage/local put: %w", err)
 	}
 	if err = os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return nil, fmt.Errorf("storage/local put mkdir: %w", err)
+		return nil, fmt.Errorf("storage/local put mkdir: %w", refusedName(err))
 	}
 
 	// Defense-in-depth: resolve symlinks in the parent directory and verify
@@ -49,7 +51,7 @@ func (l *Local) Put(ctx context.Context, key, contentType string, r io.Reader) (
 
 	f, err := os.Create(dest) //nolint:gosec // path validated by checkWriteJail
 	if err != nil {
-		return nil, fmt.Errorf("storage/local put create: %w", err)
+		return nil, fmt.Errorf("storage/local put create: %w", refusedName(err))
 	}
 	n, err := io.Copy(f, r)
 	if err != nil {
@@ -84,7 +86,7 @@ func (l *Local) Get(ctx context.Context, key string) (io.ReadCloser, *core.Stora
 			}
 			return nil, nil, fmt.Errorf("storage/local get: key not found: %s: %w", key, core.ErrNotFound)
 		}
-		return nil, nil, fmt.Errorf("storage/local get: %w", err)
+		return nil, nil, fmt.Errorf("storage/local get: %w", refusedName(err))
 	}
 	info, err := f.Stat()
 	if err != nil {
@@ -95,14 +97,15 @@ func (l *Local) Get(ctx context.Context, key string) (io.ReadCloser, *core.Stora
 	return f, obj, nil
 }
 
-// Delete removes the object at key. Returns nil when the key does not exist.
+// Delete removes the object at key. Returns nil when the key does not exist,
+// which a name too long for the disk never did.
 func (l *Local) Delete(ctx context.Context, key string) error {
 	absKey, err := l.abs(key)
 	if err != nil {
 		return fmt.Errorf("storage/local delete: %w", err)
 	}
 	err = os.Remove(absKey)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENAMETOOLONG) {
 		return nil
 	}
 	return err
@@ -152,7 +155,20 @@ func (l *Local) List(ctx context.Context, prefix string, limit int) ([]*core.Sto
 }
 
 func (l *Local) abs(key string) (string, error) {
+	if strings.ContainsRune(key, 0) {
+		return "", fmt.Errorf("%w: a key cannot hold a null byte", core.ErrValidation)
+	}
 	return core.SafeJoin(l.RootPath, key)
+}
+
+// refusedName turns the failure of a name longer than the disk allows into one
+// the caller has to fix, and returns any other as it is. The path is left out,
+// because it can end inside the key.
+func refusedName(err error) error {
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return fmt.Errorf("%w: a name in the key is too long for the disk: %w", core.ErrValidation, syscall.ENAMETOOLONG)
+	}
+	return err
 }
 
 // checkWriteJail resolves all symlinks in the path leading to the file,
@@ -172,7 +188,7 @@ func (l *Local) checkWriteJail(target string) error {
 			}
 			resolved = filepath.Join(resolvedDir, base)
 		} else {
-			return fmt.Errorf("path resolution failed: %w", err)
+			return fmt.Errorf("path resolution failed: %w", refusedName(err))
 		}
 	}
 	// Normalize separators for prefix check.
