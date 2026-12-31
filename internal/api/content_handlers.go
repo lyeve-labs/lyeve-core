@@ -455,8 +455,8 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "items must not be empty")
 		return
 	}
-	if len(body.Items) > 500 {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "bulk insert limited to 500 items per request")
+	if len(body.Items) > bulkCreateMaxItems {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf("bulk insert limited to %d items per request", bulkCreateMaxItems))
 		return
 	}
 	if scErr != nil {
@@ -1045,6 +1045,10 @@ const (
 	contentListMaxLimit     = 200
 	contentListDefaultLimit = 25
 )
+
+// bulkCreateMaxItems bounds the entries of one bulk create. The OpenAPI
+// document reads it too.
+const bulkCreateMaxItems = 500
 
 // clampLimit enforces safe bounds on a parsed limit query parameter. A limit
 // below min is clamped to min, and one above max is clamped to max.
