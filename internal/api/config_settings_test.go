@@ -519,3 +519,47 @@ func TestApplySave_TellsTheOthersWhenItsOwnReadFails(t *testing.T) {
 	assert.Equal(t, []string{" false"}, rec.told)
 	assert.Empty(t, rec.values, "a plugin reloaded although no new value was installed")
 }
+
+// The console tells an operator how to set a key it cannot edit. The layer
+// that holds the key does not say it: an operator-only key in the file stays
+// closed whatever tag it carries, and a boot key nothing sets reads as a
+// default like any other.
+func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "777")
+	t.Setenv("KMS_REGION", "eu-west-1")
+	t.Setenv("STORAGE_S3_BUCKET", "media")
+	t.Setenv("EVENT_BUS", "nats")
+	t.Setenv(config.OverridableEnvKey, "KMS_REGION,EVENT_BUS")
+	withResolver(t, map[string]config.FileValue{
+		"CORS_MAX_AGE": {Value: "3600", Origin: "lyeve.yaml:33"},
+		"LOG_LEVEL":    {Value: "info", Overridable: true, Origin: "lyeve.yaml:34"},
+		"KMS_ENDPOINT": {Value: "https://kms.example", Overridable: true, Origin: "lyeve.yaml:35"},
+	})
+	for _, key := range []string{"RATE_LIMIT_RPS", "KMS_REGION", "STORAGE_S3_BUCKET", "DATABASE_MAX_CONNECTIONS", "POOL_TENANT_SIZES", "EVENT_BUS"} {
+		config.ActiveResolver().Get(key)
+	}
+
+	rec := httptest.NewRecorder()
+	configProvenanceHandler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var out struct {
+		Settings []map[string]any `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	got := map[string]any{}
+	for _, s := range out.Settings {
+		got[s["key"].(string)] = s["pinned_by"]
+		assert.Equal(t, s["editable"], s["pinned_by"] == nil, "%s says why exactly when it is not editable", s["key"])
+	}
+
+	assert.Equal(t, "env", got["RATE_LIMIT_RPS"])
+	assert.Equal(t, "file", got["CORS_MAX_AGE"])
+	assert.Equal(t, "operator", got["KMS_ENDPOINT"], "the tag cannot open it")
+	assert.Equal(t, "operator", got["KMS_REGION"], "LYEVE_OVERRIDABLE cannot open it")
+	assert.Equal(t, "operator", got["STORAGE_S3_BUCKET"], "a variable holds it, and naming it would not open it")
+	assert.Equal(t, "boot", got["DATABASE_MAX_CONNECTIONS"])
+	assert.Equal(t, "env_only", got["POOL_TENANT_SIZES"])
+	assert.Nil(t, got["LOG_LEVEL"])
+	assert.Contains(t, got, "EVENT_BUS")
+	assert.Nil(t, got["EVENT_BUS"], "LYEVE_OVERRIDABLE opened it")
+}
