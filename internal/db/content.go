@@ -1556,13 +1556,16 @@ func (w *actionWalker) exec(q string, args ...any) (int64, error) {
 const childPlan = " OPTION (OPTIMIZE FOR UNKNOWN)"
 
 func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
-	key := schemaName + "/" + id.String()
+	// A relation, and on SQL Server a caller, can spell a type in another case
+	// than its definition does. The table is one all the same.
+	ownTable := domain.TableName(schemaName)
+	key := ownTable + "/" + id.String()
 	if w.seen[key] {
 		return 0, nil
 	}
 	w.seen[key] = true
 
-	ownCol := strings.TrimPrefix(domain.TableName(schemaName), "_") + "_id"
+	ownCol := strings.TrimPrefix(ownTable, "_") + "_id"
 	for _, sc := range w.schemas {
 		for _, f := range sc.Fields {
 			if f.FieldType != "relation" || f.RelationTo == "" {
@@ -1570,7 +1573,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 			}
 			switch f.RelationType {
 			case domain.RelBelongsTo, "":
-				if f.RelationTo != schemaName {
+				if domain.TableName(f.RelationTo) != ownTable {
 					continue
 				}
 				fk := domain.FKColumn(f.Name, f.RelationFKName)
@@ -1597,7 +1600,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 				}
 				pivot = w.store.qualify(pivot)
 				for _, side := range []string{sc.Name, f.RelationTo} {
-					if side != schemaName {
+					if domain.TableName(side) != ownTable {
 						continue
 					}
 					if _, err := w.exec(fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND tenant_id = $2`, pivot, ownCol), id, w.tenantID); err != nil {
@@ -1608,7 +1611,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 		}
 	}
 
-	table := w.store.qualify(domain.TableName(schemaName))
+	table := w.store.qualify(ownTable)
 	n, err := w.exec(fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND tenant_id = $2`, table), id, w.tenantID)
 	if err != nil {
 		return 0, fmt.Errorf("delete from %s: %w", table, err)

@@ -289,15 +289,17 @@ func FKColumn(fieldName, override string) string {
 //     <source>_id key. A system column never counts, so a type named tenant
 //     does not read tenant_id.
 //
-// Two belongs_to toward source and no relation_fk_name give no key, since a
-// guess would serve one relation's entries under the other.
+// A belongs_to points toward source when its target has the table of source,
+// whatever case it spells the name in. Two of them and no relation_fk_name
+// give no key, since a guess would serve one relation's entries under the
+// other.
 func InverseKey(source string, f SchemaField, target *Schema) (string, bool) {
 	if target == nil {
 		return "", false
 	}
 	var back []string
 	for _, tf := range target.Fields {
-		if tf.FieldType == "relation" && (tf.RelationType == RelBelongsTo || tf.RelationType == "") && tf.RelationTo == source {
+		if tf.FieldType == "relation" && (tf.RelationType == RelBelongsTo || tf.RelationType == "") && TableName(tf.RelationTo) == TableName(source) {
 			back = append(back, storedColumn(tf))
 		}
 	}
