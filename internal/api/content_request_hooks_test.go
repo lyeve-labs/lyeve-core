@@ -117,3 +117,28 @@ func TestContentHandler_EveryAnswer_RunsAfterResponse(t *testing.T) {
 		}
 	})
 }
+
+// A revision is masked before its subscribers run, as an entry of a list is,
+// so a subscriber never sees a field the caller's rules hide.
+func TestContentHandler_ListRevisions_MasksBeforeAfterResponse(t *testing.T) {
+	forEachDialectWithSchemas(t, []string{"notes"}, func(t *testing.T, fx schemaContentFixture) {
+		id := createdID(t, fx.create(t, "notes", map[string]any{"title": "First", "body": "first"}))
+		fx.content.revisions = &revisionProvider{s: &memRevisions{}}
+		require.Equal(t, http.StatusOK, fx.update(t, "notes", id, map[string]any{"title": "Second"}).Code)
+
+		var seen []map[string]any
+		h := *fx.content
+		h.perms = fakeProvider{schemaMask{"notes": {"body"}}}
+		h.hooks = hooks.NewRegistry()
+		h.hooks.Register("notes", hooks.AfterResponse, func(_ context.Context, e hooks.Event) error {
+			seen = append(seen, e.Data)
+			return nil
+		})
+		rr := fx.send(t, asEditor(fx.ctx), http.MethodGet, "/api/v1/content/notes/"+id+"/revisions",
+			map[string]string{"schema": "notes", "id": id}, nil, h.ListRevisions)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		require.Len(t, seen, 1)
+		assert.Equal(t, "First", seen[0]["title"])
+		assert.NotContains(t, seen[0], "body", "the subscriber saw a hidden field")
+	})
+}
