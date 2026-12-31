@@ -70,8 +70,13 @@ func (s *sqlDB) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, 
 	ctx, span := s.traceQuery(ctx, "queryrow", q)
 	defer span.End()
 	q, args = s.rewrite(q, args)
-	if tx := writeTx(ctx); tx != nil {
-		return tx.QueryRowContext(ctx, q, args...), nil
+	if w := currentWrite(ctx); w != nil {
+		if err := w.lostTo(); err != nil {
+			return nil, err
+		}
+		row := w.tx.QueryRowContext(ctx, q, args...)
+		_ = w.ran(row.Err()) // the caller reads it from the row
+		return row, nil
 	}
 	if err := s.startOwnCommit(ctx, q); err != nil {
 		return nil, err
@@ -91,9 +96,12 @@ func (s *sqlDB) Query(ctx context.Context, q string, args ...any) (*sql.Rows, er
 	ctx, span := s.traceQuery(ctx, "query", q)
 	defer span.End()
 	q, args = s.rewrite(q, args)
-	if tx := writeTx(ctx); tx != nil {
-		rows, err := tx.QueryContext(ctx, q, args...)
-		if err != nil {
+	if w := currentWrite(ctx); w != nil {
+		if err := w.lostTo(); err != nil {
+			return nil, err
+		}
+		rows, err := w.tx.QueryContext(ctx, q, args...)
+		if err := w.ran(err); err != nil {
 			tracing.RecordError(span, err)
 		}
 		return rows, err
@@ -126,9 +134,12 @@ func (s *sqlDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, er
 	ctx, span := s.traceQuery(ctx, "exec", q)
 	defer span.End()
 	q, args = s.rewrite(q, args)
-	if tx := writeTx(ctx); tx != nil {
-		res, err := tx.ExecContext(ctx, q, args...)
-		if err != nil {
+	if w := currentWrite(ctx); w != nil {
+		if err := w.lostTo(); err != nil {
+			return nil, err
+		}
+		res, err := w.tx.ExecContext(ctx, q, args...)
+		if err := w.ran(err); err != nil {
 			tracing.RecordError(span, err)
 		}
 		return res, err
