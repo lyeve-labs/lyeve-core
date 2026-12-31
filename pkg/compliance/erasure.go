@@ -216,7 +216,7 @@ func SubjectErasers() []SubjectEraser {
 // Warnings are what the erasers reported through WarnErasure. One alone does
 // not make the run unfinished. A shared address does, because the run then
 // knows it kept rows under this subject's address, while a warning is about
-// rows it cannot tell the owner of, or about an account an earlier run erased.
+// rows it cannot tell the owner of, or about what an earlier run may have kept.
 type ErasureResult struct {
 	Rows   int64
 	Holds  []HoldRef
@@ -475,6 +475,8 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		return res, err
 	}
 	ref := subjectRef(identifier)
+	warnings := &erasureWarnings{}
+	ctx = context.WithValue(ctx, erasureWarningsKey{}, warnings)
 
 	// The subject is signed out and locked before anything is erased, so a
 	// run that stops partway leaves an account nobody can sign in to. When
@@ -514,8 +516,6 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		return res, fmt.Errorf("%w: %w", ErrSubjectAddressesUnresolved, err)
 	}
 	res.Shared = sharedSubjectAddresses(ctx)
-	warnings := &erasureWarnings{}
-	ctx = context.WithValue(ctx, erasureWarningsKey{}, warnings)
 
 	var total int64
 	var firstErr error
