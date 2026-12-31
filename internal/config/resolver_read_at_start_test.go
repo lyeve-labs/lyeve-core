@@ -174,7 +174,7 @@ func TestResolver_OpeningABootKeyDoesNotOfferItForASave(t *testing.T) {
 // A setting read from the environment alone has no second reader, so the
 // stored layer never answers for it and boot names a value stored earlier.
 func TestResolver_EnvironmentOnlyKeyIgnoresTheAdminLayer(t *testing.T) {
-	stored := map[string]string{"AWS_ENDPOINT_URL": "stored", "AWS_SECRET_ACCESS_KEY": "stored", "OTEL_EXPORTER_OTLP_HEADERS": "stored"}
+	stored := map[string]string{"AWS_ENDPOINT_URL": "stored", "AWS_SECRET_ACCESS_KEY": "stored", "OTEL_EXPORTER_OTLP_HEADERS": "stored", "PGSSLMODE": "stored"}
 	for key := range envOnlyKeys {
 		stored[key] = "stored"
 	}
@@ -187,6 +187,7 @@ func TestResolver_EnvironmentOnlyKeyIgnoresTheAdminLayer(t *testing.T) {
 		assert.Empty(t, res.Value, "%s reports a stored value the engine does not run on", key)
 	}
 	assert.Len(t, r.IgnoredAdminKeys(), len(stored))
+	assert.False(t, r.Resolve("PGVECTOR_LISTS").EnvOnly, "the Postgres driver reads no name with an underscore")
 
 	t.Setenv(OverridableEnvKey, "POOL_MAX_CLIENT_CONN")
 	t.Setenv("POOL_MAX_CLIENT_CONN", "50")

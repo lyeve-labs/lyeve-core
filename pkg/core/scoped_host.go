@@ -1446,9 +1446,10 @@ var SecretKeys = map[string]bool{
 	"otel_exporter_otlp_traces_headers":  true,
 	"otel_exporter_otlp_logs_headers":    true,
 	// A proxy address can hold a user name and a password.
-	"http_proxy":  true,
-	"https_proxy": true,
-	"pgpassword":  true,
+	"http_proxy":    true,
+	"https_proxy":   true,
+	"pgpassword":    true,
+	"pgsslpassword": true,
 	// Still verifies console signatures during a rotation, so it is as secret
 	// as the current key. The _key suffix rule does not reach it.
 	"admin_console_key_previous": true,
