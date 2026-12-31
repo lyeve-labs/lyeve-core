@@ -560,6 +560,7 @@ func TestSecretKeys_Canonical(t *testing.T) {
 		"smtp_pass", "smtp_user", "license_key", "license_cache_dir",
 		"rate_limit_redis_url", "realtime_redis_url",
 		"otel_exporter_otlp_headers", "otel_exporter_otlp_metrics_headers", "otel_exporter_otlp_traces_headers",
+		"otel_exporter_otlp_logs_headers", "http_proxy", "https_proxy", "pgpassword",
 		"admin_console_key_previous", "lyeve_console_key_previous",
 	}
 	for _, key := range required {

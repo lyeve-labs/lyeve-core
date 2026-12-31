@@ -116,6 +116,12 @@ var envOnlyKeys = map[string]bool{
 	"SYNTHETIC_MONITORING_HTTP_TIMEOUT":    true,
 	"SYNTHETIC_MONITORING_ALLOWED_TARGETS": true,
 	"SYNTHETIC_MONITORING_MAX_TREND_RANGE": true,
+
+	// Go's HTTP client and the Postgres driver look these up themselves.
+	"HTTP_PROXY":  true,
+	"HTTPS_PROXY": true,
+	"NO_PROXY":    true,
+	"PGPASSWORD":  true,
 }
 
 // readFromEnvOnly reports whether the only reader of a key reads the

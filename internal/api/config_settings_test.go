@@ -567,7 +567,7 @@ func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
 // A plugin reads these from the environment alone, so neither the !overridable
 // tag nor LYEVE_OVERRIDABLE gives a saved value a reader.
 func TestConfigProvenance_OffersNoWayToOpenAVariableOnlyAPluginReads(t *testing.T) {
-	fromFile := []string{"REALTIME_REDIS_URL", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_CERTIFICATE", "AWS_ENDPOINT_URL", "AWS_SECRET_ACCESS_KEY", "OAUTH_HEALTH_CHECK_TIMEOUT", "SYNTHETIC_MONITORING_HTTP_TIMEOUT", "SYNTHETIC_MONITORING_MAX_TREND_RANGE"}
+	fromFile := []string{"NO_PROXY", "REALTIME_REDIS_URL", "OTEL_EXPORTER_OTLP_CERTIFICATE", "AWS_ENDPOINT_URL", "AWS_SECRET_ACCESS_KEY", "OAUTH_HEALTH_CHECK_TIMEOUT", "SYNTHETIC_MONITORING_HTTP_TIMEOUT", "SYNTHETIC_MONITORING_MAX_TREND_RANGE"}
 	files := map[string]config.FileValue{
 		"SYNTHETIC_MONITORING_ALLOWED_TARGETS": {Value: "10.0.0.0/8", Origin: "lyeve.yaml:1"},
 	}
@@ -575,7 +575,10 @@ func TestConfigProvenance_OffersNoWayToOpenAVariableOnlyAPluginReads(t *testing.
 		files[key] = config.FileValue{Value: "5", Overridable: true, Origin: "lyeve.yaml:2"}
 	}
 	files["REALTIME_REDIS_URL"] = config.FileValue{Value: "redis://:hunter2@redis:6379/1", Overridable: true, Origin: "lyeve.yaml:3"}
-	files["OTEL_EXPORTER_OTLP_HEADERS"] = config.FileValue{Value: "authorization=Bearer hunter3", Origin: "lyeve.yaml:4"}
+	withSecret := []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_METRICS_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", "HTTP_PROXY", "HTTPS_PROXY", "PGPASSWORD"}
+	for _, key := range withSecret {
+		files[key] = config.FileValue{Value: "hunter3", Overridable: true, Origin: "lyeve.yaml:4"}
+	}
 	files["OTEL_EXPORTER_OTLP_ENDPOINT"] = config.FileValue{Value: "collector:4317", Origin: "lyeve.yaml:5"}
 	t.Setenv("REALTIME_BACKEND", "redis")
 	t.Setenv(config.OverridableEnvKey, "REALTIME_BACKEND")
@@ -600,11 +603,11 @@ func TestConfigProvenance_OffersNoWayToOpenAVariableOnlyAPluginReads(t *testing.
 			assert.False(t, s.Editable, s.Key)
 		}
 	}
-	for _, key := range append(fromFile, "REALTIME_BACKEND", "SYNTHETIC_MONITORING_ALLOWED_TARGETS") {
+	for _, key := range append(append(fromFile, withSecret...), "REALTIME_BACKEND", "SYNTHETIC_MONITORING_ALLOWED_TARGETS") {
 		assert.Equal(t, "env_only", got[key], key)
 	}
 	assert.NotContains(t, rec.Body.String(), "hunter2", "a Redis address holds a password")
-	assert.NotContains(t, rec.Body.String(), "hunter3", "a collector's headers hold its token")
+	assert.NotContains(t, rec.Body.String(), "hunter3", "a collector's headers, a proxy address and a database password are credentials")
 	assert.Equal(t, "boot", got["OTEL_EXPORTER_OTLP_ENDPOINT"], "the engine reads the endpoint from the file")
 
 	saved, answer := saveSettings(t, configStore(t), `{"values":{"SYNTHETIC_MONITORING_ALLOWED_TARGETS":"10.0.0.0/8","AWS_ENDPOINT_URL":"https://s3.example"}}`)
