@@ -505,11 +505,17 @@ func TestRunSubjectErasure_AHeldAccountOfAnotherTenantKeepsItsAddress(t *testing
 				mail.runs = nil
 				compliance.RegisterHoldChecker(answersFor{held: tc.held, fails: "nobody"})
 				res, err := compliance.RunSubjectErasureWithHolds(ctx, subject)
-				require.NoError(t, err)
+				waits := len(both) - len(tc.reached)
+				if waits > 0 {
+					require.ErrorIs(t, err, compliance.ErrErasureAwaitsHold, "a run that leaves an address out is unfinished")
+				} else {
+					require.NoError(t, err)
+				}
 				require.Empty(t, res.Holds, "the hold is not on the subject")
 				require.Len(t, mail.runs, 1)
 				assert.ElementsMatch(t, tc.reached, mail.runs[0])
-				assert.Equal(t, len(both)-len(tc.reached), res.Shared, "a run that leaves an address out is unfinished")
+				assert.Equal(t, waits, res.AwaitingHold)
+				assert.Zero(t, res.Shared, "nobody in the tenant holds the address")
 			})
 		}
 
@@ -540,6 +546,21 @@ func TestRunSubjectErasure_AHeldAccountOfAnotherTenantKeepsItsAddress(t *testing
 			}
 		})
 
+		t.Run("the tenant's log says nothing of the hold", func(t *testing.T) {
+			var tenants []string
+			restore, logOut, logFlags := slog.Default(), log.Writer(), log.Flags()
+			slog.SetDefault(slog.New(tenantOf{Handler: slog.DiscardHandler, about: "legal hold", tenants: &tenants}))
+			t.Cleanup(func() {
+				slog.SetDefault(restore)
+				log.SetOutput(logOut)
+				log.SetFlags(logFlags)
+			})
+			compliance.RegisterHoldChecker(answersFor{held: visitor, fails: "nobody"})
+			_, err := compliance.RunSubjectErasureWithHolds(core.WithTenantID(ctx, "acme"), subject)
+			require.ErrorIs(t, err, compliance.ErrErasureAwaitsHold)
+			assert.Equal(t, []string{""}, tenants)
+		})
+
 		t.Run("a hold nobody can answer for", func(t *testing.T) {
 			mail.runs = nil
 			compliance.RegisterHoldChecker(answersFor{held: "nobody", fails: visitor})
@@ -548,5 +569,36 @@ func TestRunSubjectErasure_AHeldAccountOfAnotherTenantKeepsItsAddress(t *testing
 			require.ErrorIs(t, err, compliance.ErrHoldCheckUnavailable)
 			assert.Empty(t, mail.runs, "nothing was erased")
 		})
+
+		t.Run("one address is shared and the other waits", func(t *testing.T) {
+			mail.runs = nil
+			account("acme", at("jane-idp"), at("colleague"))
+			compliance.RegisterHoldChecker(answersFor{held: visitor, fails: "nobody"})
+			res, err := compliance.RunSubjectErasureWithHolds(ctx, subject)
+			require.ErrorIs(t, err, compliance.ErrErasureAwaitsHold)
+			assert.Equal(t, 1, res.Shared)
+			assert.Equal(t, 1, res.AwaitingHold)
+			require.Len(t, mail.runs, 1)
+			assert.Empty(t, mail.runs[0])
+		})
 	})
+}
+
+// tenantOf records the tenant of every line whose reason holds about.
+type tenantOf struct {
+	slog.Handler
+	about   string
+	tenants *[]string
+}
+
+func (h tenantOf) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h tenantOf) Handle(ctx context.Context, r slog.Record) error {
+	r.Attrs(func(a slog.Attr) bool {
+		if strings.Contains(a.Value.String(), h.about) {
+			*h.tenants = append(*h.tenants, core.TenantIDFromCtx(ctx))
+		}
+		return true
+	})
+	return nil
 }

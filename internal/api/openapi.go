@@ -456,7 +456,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 			"total_rows": map[string]any{"type": "integer", "description": "Rows erased or anonymized"},
 			"complete":   map[string]any{"type": "boolean", "description": "True only when every part erased and no legal hold kept any"},
 			"failed":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The owners that failed or did not run"},
-			"errors":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it"},
+			"errors":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What is unfinished, that the account was not erased, and when repeating the request finishes it"},
 			"warnings":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What a person has to check by hand, such as rows whose owner could not be read, or rows an earlier request may have kept. One alone does not make complete false"},
 			"holds":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Legal holds that kept data"},
 		},
@@ -464,7 +464,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 	paths["/api/admin/gdpr/erase"] = openAPIPath{
 		"post": requiringRoles(&openAPIOperation{Tags: []string{"Admin / GDPR"}, Summary: "Erase or anonymize a data subject's data (Art.17 right to erasure)", Security: bothAuth, RequestBody: jsonBody(map[string]any{"identifier": "user@example.com"}), Responses: map[string]any{
 			"200": openAPIResponse{Description: "Erased. complete is false when a legal hold kept data", Content: eraseBody},
-			"207": openAPIResponse{Description: "Partly erased: either the account was not erased, failed names the owners left, and repeating the request finishes it, or some rows were kept because they cannot be told apart from another account's data", Content: eraseBody},
+			"207": openAPIResponse{Description: "Partly erased. Either the account was not erased: failed names the owners left, and repeating the request finishes it, once the hold has ended when a legal hold on another account keeps rows. Or some rows were kept because they cannot be told apart from another account's data", Content: eraseBody},
 			"400": err400, "401": err401, "403": err403, "422": notASubject422,
 			"503": map[string]any{"description": "Legal hold status is unavailable or the subject could not be signed out, so nothing was erased. Repeat the request"},
 		}}, super...),

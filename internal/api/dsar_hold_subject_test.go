@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -218,4 +219,73 @@ func TestDSARHandler_Erase_UnreadableLinksRefuse(t *testing.T) {
 			})
 		}
 	})
+}
+
+// visitedAccount resolves the subject to one account in acme whose second
+// address a held account of another tenant holds too. Its erasure runs last,
+// as the engine's account eraser does.
+type visitedAccount struct{ sharingAccount }
+
+const visitorID = "0b9d7e4c-1a2f-4e6b-8c3d-5f7a9e1b2c40"
+
+func (visitedAccount) ErasesAccount() {}
+
+func (a visitedAccount) SubjectAccounts(ctx context.Context, identifier string) ([]compliance.SubjectAccount, error) {
+	if identifier == "both@example.com" {
+		return []compliance.SubjectAccount{{ID: visitorID, Tenant: "globex", Addresses: []string{identifier}}}, nil
+	}
+	return a.sharingAccount.SubjectAccounts(ctx, identifier)
+}
+
+type failingEraser struct{ err error }
+
+func (failingEraser) EraserName() string { return "mail" }
+
+func (f failingEraser) EraseSubject(context.Context, string) (int64, error) { return 0, f.err }
+
+// An erasure that keeps rows because of a hold on somebody else tells the
+// caller to come back when the hold has ended, not at once, and names neither
+// the address nor the other account.
+func TestDSARHandler_Erase_WaitsForAHoldOnAnotherAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		failed  []string
+		reasons int
+		now     bool
+	}{
+		{"nothing failed", nil, []string{"account"}, 3, false},
+		{"a part failed too", errors.New("connection refused: 127.0.0.1:5432"), []string{"mail", "account"}, 4, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				compliance.ResetSubjectErasers()
+				compliance.ResetHoldChecker()
+			})
+			compliance.RegisterSubjectEraser(visitedAccount{})
+			compliance.RegisterSubjectEraser(failingEraser{tc.err})
+			compliance.RegisterHoldChecker(namedHolds{visitorID: "h-1"})
+
+			req := httptest.NewRequest(http.MethodPost, "/api/admin/gdpr/erase", bytes.NewBufferString(`{"identifier": "own@example.com"}`))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			NewDSARHandler(nil, nil, nil, nil).Erase(rr, req)
+
+			require.Equal(t, http.StatusMultiStatus, rr.Code, rr.Body.String())
+			var resp EraseResponse
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			assert.False(t, resp.Complete)
+			assert.Equal(t, tc.failed, resp.Failed)
+			assert.Empty(t, resp.Holds, "no hold is on the subject")
+			reasons := strings.Join(resp.Errors, "\n")
+			assert.Len(t, resp.Errors, tc.reasons)
+			assert.Contains(t, reasons, "a legal hold covers another account's data; repeat the request once that hold has ended to finish the erasure")
+			assert.Contains(t, reasons, "signed out and locked")
+			assert.NotContains(t, reasons, "repeat the request to finish", "a repeat before the hold ends cannot finish")
+			assert.Equal(t, tc.now, strings.Contains(reasons, "repeat the request now to erase the part that failed"), reasons)
+			for _, private := range []string{"@", visitorID, "globex", "h-1", "127.0.0.1"} {
+				assert.NotContains(t, reasons, private)
+			}
+		})
+	}
 }

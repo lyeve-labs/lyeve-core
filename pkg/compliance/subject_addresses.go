@@ -203,8 +203,8 @@ type subjectAddressesKey struct{}
 // it would tell the subject of a hold on somebody else.
 //
 // What is dropped is logged once per run for each reason, as a count. The
-// count of shared addresses also rides on ctx: rows under them stay, so the
-// run reports itself unfinished.
+// counts of shared addresses and of those a hold keeps also ride on ctx: rows
+// under them stay, so the run reports itself unfinished.
 func ResolveSubjectAddresses(ctx context.Context, identifier string, erasers []SubjectEraser) (context.Context, error) {
 	return resolveSubjectAddresses(ctx, identifier, erasers, true)
 }
@@ -219,14 +219,20 @@ func resolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	if len(dropped) > 0 {
 		slog.WarnContext(ctx, "subject_addresses_dropped", "count", len(dropped), "reason", "not an email address")
 	}
-	set, shared, err := dropShared(ctx, set, accounts, erasers, erasing)
+	set, shared, awaiting, err := dropShared(ctx, set, accounts, erasers, erasing)
 	if err != nil {
 		return ctx, err
 	}
 	if shared > 0 {
 		slog.WarnContext(ctx, "subject_addresses_dropped", "count", shared, "reason", "held by another account")
 	}
+	if awaiting > 0 {
+		// The held account can be another tenant's, so the line goes under no
+		// tenant.
+		slog.WarnContext(core.LogContextWithoutTenant(ctx), "subject_addresses_dropped", "count", awaiting, "reason", "a legal hold covers another account that holds it")
+	}
 	ctx = context.WithValue(ctx, subjectAddressesSharedKey{}, shared)
+	ctx = context.WithValue(ctx, subjectAddressesAwaitingKey{}, awaiting)
 	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
 	homes := make([]string, 0, len(accounts))
 	for _, a := range accounts {
@@ -243,7 +249,7 @@ func checkSubjectAddresses(ctx context.Context, identifier string, erasers []Sub
 	if err != nil {
 		return err
 	}
-	_, _, err = dropShared(ctx, set, accounts, erasers, true)
+	_, _, _, err = dropShared(ctx, set, accounts, erasers, true)
 	return err
 }
 
@@ -395,17 +401,38 @@ func subjectNames(ctx context.Context, identifier string, erasers []SubjectErase
 type subjectAddressesSharedKey struct{}
 
 // sharedSubjectAddresses returns how many of the subject's addresses
-// ResolveSubjectAddresses left out of ctx because another account holds them.
+// ResolveSubjectAddresses left out of ctx because another account of the same
+// tenant holds them.
 func sharedSubjectAddresses(ctx context.Context) int {
 	n, _ := ctx.Value(subjectAddressesSharedKey{}).(int)
 	return n
 }
 
-// dropShared returns set without each address read from an account that an
-// account outside accounts holds in the same tenant, or for an erasure in any
-// tenant under a legal hold, and how many it left out. The identifier the
-// caller named has no tenant and keeps its reach.
-func dropShared(ctx context.Context, set []SubjectAddress, accounts []SubjectAccount, erasers []SubjectEraser, erasing bool) ([]SubjectAddress, int, error) {
+type subjectAddressesAwaitingKey struct{}
+
+// subjectAddressesAwaitingHold returns how many of the subject's addresses
+// ResolveSubjectAddresses left out of ctx only because a legal hold covers
+// another account that holds them.
+func subjectAddressesAwaitingHold(ctx context.Context) int {
+	n, _ := ctx.Value(subjectAddressesAwaitingKey{}).(int)
+	return n
+}
+
+// ErasureAwaitsHold reports whether the erasure that runs on ctx keeps rows
+// only until a legal hold on another account ends (see
+// ErrErasureAwaitsHold). The subject's account is then left for the repeat,
+// so an eraser that records which rows an erasure keeps for good records none.
+func ErasureAwaitsHold(ctx context.Context) bool { return subjectAddressesAwaitingHold(ctx) > 0 }
+
+// dropShared returns set without each address read from an account that
+// somebody else's data keeps, and how many it left out. An address is shared
+// when an account outside accounts holds it in the same tenant. For an erasure
+// it is awaiting when only a legal hold on such an account, of any tenant,
+// keeps it: the rows can go once the hold ends, which no shared address can
+// say. So an account a plugin names although it is erased already shares
+// nothing with an erasure, and only a hold on it keeps the address. The
+// identifier the caller named has no tenant and keeps its reach.
+func dropShared(ctx context.Context, set []SubjectAddress, accounts []SubjectAccount, erasers []SubjectEraser, erasing bool) (kept []SubjectAddress, shared, awaiting int, err error) {
 	var resolvers []SubjectHolderResolver
 	for _, e := range erasers {
 		if r, ok := e.(SubjectHolderResolver); ok {
@@ -418,8 +445,6 @@ func dropShared(ctx context.Context, set []SubjectAddress, accounts []SubjectAcc
 	// Several plugins can name one account, and one account can hold several
 	// of the addresses, so each is asked about once.
 	underHold := map[string]bool{}
-	var kept []SubjectAddress
-	shared := 0
 	for _, a := range set {
 		held := false
 		for _, r := range resolvers {
@@ -428,27 +453,59 @@ func dropShared(ctx context.Context, set []SubjectAddress, accounts []SubjectAcc
 			}
 			holders, err := r.AddressHolders(ctx, a.Tenant, a.Address)
 			if err != nil {
-				return nil, 0, fmt.Errorf("subject address holders: %w", err)
+				return nil, 0, 0, fmt.Errorf("subject address holders: %w", err)
 			}
-			held = slices.ContainsFunc(holders, func(h SubjectAccount) bool {
-				return h.Tenant == a.Tenant && !subject(h.ID) && slices.ContainsFunc(h.Addresses, func(held string) bool {
-					return SameAddress(held, a.Address)
-				})
-			})
-		}
-		if erasing && a.Tenant != "" && !held {
-			var err error
-			if held, err = heldByAnother(ctx, a.Address, subject, underHold, erasers); err != nil {
-				return nil, 0, err
+			_, unerasedOnly := r.(SubjectAccountResolver)
+			for _, h := range holders {
+				if h.Tenant != a.Tenant || subject(h.ID) || !slices.ContainsFunc(h.Addresses, func(held string) bool { return SameAddress(held, a.Address) }) {
+					continue
+				}
+				if erasing && !unerasedOnly {
+					found, err := accountFound(ctx, h.ID, erasers)
+					if err != nil {
+						return nil, 0, 0, err
+					}
+					if !found {
+						continue
+					}
+				}
+				held = true
+				break
 			}
 		}
 		if held {
 			shared++
 			continue
 		}
+		if erasing && a.Tenant != "" {
+			waits, err := heldByAnother(ctx, a.Address, subject, underHold, erasers)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			if waits {
+				awaiting++
+				continue
+			}
+		}
 		kept = append(kept, a)
 	}
-	return kept, shared, nil
+	return kept, shared, awaiting, nil
+}
+
+// accountFound reports whether id names an account that is not erased.
+func accountFound(ctx context.Context, id string, erasers []SubjectEraser) (bool, error) {
+	for _, e := range erasers {
+		if r, ok := e.(SubjectAccountResolver); ok {
+			found, err := r.SubjectAccounts(ctx, id)
+			if err != nil {
+				return false, fmt.Errorf("subject address holders: %w", err)
+			}
+			if len(found) > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // heldByAnother reports whether a legal hold covers an account of any tenant

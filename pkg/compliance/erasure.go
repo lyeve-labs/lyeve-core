@@ -207,21 +207,26 @@ func SubjectErasers() []SubjectEraser {
 // retries an incomplete erasure needs all of them.
 //
 // Shared counts the subject's addresses no eraser reached because another
-// account in the same tenant, or one of any tenant under a legal hold, holds
-// them too (see ResolveSubjectAddresses).
+// account in the same tenant holds them too (see ResolveSubjectAddresses).
 // Rows under them stay, because they cannot be told apart from the other
 // account's data, so a run with any is unfinished although every eraser
 // succeeded.
+//
+// AwaitingHold counts those no eraser reached only because a legal hold covers
+// another account that holds them, of any tenant. A run with any is
+// unfinished, and Failed names the erasers it put off. It returns
+// ErrErasureAwaitsHold when nothing else stopped it.
 //
 // Warnings are what the erasers reported through WarnErasure. One alone does
 // not make the run unfinished. A shared address does, because the run then
 // knows it kept rows under this subject's address, while a warning is about
 // rows it cannot tell the owner of, or about what an earlier run may have kept.
 type ErasureResult struct {
-	Rows   int64
-	Holds  []HoldRef
-	Failed []string
-	Shared int
+	Rows         int64
+	Holds        []HoldRef
+	Failed       []string
+	Shared       int
+	AwaitingHold int
 
 	Warnings []string
 }
@@ -242,7 +247,8 @@ func RunSubjectErasure(ctx context.Context, identifier string) (int64, error) {
 // SubjectAddresses). Each eraser is called independently,
 // and a failure in one stops none of the others except the account eraser
 // and the erasures declared Final, which run only once every other eraser has
-// succeeded (see SessionEnder). Errors are
+// succeeded (see SessionEnder) and no row waits for a hold on somebody else
+// (see ErrErasureAwaitsHold). Errors are
 // logged and the first non-nil error is returned alongside the total rows
 // affected, and the result names every eraser that failed or never ran.
 //
@@ -533,6 +539,7 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		return res, err
 	}
 	res.Shared = sharedSubjectAddresses(ctx)
+	res.AwaitingHold = subjectAddressesAwaitingHold(ctx)
 
 	var total int64
 	var firstErr error
@@ -559,13 +566,15 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		}
 		_, isAccount := eraser.(AccountEraser)
 		declared, _ := eraser.(*DeclaredEraser)
-		if (isAccount || declared != nil && declared.final) && othersFailed {
+		if (isAccount || declared != nil && declared.final) && (othersFailed || res.AwaitingHold > 0) {
 			// The account keeps the address the failed owners resolve the
 			// subject by, and the next run erases it. A Final erasure keeps
-			// the rows the next run reads the subject's addresses from.
+			// the rows the next run reads the subject's addresses from. Rows
+			// that wait for a hold to end need both for the same reason.
 			slog.Warn("subject_erasure_account_deferred",
 				"eraser", EraserName(eraser),
 				"subject_ref", ref,
+				"awaits_hold", res.AwaitingHold > 0,
 			)
 			fail(eraser)
 			continue
@@ -606,6 +615,9 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 	}
 	res.Rows = total
 	res.Warnings = warnings.all()
+	if firstErr == nil && res.AwaitingHold > 0 {
+		firstErr = ErrErasureAwaitsHold
+	}
 	return res, firstErr
 }
 
