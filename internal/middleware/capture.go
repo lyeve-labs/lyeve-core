@@ -308,18 +308,22 @@ func (c *captureResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // code that confirms issuing it, and the engine configuration with its
 // secrets. A sink redacts by field name, and a name it does not know is
 // stored in the clear for any tenant admin to read, so these bodies never
-// reach it. A route the engine does not serve says so in its own
-// declaration, which RequestCaptureWithholding reads.
+// reach it. The gdpr routes are here because a super admin working in one
+// tenant exports a person from another, and the idempotency slot would store
+// the answer under the tenant they work in. A route the engine does not serve
+// says so in its own declaration, which RequestCaptureWithholding reads.
 var credentialRoots = map[string]bool{
 	"auth":         true,
 	"setup":        true,
 	"config":       true,
 	"admin-tokens": true,
+	"gdpr":         true,
 }
 
 // EngineCredentialPath reports whether path is under one of the engine's own
-// routes whose bodies carry a credential. Request capture keeps those bodies
-// out of its entry, and the idempotency slot is told not to store them.
+// routes whose bodies carry a credential or a person's data. Request capture
+// keeps those bodies out of its entry, and the idempotency slot is told not
+// to store them.
 func EngineCredentialPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/admin/")
 	if !ok {

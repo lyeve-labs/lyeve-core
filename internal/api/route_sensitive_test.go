@@ -125,6 +125,23 @@ func TestSensitiveRoute_BodiesStayOutOfTheCapture(t *testing.T) {
 	}
 }
 
+// The routes of a data subject take and answer a person's data, and a capture
+// plugin need not know them, so the engine hands it none of their bodies.
+func TestRequestCapture_SubjectRoutesKeepNoBodies(t *testing.T) {
+	sink := &memorySink{}
+	h, err := NewAdminRouter(&fakeDB{engine: "postgres"}, testConfig(),
+		WithLifetime(testLifetime(t)), WithRequestCapture(sink))
+	require.NoError(t, err)
+	for _, path := range []string{"/api/admin/gdpr/export", "/api/admin/gdpr/erase", "/api/admin/gdpr/subject-digests"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"identifier":"ada@example.com","all_tenants":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, path)
+		require.False(t, sink.bodiesStored(t, path), path)
+	}
+}
+
 // A body sent one slash, one letter or one method off a route that takes a
 // secret carries that secret, so a request no route matches is captured
 // without its bodies, whatever the routes beside it declare.
@@ -230,7 +247,7 @@ func TestSensitiveRoute_ReachesTheIdempotencySlotMarked(t *testing.T) {
 			h, err := NewAdminRouter(&fakeDB{engine: "postgres"}, testConfig(), opts...)
 			require.NoError(t, err)
 			return h
-		}, append(declared("/api/admin"), probe{"/api/admin/admin-tokens", true}, probe{"/api/admin/users", false})},
+		}, append(declared("/api/admin"), probe{"/api/admin/admin-tokens", true}, probe{"/api/admin/gdpr/export", true}, probe{"/api/admin/users", false})},
 		{"api", "/api/v1", func(t *testing.T, opts ...RouterOption) http.Handler {
 			h, err := NewAPIRouter(&fakeDB{engine: "postgres"}, testConfig(), nil, opts...)
 			require.NoError(t, err)

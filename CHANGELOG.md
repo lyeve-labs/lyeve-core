@@ -74,6 +74,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `plugintest.DropColumn` works on MySQL for a column in an index whose name starts with `sys_`. Before, the test failed with a syntax error.
 - The request limits count a link-local IPv6 address by its /64 like any other. Each such address carries the name of the network link it arrived on and was counted on its own, so a host on the engine's own link could start a fresh allowance from every address it picked.
 
+### Security
+
+- The answer to `POST /api/admin/gdpr/export`, `/erase` and `/subject-digests` is no longer kept for an `Idempotency-Key`, with an idempotency plugin that reads the engine's mark. Before, the export a super admin asked for with a key was stored under the tenant they worked in, also when the person belonged to another one, and an admin of that tenant could read it at `GET /api/admin/idempotency/{key}`. A retry of a request that succeeded now answers 409, so finishing an erasure that answered 207 needs a new key. The routes under `/api/v1/gdpr/` are marked too. An answer stored in Redis before the upgrade stays readable until it expires, after 24 hours by default, or until its key is deleted.
+- The engine hands the bodies of the same routes to no request capture plugin. The LyEve request capture plugin already stored none of these calls.
+
 ## [0.70.0] - 2026-12-28
 
 ### Fixed
