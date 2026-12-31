@@ -120,9 +120,12 @@ var envOnlyKeys = map[string]bool{
 
 // readFromEnvOnly reports whether the only reader of a key reads the
 // environment. The AWS_ variables are the ones AWS documents for credentials,
-// profiles and endpoints, and a plugin looks them up as an AWS SDK does.
+// profiles and endpoints, and a plugin looks them up as an AWS SDK does. The
+// OTEL_ variables are read by the OpenTelemetry exporters themselves, except
+// the endpoint and the TLS switch, which the engine resolves at boot.
 func readFromEnvOnly(name string) bool {
-	return envOnlyKeys[name] || strings.HasPrefix(name, "AWS_")
+	return envOnlyKeys[name] || strings.HasPrefix(name, "AWS_") ||
+		strings.HasPrefix(name, "OTEL_") && !bootKeys[name]
 }
 
 // ApplyStoredSettings reads the engine's settings again now that the stored

@@ -1440,6 +1440,10 @@ var SecretKeys = map[string]bool{
 	"license_cache_dir":    true,
 	"rate_limit_redis_url": true,
 	"realtime_redis_url":   true,
+	// A collector's headers carry its bearer token or API key.
+	"otel_exporter_otlp_headers":         true,
+	"otel_exporter_otlp_metrics_headers": true,
+	"otel_exporter_otlp_traces_headers":  true,
 	// Still verifies console signatures during a rotation, so it is as secret
 	// as the current key. The _key suffix rule does not reach it.
 	"admin_console_key_previous": true,
