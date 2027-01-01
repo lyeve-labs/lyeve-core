@@ -123,6 +123,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Through the localization release this engine pins: a draft translation is no longer served to readers who may not read drafts. Before, a change to the source entry marked the draft as outdated, and an outdated translation was served. An outdated translation stored before the upgrade is not served until a translator publishes it again with **Mark translated**.
 - Through the same release: a tenant that localization is withheld from gets an entry's own fields. Before, content reads that asked for a locale still merged its stored translations.
 
+## [0.70.1] - 2027-01-01
+
+### Fixed
+
+- Through the plugin releases this engine pins: a text made of links inside links is read in a time that follows its length. Before, a flow with a step that sends to an AI provider could hold a processor for seconds on a few kilobytes of such text, and the AI assistant and the MCP server read text the same way. A link inside a link is read three deep now, and one held deeper is hidden whole when it could carry a secret.
+
 ## [0.70.0] - 2026-12-28
 
 ### Fixed
