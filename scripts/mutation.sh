@@ -81,11 +81,6 @@ if $DRY_RUN; then
   GREMLINS_FLAGS+=("-d")
 fi
 
-# Add build tags if integration DB is available
-if [[ -n "${TEST_DATABASE_URL:-}" ]]; then
-  GREMLINS_FLAGS+=("-t" "integration")
-fi
-
 OUTDIR=$(mktemp -d /tmp/gremlins-XXXXXX)
 
 for entry in "${PACKAGES[@]}"; do

@@ -205,14 +205,14 @@ func TestPlanImport_AnotherCaseOfATargetIsNoChange(t *testing.T) {
 	assert.Equal(t, ActionUnchanged, plan.Schemas[0].Action)
 }
 
-// Two schemas whose names differ only in case are two schemas, and a relation
-// that names one of them exactly means that one.
+// An older install can hold two schemas whose names differ only in case, and a
+// relation that names one of them exactly means that one.
 func TestPlanImport_KeepsATargetThatIsASchemasOwnName(t *testing.T) {
 	b := &Bundle{Schemas: []domain.Schema{
 		{Name: "article", Fields: []domain.SchemaField{relationField("author", "Person", domain.RelBelongsTo)}},
 		textSchema("person"), textSchema("Person"),
 	}}
-	_, err := PlanImport(context.Background(), newFakeEngine(), b)
+	_, err := PlanImport(context.Background(), newFakeEngine(textSchema("person"), textSchema("Person")), b)
 	require.NoError(t, err)
 	assert.Equal(t, "Person", b.Schemas[0].Fields[0].RelationTo)
 }

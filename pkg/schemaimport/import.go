@@ -352,6 +352,9 @@ func PlanImport(ctx context.Context, eng Engine, b *Bundle) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
+	if err := b.refuseSharedTable(existing); err != nil {
+		return Plan{}, err
+	}
 	b.nameTargets(existing)
 	ordered, cyclic := b.Ordered()
 
@@ -520,6 +523,30 @@ func ExportBundle(ctx context.Context, eng Engine, source string) (*Bundle, erro
 	ordered, _ := b.Ordered()
 	b.Schemas = ordered
 	return b, nil
+}
+
+// refuseSharedTable answers two schemas of b that share a table, as names that
+// differ only in case or in a dash for an underscore do. The engine refuses
+// the second of them once the first is stored. A pair the target holds
+// already, from before the engine refused one, still imports.
+func (b *Bundle) refuseSharedTable(existing map[string]domain.Schema) error {
+	byTable := make(map[string]string, len(b.Schemas))
+	for _, s := range b.Schemas {
+		table := domain.TableName(s.Name)
+		other, taken := byTable[table]
+		byTable[table] = s.Name
+		if !taken || other == s.Name {
+			continue
+		}
+		_, first := existing[other]
+		_, second := existing[s.Name]
+		if first && second {
+			continue
+		}
+		return &InvalidSchemaError{Name: s.Name, Err: fmt.Errorf(
+			"%w: it would share one table with content type %q, so rename one of them", core.ErrValidation, other)}
+	}
+	return nil
 }
 
 // nameTargets spells the target of every relation in b as the schema of that

@@ -121,6 +121,7 @@ func TestDependencies(t *testing.T) {
 		want  []string
 	}{
 		{name: "belongs_to holds the key here", field: relationField("a", "author", domain.RelBelongsTo), want: []string{"author"}},
+		{name: "a relation without a type is a belongs_to", field: relationField("a", "author", ""), want: []string{"author"}},
 		{name: "many_to_many builds a pivot referencing both", field: relationField("a", "tag", domain.RelManyToMany), want: []string{"tag"}},
 		{name: "has_many holds no column here", field: relationField("a", "comment", domain.RelHasMany)},
 		{name: "has_one holds no column here", field: relationField("a", "profile", domain.RelHasOne)},

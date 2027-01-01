@@ -123,8 +123,8 @@ func (b *Bundle) MarshalYAML() ([]byte, error) {
 //
 // Only belongs_to and many_to_many carry a constraint on this table: belongs_to
 // emits a foreign key against the referenced table, and many_to_many builds a
-// pivot referencing both. has_one and has_many hold no column here, so they
-// impose no ordering.
+// pivot referencing both. A relation without a type is a belongs_to. has_one
+// and has_many hold no column here, so they impose no ordering.
 func Dependencies(s domain.Schema) []string {
 	var deps []string
 	seen := map[string]struct{}{}
@@ -133,7 +133,7 @@ func Dependencies(s domain.Schema) []string {
 			continue
 		}
 		switch f.RelationType {
-		case domain.RelBelongsTo, domain.RelManyToMany:
+		case domain.RelBelongsTo, "", domain.RelManyToMany:
 		default:
 			continue
 		}

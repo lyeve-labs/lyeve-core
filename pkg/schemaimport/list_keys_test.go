@@ -236,13 +236,26 @@ func TestSteps_KeepsAListOfASchemasOwnEntries(t *testing.T) {
 	assert.Equal(t, []Step{{Schema: page, Last: true}}, plan.Steps(b))
 }
 
-// Two schemas of one table are each applied, so the engine refuses the second
-// and neither is dropped in silence.
-func TestSteps_AppliesBothSchemasOfOneTable(t *testing.T) {
-	b := &Bundle{Schemas: []domain.Schema{typeOf("Author"), typeOf("author")}}
-	plan, err := PlanImport(context.Background(), newFakeEngine(), b)
-	require.NoError(t, err)
-	assert.Equal(t, []Step{{Schema: b.Schemas[0], Last: true}, {Schema: b.Schemas[1], Last: true}}, plan.Steps(b))
+// Two names of one table reached the engine, which stored the first type and
+// refused the second, so the import stopped halfway. It is refused before
+// anything is applied. A pair the target holds already is no reason to refuse.
+func TestApplyBundle_RefusesTwoNewSchemasOfOneTable(t *testing.T) {
+	for _, names := range [][2]string{{"Author", "author"}, {"blog-post", "blog_post"}} {
+		pair := func() *Bundle { return &Bundle{Schemas: []domain.Schema{typeOf(names[0]), typeOf(names[1])}} }
+		for held, stored := range map[string][]domain.Schema{"neither": nil, "one of them": {typeOf(names[0])}} {
+			eng := newFakeEngine(stored...)
+			_, err := ApplyBundle(context.Background(), eng, pair())
+			var invalid *InvalidSchemaError
+			require.ErrorAs(t, err, &invalid, "%s, with %s stored", names, held)
+			assert.Equal(t, names[1], invalid.Name)
+			assert.Contains(t, err.Error(), `share one table with content type "`+names[0]+`"`)
+			assert.Empty(t, eng.applied)
+		}
+
+		plan, err := PlanImport(context.Background(), newFakeEngine(typeOf(names[0]), typeOf(names[1])), pair())
+		require.NoError(t, err, "%s are both stored", names)
+		assert.Zero(t, plan.Changes())
+	}
 }
 
 // A list that no schema gives a key is refused before anything is applied,

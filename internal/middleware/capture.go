@@ -45,6 +45,9 @@ const (
 // balloons memory even when the upstream MaxBodySize middleware is
 // disabled: a defense-in-depth guard.
 //
+// A response the handler cuts with a panic is captured with what it sent, and
+// marked Truncated too.
+//
 // The sink's Capture method is called on the goroutine that services the
 // request: it should be fast (insert a row, append to a buffer, etc.).
 // Long-running work should be dispatched to a background goroutine by
@@ -138,49 +141,61 @@ func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*ht
 				ResponseWriter: w,
 				body:           &captureBuffer{},
 			}
+			// Deferred, because a handler cuts its response with
+			// panic(http.ErrAbortHandler) and never returns here. The panic
+			// passes on.
+			returned := false
+			defer func() {
+				if !returned && !crw.wroteHdr {
+					// Nothing was sent, so it counts as a fault. The recoverer
+					// further out answers one with a 500.
+					crw.statusCode = http.StatusInternalServerError
+				}
+				dur := time.Since(start)
+
+				tenantID := captureTenantID(r)
+				ttl := core.DefaultCaptureTTL
+				if policy != nil {
+					keep, capture := policy.CaptureFor(tenantID, r.Method, r.URL.Path)
+					if !capture {
+						return
+					}
+					if keep > 0 {
+						ttl = keep
+					}
+				}
+
+				filedUnder := tenantID
+				if tenantID != "" && crossTenant != nil && crossTenant(r, tenantID) {
+					filedUnder = ""
+				}
+
+				respBody := crw.body.Bytes()
+				respTruncated := crw.body.Truncated()
+				withheld := EngineCredentialPath(r.URL.Path) || (withholds != nil && withholds(r))
+				if withheld {
+					reqBody, respBody = nil, nil
+				}
+
+				_ = sink.Capture(observability.CaptureEntry{ // err suppressed: capture sink is best-effort
+					Timestamp:       start,
+					Method:          r.Method,
+					URL:             r.URL.String(),
+					RequestHeaders:  redactHeaders(cloneHeaders(r.Header)),
+					RequestBody:     reqBody,
+					StatusCode:      crw.statusCode,
+					ResponseHeaders: redactHeaders(cloneHeaders(crw.Header())),
+					ResponseBody:    respBody,
+					Duration:        dur,
+					TTL:             ttl,
+					TenantID:        filedUnder,
+					RequestTenantID: tenantID,
+					Truncated:       reqTruncated || respTruncated || !returned,
+					BodiesWithheld:  withheld,
+				})
+			}()
 			next.ServeHTTP(crw, r)
-			dur := time.Since(start)
-
-			tenantID := captureTenantID(r)
-			ttl := core.DefaultCaptureTTL
-			if policy != nil {
-				keep, capture := policy.CaptureFor(tenantID, r.Method, r.URL.Path)
-				if !capture {
-					return
-				}
-				if keep > 0 {
-					ttl = keep
-				}
-			}
-
-			filedUnder := tenantID
-			if tenantID != "" && crossTenant != nil && crossTenant(r, tenantID) {
-				filedUnder = ""
-			}
-
-			respBody := crw.body.Bytes()
-			respTruncated := crw.body.Truncated()
-			withheld := EngineCredentialPath(r.URL.Path) || (withholds != nil && withholds(r))
-			if withheld {
-				reqBody, respBody = nil, nil
-			}
-
-			_ = sink.Capture(observability.CaptureEntry{ // err suppressed: capture sink is best-effort
-				Timestamp:       start,
-				Method:          r.Method,
-				URL:             r.URL.String(),
-				RequestHeaders:  redactHeaders(cloneHeaders(r.Header)),
-				RequestBody:     reqBody,
-				StatusCode:      crw.statusCode,
-				ResponseHeaders: redactHeaders(cloneHeaders(crw.Header())),
-				ResponseBody:    respBody,
-				Duration:        dur,
-				TTL:             ttl,
-				TenantID:        filedUnder,
-				RequestTenantID: tenantID,
-				Truncated:       reqTruncated || respTruncated,
-				BodiesWithheld:  withheld,
-			})
+			returned = true
 		})
 	}
 }
@@ -198,7 +213,7 @@ type captureResponseWriter struct {
 
 // WriteHeader records the status code then delegates to the real writer.
 func (c *captureResponseWriter) WriteHeader(code int) {
-	if !c.wroteHdr {
+	if !c.wroteHdr && !informational(code) {
 		c.statusCode = code
 		c.wroteHdr = true
 	}
@@ -222,6 +237,9 @@ func (c *captureResponseWriter) Unwrap() http.ResponseWriter {
 // Flush delegates to the underlying Flusher if supported.
 func (c *captureResponseWriter) Flush() {
 	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		if !c.wroteHdr { // a flush sends the header
+			c.statusCode, c.wroteHdr = http.StatusOK, true
+		}
 		f.Flush()
 	}
 }
@@ -301,7 +319,11 @@ func (c *captureResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, http.ErrNotSupported
 	}
-	return h.Hijack()
+	conn, brw, err := h.Hijack()
+	if err == nil && !c.wroteHdr {
+		c.statusCode, c.wroteHdr = http.StatusSwitchingProtocols, true
+	}
+	return conn, brw, err
 }
 
 // credentialRoots are the first path segments under /api/admin and /api/v1

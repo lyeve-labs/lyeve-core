@@ -175,6 +175,10 @@ func (w *levelCompressWriter) WriteHeader(code int) {
 	if w.hdrSent {
 		return
 	}
+	if informational(code) {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
 	w.hdrSent = true
 
 	if ce := w.Header().Get("Content-Encoding"); ce != "" {
@@ -304,6 +308,13 @@ func envCompressLevel(key string, defaultVal int) int {
 		n = 11
 	}
 	return n
+}
+
+// informational reports whether code announces a response still to come, such
+// as an early hint. A writer that took it for the response would drop the
+// status that follows. A protocol switch is the last status of its response.
+func informational(code int) bool {
+	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
 }
 
 // varies reports whether a Vary line of h names field.
