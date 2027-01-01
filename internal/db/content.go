@@ -2367,14 +2367,14 @@ func bindContentValue(engine string, f domain.SchemaField, v any) (any, error) {
 
 // mssqlNumber answers the text SQL Server is sent for v in a number column.
 // The server turns a float64 into the decimal of its binary value and would
-// keep 123456789.1229999959 for 123456789.123. Text that is no plain decimal
-// is core.ErrNumericForm, as the server refuses it too. A number that rounds
+// keep 123456789.1229999959 for 123456789.123. Text is a plain decimal, with
+// spaces around it or none, and any other is core.ErrNumericForm. A number that rounds
 // to zero in the column is 0, because the server keeps the sign of a text and
 // a unique field would then hold two zeros.
 func mssqlNumber(v any) (string, error) {
 	text, isText := v.(string)
 	if isText {
-		plain, ok := plainDecimal(text)
+		plain, ok := plainDecimal(strings.Trim(text, " "))
 		if !ok {
 			return "", fmt.Errorf("%w: %q", core.ErrNumericForm, text)
 		}
