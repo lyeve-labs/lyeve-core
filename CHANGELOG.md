@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.70.1] - 2027-01-01
+
+### Fixed
+
+- Through the plugin releases this engine pins: a text made of links inside links is read in a time that follows its length. Before, a flow with a step that sends to an AI provider could hold a processor for seconds on a few kilobytes of such text, and the AI assistant and the MCP server read text the same way. A link inside a link is read three deep now, and one held deeper is hidden whole when it could carry a secret.
+
 ## [0.70.0] - 2026-12-28
 
 ### Fixed
