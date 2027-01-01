@@ -164,3 +164,24 @@ func TestRouteTenantsFirst_StoreFailureLogsOnceWithItsRequestID(t *testing.T) {
 	assert.JSONEq(t, `{"error":"The request could not be served, try again shortly.","code":"service_unavailable","request_id":"rid-route-tenant"}`, rec.Body.String())
 	assertOneStoreFailureLine(t, buf, "rid-route-tenant")
 }
+
+// Every content route answers a failed store call through storeError.
+func TestStoreError_LogsOnceWithItsRequestID(t *testing.T) {
+	answer := func(err error) (*httptest.ResponseRecorder, *bytes.Buffer) {
+		buf := storeFailureLog(t)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/content/notes", nil)
+		r = r.WithContext(withRequestID(core.WithTenantID(r.Context(), "acme"), "rid-content"))
+		rr := httptest.NewRecorder()
+		storeError(rr, r, err, "failed to create content")
+		return rr, buf
+	}
+
+	rr, buf := answer(errors.New(storeFailureDriverText))
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code)
+	assert.JSONEq(t, `{"error":"failed to create content","code":"service_unavailable","request_id":"rid-content"}`, rr.Body.String())
+	assertOneStoreFailureLine(t, buf, "rid-content")
+
+	rr, buf = answer(domain.ErrConflict)
+	require.Equal(t, http.StatusConflict, rr.Code)
+	assert.Empty(t, linesFor(t, buf, "rid-content"), "a 4xx is the caller's outcome")
+}
