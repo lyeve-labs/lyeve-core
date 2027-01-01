@@ -241,26 +241,34 @@ func TestSubjectExports_NameTheMembershipTenantsTheyDidNotRead(t *testing.T) {
 // The memberships of a deleted account stay, so its id still says which tenants
 // hold the person's rows. An address says nothing once the account is gone.
 func TestRunSubjectExport_NamesTheMembershipTenantsOfADeletedAccount(t *testing.T) {
-	cleanExportRegistries(t)
-	id := uuid.New()
-	asked := 0
-	compliance.RegisterSubjectEraser(memberResolver{
-		SubjectAccountResolver: fixedAccounts{},
-		tenants:                map[string][]string{id.String(): {"globex"}},
-		asked:                  &asked,
+	plugintest.ForEachDialect(t, func(t *testing.T, host core.Host) {
+		cleanExportRegistries(t)
+		ctx := context.Background()
+		acme := core.WithTenantID(ctx, "acme")
+		id := uuid.New()
+		address := "ida-" + id.String()[:8] + "@example.com"
+		_, err := host.Querier(ctx).Exec(ctx, `INSERT INTO sys_users (id, email, password_hash, tenant_id) VALUES ($1, $2, '', 'acme')`, id, address)
+		require.NoError(t, err)
+		_, err = host.Querier(ctx).Exec(ctx, `DELETE FROM sys_users WHERE id = $1`, id)
+		require.NoError(t, err)
+		asked := 0
+		compliance.RegisterSubjectEraser(memberResolver{
+			SubjectAccountResolver: plugintest.SubjectAccounts(host).(compliance.SubjectAccountResolver),
+			tenants:                map[string][]string{id.String(): {"globex"}},
+			asked:                  &asked,
+		})
+
+		res, err := compliance.RunSubjectExport(acme, strings.ToUpper(id.String()))
+		require.NoError(t, err)
+		assert.True(t, res.Incomplete)
+		assert.Contains(t, errorTexts(res), "member of a tenant this export did not read: globex")
+		assert.Equal(t, 1, asked)
+
+		res, err = compliance.RunSubjectExport(acme, address)
+		require.NoError(t, err)
+		assert.False(t, res.Incomplete, "%v", res.Errors)
+		assert.Equal(t, 1, asked, "an address is no account id")
 	})
-	acme := core.WithTenantID(context.Background(), "acme")
-
-	res, err := compliance.RunSubjectExport(acme, strings.ToUpper(id.String()))
-	require.NoError(t, err)
-	assert.True(t, res.Incomplete)
-	assert.Contains(t, errorTexts(res), "member of a tenant this export did not read: globex")
-	assert.Equal(t, 1, asked)
-
-	res, err = compliance.RunSubjectExport(acme, "ida@example.com")
-	require.NoError(t, err)
-	assert.False(t, res.Incomplete, "%v", res.Errors)
-	assert.Equal(t, 1, asked, "an address is no account id")
 }
 
 // An erasure follows the account id into every tenant without knowing the

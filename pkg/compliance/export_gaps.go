@@ -142,7 +142,7 @@ func tenantsOf(ctx context.Context, identifier string, accounts []SubjectAccount
 
 // noteUnreadTenants adds to result an error and a requested tenant for each of
 // the subject's tenants that read does not name: the home tenants of their
-// accounts, and the tenants those accounts are a member of. An erasure reaches
+// accounts, and the tenants tenantsOf found memberships in. An erasure reaches
 // the subject's rows there, so an export that did not read them is short.
 // Memberships that could not be read add an error alone, because nobody can
 // say how many tenants they name.
