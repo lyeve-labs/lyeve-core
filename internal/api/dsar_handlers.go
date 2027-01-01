@@ -228,9 +228,11 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 // request runs every eraser again and finishes the erasure. When a legal hold
 // covers another account that holds one of the subject's addresses, rows under
 // it are kept and the account is left the same way, and the repeat finishes
-// once that hold has ended. Complete is also false when another account of the
-// same tenant holds one of the addresses: rows under it are kept, because they
-// cannot be told apart from that account's data.
+// once that hold has ended. AwaitsHold says that this is all the erasure waits
+// for. It stays false when an eraser failed too, because that one has a cause
+// to fix and a repeat to run now. Complete is also false when another account
+// of the same tenant holds one of the addresses: rows under it are kept,
+// because they cannot be told apart from that account's data.
 //
 // Warnings says what an eraser left for a person to check, such as rows whose
 // owner it could not read, or that an earlier request may have kept some: the
@@ -245,6 +247,7 @@ type EraseResponse struct {
 	Failed     []string `json:"failed,omitempty"`
 	Errors     []string `json:"errors"`
 	Warnings   []string `json:"warnings,omitempty"`
+	AwaitsHold bool     `json:"awaits_hold,omitempty"`
 	// Holds names the active legal holds that stopped the erasure. Non-empty
 	// means nothing was erased: a zero row count on its own reads as "there
 	// was nothing to erase", which is the opposite of what happened.
@@ -356,6 +359,7 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case errors.Is(err, compliance.ErrErasureAwaitsHold):
+			resp.AwaitsHold = true
 		case result.AwaitingHold > 0:
 			resp.Errors = append(resp.Errors, "repeat the request now to erase the part that failed")
 		default:
