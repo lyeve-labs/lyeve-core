@@ -153,6 +153,44 @@ func TestUsersHandler_SetPasswordRemovalFailureKeepsThePassword(t *testing.T) {
 	})
 }
 
+// The removal is its own transaction in the plugin, so a password write that
+// fails after it cannot give the passkeys back. The answer says they are gone,
+// and the same request sent again completes the change.
+func TestUsersHandler_SetPasswordSaysThePasskeysAreGoneWhenTheWriteFails(t *testing.T) {
+	eachAccountDialect(t, func(t *testing.T, store *db.UserStore) {
+		const body = `{"password":"The-new-password-2"}`
+		failWrite := func(p *passkeyReset) *httptest.ResponseRecorder {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			p.revoker.afterRemoval = func() {
+				p.revoker.afterRemoval = nil
+				cancel()
+			}
+			r := httptest.NewRequest(http.MethodPut, "/api/admin/users/"+p.user.ID.String()+"/password", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			p.h.SetPassword(rr, chiCtx(r.WithContext(ctx), map[string]string{"id": p.user.ID.String()}))
+			return rr
+		}
+
+		p := newPasskeyReset(t, store, "")
+		rr := failWrite(p)
+		require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), `"PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED"`)
+		assert.NotContains(t, rr.Body.String(), "canceled", "the cause stays in the log")
+		stored, err := store.GetByID(context.Background(), p.user.ID)
+		require.NoError(t, err)
+		require.NoError(t, auth.VerifyPassword("bcrypt", stored.PasswordHash, passkeyResetOldPassword))
+		rr = p.set(t, p.user.ID, body)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		p = newPasskeyReset(t, store, "")
+		p.revoker.stored = 0
+		rr = failWrite(p)
+		require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), `"DATABASE_ERROR"`, "no passkey was lost, so the answer names none")
+	})
+}
+
 // A trusted issuer's account has no password here, so the route refuses it
 // before the plugin is asked to remove anything.
 func TestUsersHandler_SetPasswordIssuerAccountRemovesNothing(t *testing.T) {

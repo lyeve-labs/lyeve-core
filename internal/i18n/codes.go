@@ -68,6 +68,10 @@ const (
 	// CodePasskeysNotRemoved refuses to set a password whose reset was to
 	// remove the account's passkeys and could not.
 	CodePasskeysNotRemoved Code = "PASSKEYS_NOT_REMOVED"
+	// CodePasswordNotChangedPasskeysRemoved says a new password could not be
+	// stored after the account's passkeys were removed. The same request sent
+	// again completes the change.
+	CodePasswordNotChangedPasskeysRemoved Code = "PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED"
 
 	// Tenant features
 	CodeTenantFeatureWithheld Code = "TENANT_FEATURE_WITHHELD"

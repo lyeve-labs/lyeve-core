@@ -355,6 +355,9 @@ func (h *UsersHandler) UpdateState(w http.ResponseWriter, r *http.Request) {
 // outlast the new password. The account's passkeys are removed first unless
 // the body sends remove_passkeys false, and the password changes only once
 // the removal succeeded, so a removal failure leaves the password unchanged.
+// The two cannot share a transaction, because the plugin that owns the passkeys
+// opens its own. When the password write fails after the removal, the answer
+// says that the passkeys are gone.
 // A session the change has not ended yet can register a passkey between the
 // removal and the write, so the passkeys are removed again once the write has
 // ended every session.
@@ -405,7 +408,11 @@ func (h *UsersHandler) SetPassword(w http.ResponseWriter, r *http.Request) {
 			respondIssuerAccount(w, r)
 			return
 		}
-		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
+		code := i18n.CodeDatabaseError
+		if removed > 0 {
+			code = i18n.CodePasswordNotChangedPasskeysRemoved
+		}
+		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, code)
 		return
 	}
 	// The hash and the token version moved together above, so the change is

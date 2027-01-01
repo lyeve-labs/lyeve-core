@@ -169,6 +169,10 @@ var translations = map[Code]map[string]string{
 		"en": "The passkeys could not be removed, so the password was not changed. Try again.",
 		"fr": "Les clés d'accès n'ont pas pu être supprimées, le mot de passe n'a donc pas été modifié. Réessayez.",
 	},
+	CodePasswordNotChangedPasskeysRemoved: {
+		"en": "The passkeys were removed, but the new password could not be saved. Try again.",
+		"fr": "Les clés d'accès ont été supprimées, mais le nouveau mot de passe n'a pas pu être enregistré. Réessayez.",
+	},
 
 	// Tenant features
 	CodeTenantFeatureWithheld: {
