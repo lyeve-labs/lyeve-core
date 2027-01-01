@@ -238,6 +238,31 @@ func TestSubjectExports_NameTheMembershipTenantsTheyDidNotRead(t *testing.T) {
 	})
 }
 
+// The memberships of a deleted account stay, so its id still says which tenants
+// hold the person's rows. An address says nothing once the account is gone.
+func TestRunSubjectExport_NamesTheMembershipTenantsOfADeletedAccount(t *testing.T) {
+	cleanExportRegistries(t)
+	id := uuid.New()
+	asked := 0
+	compliance.RegisterSubjectEraser(memberResolver{
+		SubjectAccountResolver: fixedAccounts{},
+		tenants:                map[string][]string{id.String(): {"globex"}},
+		asked:                  &asked,
+	})
+	acme := core.WithTenantID(context.Background(), "acme")
+
+	res, err := compliance.RunSubjectExport(acme, strings.ToUpper(id.String()))
+	require.NoError(t, err)
+	assert.True(t, res.Incomplete)
+	assert.Contains(t, errorTexts(res), "member of a tenant this export did not read: globex")
+	assert.Equal(t, 1, asked)
+
+	res, err = compliance.RunSubjectExport(acme, "ida@example.com")
+	require.NoError(t, err)
+	assert.False(t, res.Incomplete, "%v", res.Errors)
+	assert.Equal(t, 1, asked, "an address is no account id")
+}
+
 // An erasure follows the account id into every tenant without knowing the
 // memberships, so a reader that is down must not reach it or its hold check.
 func TestRunSubjectErasure_NeverAsksForMemberships(t *testing.T) {

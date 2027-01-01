@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
@@ -106,20 +108,27 @@ type subjectTenants struct {
 }
 
 // tenantsOf returns the tenants of accounts, asking each
-// SubjectMembershipResolver among erasers for their memberships. A resolver
-// that fails does not stop the export: the bundle says what it does not know.
-func tenantsOf(ctx context.Context, accounts []SubjectAccount, erasers []SubjectEraser) subjectTenants {
+// SubjectMembershipResolver among erasers for their memberships. An account id
+// that names no account is asked about too, because the memberships of a
+// deleted account can outlive it. A resolver that fails does not stop the
+// export: the bundle says what it does not know.
+func tenantsOf(ctx context.Context, identifier string, accounts []SubjectAccount, erasers []SubjectEraser) subjectTenants {
 	var out subjectTenants
+	var ids []string
 	for _, a := range accounts {
 		out.homes = append(out.homes, a.Tenant)
+		ids = append(ids, a.ID)
+	}
+	if id, err := uuid.Parse(identifier); err == nil && len(ids) == 0 {
+		ids = append(ids, id.String())
 	}
 	for _, e := range erasers {
 		r, ok := e.(SubjectMembershipResolver)
 		if !ok {
 			continue
 		}
-		for _, a := range accounts {
-			tenants, err := r.SubjectMemberships(ctx, a.ID)
+		for _, id := range ids {
+			tenants, err := r.SubjectMemberships(ctx, id)
 			if err != nil {
 				slog.ErrorContext(ctx, "subject export: the subject's memberships could not be read", "err", err)
 				out.membershipsUnread = true
