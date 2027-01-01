@@ -243,7 +243,7 @@ func resolveSubjectAddresses(ctx context.Context, identifier string, erasers []S
 	ctx = context.WithValue(ctx, subjectAddressesAwaitingKey{}, awaiting)
 	ctx = context.WithValue(ctx, requestTenantKey{}, core.TenantIDFromCtx(ctx))
 	if !erasing {
-		ctx = context.WithValue(ctx, subjectTenantsKey{}, tenantsOf(ctx, accounts, erasers))
+		ctx = context.WithValue(ctx, subjectTenantsKey{}, tenantsOf(ctx, identifier, accounts, erasers))
 	}
 	return context.WithValue(ctx, subjectAddressesKey{}, set), nil
 }
