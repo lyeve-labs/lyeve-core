@@ -112,6 +112,9 @@ func bulkArg(engine string, v, null any) any {
 // nvarchar(1), so every mix of null positions compiled a plan of its own. A
 // column whose values are text keeps the bare nil, because the driver has no
 // null it declares as nvarchar(max), so nulls in text fields still add plans.
+// The values of a number column are text too, and its null is an empty one,
+// which bulkTuple turns into NULL. No caller's number is an empty text, because
+// bindContentValue refuses it.
 func bulkNulls(engine string, sc *domain.Schema, d dialect.Dialect, cols []string) []any {
 	if engine != "mssql" {
 		return nil
@@ -126,7 +129,7 @@ func bulkNulls(engine string, sc *domain.Schema, d dialect.Dialect, cols []strin
 		case "integer":
 			nulls[i] = sql.NullInt64{}
 		case "number":
-			nulls[i] = sql.NullFloat64{}
+			nulls[i] = mssql.NVarCharMax("")
 		case "boolean":
 			nulls[i] = sql.NullBool{}
 		case "datetime":
@@ -166,7 +169,7 @@ func (s *ContentStore) insertBatch(ctx context.Context, sc *domain.Schema, schem
 					}
 					args = append(args, bulkArg(engine, v, null))
 				}
-				tuples[k] = "(" + numberedPlaceholders(k*len(cols)+1, len(cols)) + ")"
+				tuples[k] = bulkTuple(k*len(cols)+1, len(cols), g.nulls)
 			}
 			if err := s.insertBulkRows(ctx, sc, schemaName, table, cols, tuples, args, ids, tenantID, written); err != nil {
 				return nil, err
@@ -175,6 +178,23 @@ func (s *ContentStore) insertBatch(ctx context.Context, sc *domain.Schema, schem
 		}
 	}
 	return written, nil
+}
+
+// bulkTuple is one row of a VALUES list: n placeholders numbered from first,
+// the last ones for the columns nulls describes. SQL Server gives each column
+// of the list one type, so a number is cast to its column's there.
+func bulkTuple(first, n int, nulls []any) string {
+	params := make([]string, n)
+	for i := range params {
+		params[i] = "$" + strconv.Itoa(first+i)
+	}
+	for i, null := range nulls {
+		if _, ok := null.(mssql.NVarCharMax); ok {
+			p := &params[n-len(nulls)+i]
+			*p = "CAST(NULLIF(" + *p + ", '') AS NUMERIC(38,10))"
+		}
+	}
+	return "(" + strings.Join(params, ", ") + ")"
 }
 
 // insertBulkRows runs one multi-row INSERT and adds the rows it wrote to

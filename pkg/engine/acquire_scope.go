@@ -21,6 +21,7 @@ type AcquireScope struct {
 	refused atomic.Bool
 	shed    atomic.Bool
 	ended   atomic.Bool
+	kept    atomic.Bool
 }
 
 type acquireScopeKey struct{}
@@ -136,6 +137,18 @@ func Detached(ctx context.Context) bool {
 	s, ok := ctx.Value(acquireScopeKey{}).(*AcquireScope)
 	return ok && s == nil
 }
+
+// KeepAnswer has the request's own server error sent when the pool refused it
+// or its write bound ended it, in place of the busy answer. A handler calls it
+// when the request has already stored something its answer names.
+func (s *AcquireScope) KeepAnswer() {
+	if s != nil {
+		s.kept.Store(true)
+	}
+}
+
+// AnswerKept reports whether KeepAnswer was called.
+func (s *AcquireScope) AnswerKept() bool { return s.kept.Load() }
 
 // Shed lowers the scope's bound to d when d is shorter, and marks the scope
 // as shortened by the load shedder.

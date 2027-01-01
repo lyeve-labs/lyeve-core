@@ -20,7 +20,7 @@ func TestBindContentValue_DatetimeTextIsUTC(t *testing.T) {
 		"2026-10-01 09:30:00",
 		"2026-10-01T09:30",
 	} {
-		bound, err := bindContentValue(f, in)
+		bound, err := bindContentValue("postgres", f, in)
 		got, ok := bound.(time.Time)
 		if err != nil {
 			t.Fatalf("bind %q: %v", in, err)
@@ -29,10 +29,10 @@ func TestBindContentValue_DatetimeTextIsUTC(t *testing.T) {
 			t.Errorf("bind %q = %v, want %v in UTC", in, got, want)
 		}
 	}
-	if got, _ := bindContentValue(f, "not a time"); got != "not a time" {
+	if got, _ := bindContentValue("postgres", f, "not a time"); got != "not a time" {
 		t.Errorf("unparseable text was changed to %v", got)
 	}
-	if got, _ := bindContentValue(domain.SchemaField{Name: "t", FieldType: "text"}, "2026-10-01 09:30:00"); got != "2026-10-01 09:30:00" {
+	if got, _ := bindContentValue("postgres", domain.SchemaField{Name: "t", FieldType: "text"}, "2026-10-01 09:30:00"); got != "2026-10-01 09:30:00" {
 		t.Errorf("a text field was bound as a time: %v", got)
 	}
 }
@@ -55,7 +55,7 @@ func TestBindContentValue_DateIsTheDayAsWritten(t *testing.T) {
 		"2026-13-14":       "2026-13-14",
 		"soon":             "soon",
 	} {
-		got, err := bindContentValue(f, in)
+		got, err := bindContentValue("postgres", f, in)
 		if err != nil {
 			t.Fatalf("bind %v: %v", in, err)
 		}

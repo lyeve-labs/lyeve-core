@@ -16,6 +16,8 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
+	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 )
 
@@ -151,6 +153,69 @@ func TestUsersHandler_SetPasswordRemovalFailureKeepsThePassword(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, before, after)
 	})
+}
+
+// The removal is its own transaction in the plugin, so a password write that
+// fails after it cannot give the passkeys back. The answer says they are gone,
+// and the same request sent again completes the change.
+func TestUsersHandler_SetPasswordSaysThePasskeysAreGoneWhenTheWriteFails(t *testing.T) {
+	eachAccountDialect(t, func(t *testing.T, store *db.UserStore) {
+		const body = `{"password":"The-new-password-2"}`
+		failWrite := func(p *passkeyReset) *httptest.ResponseRecorder {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			p.revoker.afterRemoval = func() {
+				p.revoker.afterRemoval = nil
+				cancel()
+			}
+			r := httptest.NewRequest(http.MethodPut, "/api/admin/users/"+p.user.ID.String()+"/password", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			p.h.SetPassword(rr, chiCtx(r.WithContext(ctx), map[string]string{"id": p.user.ID.String()}))
+			return rr
+		}
+
+		p := newPasskeyReset(t, store, "")
+		rr := failWrite(p)
+		require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), `"PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED"`)
+		assert.NotContains(t, rr.Body.String(), "canceled", "the cause stays in the log")
+		stored, err := store.GetByID(context.Background(), p.user.ID)
+		require.NoError(t, err)
+		require.NoError(t, auth.VerifyPassword("bcrypt", stored.PasswordHash, passkeyResetOldPassword))
+		rr = p.set(t, p.user.ID, body)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		p = newPasskeyReset(t, store, "")
+		p.revoker.stored = 0
+		rr = failWrite(p)
+		require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), `"DATABASE_ERROR"`, "no passkey was lost, so the answer names none")
+	})
+}
+
+// A pool with no free connection is the likeliest reason for the write to
+// fail. The middleware answers such a request with the busy code, which would
+// hide that the passkeys are gone.
+func TestUsersHandler_SetPasswordSaysThePasskeysAreGoneWhenThePoolIsFull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("postgres") {
+		t.Skip("postgres not enabled")
+	}
+	pool := testdb.PostgresWithMaxConns(t, 1)
+	p := newPasskeyReset(t, db.NewUserStore(pool), "")
+	p.revoker.afterRemoval = func() {
+		p.revoker.afterRemoval = nil
+		held, err := pool.Conn(context.Background())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = held.Close() })
+	}
+	r := httptest.NewRequest(http.MethodPut, "/api/admin/users/"+p.user.ID.String()+"/password", strings.NewReader(`{"password":"The-new-password-2"}`))
+	rr := httptest.NewRecorder()
+	apimw.DatabaseBusy(http.HandlerFunc(p.h.SetPassword)).ServeHTTP(rr, chiCtx(r, map[string]string{"id": p.user.ID.String()}))
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), `"PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED"`)
 }
 
 // A trusted issuer's account has no password here, so the route refuses it

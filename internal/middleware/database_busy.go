@@ -46,7 +46,8 @@ const writeAnswerMargin = 5 * time.Second
 // code of their own. When the pool refused this request or its bound ended
 // the work, and its handler then answers with a server error, that is the
 // cause, so this middleware writes the busy answer in its place and drops the
-// handler's body.
+// handler's body. A handler whose request has stored something by then keeps
+// its own answer with engine.AcquireScope.KeepAnswer.
 func DatabaseBusy(next http.Handler) http.Handler {
 	return databaseBusy(db.AcquireWaitLimit)(next)
 }
@@ -115,7 +116,7 @@ func (b *busyWriter) WriteHeader(status int) {
 		return
 	}
 	b.wroteHeader = true
-	if status >= http.StatusInternalServerError && (b.scope.Refused() || b.bound.Cut()) {
+	if status >= http.StatusInternalServerError && !b.scope.AnswerKept() && (b.scope.Refused() || b.bound.Cut()) {
 		b.replaced = true
 		// The router's locale middleware runs inside this one, so the
 		// answer resolves the caller's language itself.

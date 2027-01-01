@@ -64,7 +64,7 @@ func (r *oneRow) Next(dest []driver.Value) error {
 	r.read = true
 	dest[0] = int64(1)
 	if len(dest) > 1 {
-		dest[1] = []byte("KILL QUERY 0")
+		dest[1] = []byte("KILL CONNECTION 0")
 	}
 	return nil
 }

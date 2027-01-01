@@ -108,7 +108,7 @@ func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schem
 	if after, err := h.store.GetByID(r.Context(), schemaName, id); err == nil && after != nil {
 		h.publishAfter(r, core.AfterUpdate, schemaName, id.String(), before, after.Data)
 	} else if err != nil {
-		slog.WarnContext(r.Context(), "content: read after status change failed", "schema", schemaName, "err", err)
+		logContentFailure(r, slog.LevelWarn, "content: read after status change failed", schemaName, err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

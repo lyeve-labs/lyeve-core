@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -971,11 +970,8 @@ func queriedColumns(filters map[string]any, ranges map[string]db.ListRange, cond
 	return out
 }
 
-// storeError answers a failed store call and, when the answer is a 5xx, writes
-// the driver error to the log. The message on the wire is deliberately static,
-// so without this the whole class of engine-side content failures would reach
-// the caller as "failed to create content" and the operator as nothing at all:
-// a 503 in the access log with no line anywhere saying why.
+// storeError answers a failed store call with msg, which never holds the cause.
+// storeFailureStatus logs the cause of a 5xx.
 func storeError(w http.ResponseWriter, r *http.Request, err error, msg string) {
 	if storeRefused(w, r, err) {
 		return
@@ -992,11 +988,7 @@ func storeError(w http.ResponseWriter, r *http.Request, err error, msg string) {
 			"no schema engine is installed, so the engine cannot serve content")
 		return
 	}
-	status := httpStatus(err)
-	if status >= http.StatusInternalServerError {
-		slog.ErrorContext(r.Context(), "content: "+msg, "schema", chi.URLParam(r, "schema"), "status", status, "err", err)
-	}
-	httpx.ErrorReq(w, r, status, msg)
+	httpx.ErrorReq(w, r, storeFailureStatus(r, err), msg)
 }
 
 // storeFailureStatus is httpStatus for a handler that answers the failure

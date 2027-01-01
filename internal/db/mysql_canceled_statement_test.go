@@ -38,6 +38,17 @@ func runningOn(t *testing.T, observer *sql.DB) []int64 {
 	return ids
 }
 
+// requireSessionEnds waits until the server has ended the session id. Nothing
+// it was sent can run after that.
+func requireSessionEnds(t *testing.T, observer *sql.DB, id int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var n int
+		err := observer.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM information_schema.processlist WHERE id = ?`, id).Scan(&n)
+		return err == nil && n == 0
+	}, 3*time.Second, 10*time.Millisecond, "the server still keeps the session of a canceled statement")
+}
+
 // killLeftovers ends what a failed test would leave running on the server.
 func killLeftovers(t *testing.T, observer *sql.DB) {
 	t.Cleanup(func() {
@@ -114,8 +125,11 @@ func TestMySQLConn_ACanceledStatementStopsOnTheServer(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- run(ctx) }()
-			require.Eventually(t, func() bool { return len(runningOn(t, observer)) == 1 }, 10*time.Second, 10*time.Millisecond,
-				"the statement never started")
+			var running []int64
+			require.Eventually(t, func() bool {
+				running = runningOn(t, observer)
+				return len(running) == 1
+			}, 10*time.Second, 10*time.Millisecond, "the statement never started")
 
 			cancel()
 			select {
@@ -124,13 +138,48 @@ func TestMySQLConn_ACanceledStatementStopsOnTheServer(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the caller still waits for a canceled statement")
 			}
-			assert.Eventually(t, func() bool { return len(runningOn(t, observer)) == 0 }, 3*time.Second, 10*time.Millisecond,
-				"the server still runs a statement nobody waits for")
+			// The lock is given back only then. A prepared write is not listed
+			// between its two steps, so an empty list would not prove that it
+			// has stopped.
+			requireSessionEnds(t, observer, running[0])
 		})
 	}
 	var v int
 	require.NoError(t, observer.QueryRowContext(context.Background(), `SELECT v FROM cancel_probe`).Scan(&v))
 	assert.Equal(t, 1, v, "a canceled write landed")
+}
+
+// A statement whose caller left before it was sent is no reason to end the
+// session: an unread result makes the connection busy, not closed, and the
+// transaction on it still commits.
+func TestMySQLConn_ACancelBeforeTheStatementKeepsTheSession(t *testing.T) {
+	pool := testdb.MySQL(t)
+	bg := context.Background()
+	_, err := pool.SQLDB().ExecContext(bg, `CREATE TABLE cancel_probe (v INT NOT NULL)`)
+	require.NoError(t, err)
+	conn, err := pool.SQLDB().Conn(bg)
+	require.NoError(t, err)
+	defer conn.Close()
+	tx, err := conn.BeginTx(bg, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(bg, `INSERT INTO cancel_probe (v) VALUES (1), (2)`)
+	require.NoError(t, err)
+	rows, err := conn.QueryContext(bg, `SELECT v FROM cancel_probe`)
+	require.NoError(t, err)
+	defer rows.Close()
+	require.True(t, rows.Next())
+
+	gone, cancel := context.WithCancel(bg)
+	cancel()
+	_, err = conn.ExecContext(gone, `UPDATE cancel_probe SET v = 3`)
+	require.ErrorIs(t, err, context.Canceled)
+	// A session asked to end is gone well within this.
+	time.Sleep(300 * time.Millisecond)
+
+	require.NoError(t, rows.Close())
+	require.NoError(t, rows.Err())
+	require.NoError(t, tx.Commit())
 }
 
 // Session ids are counted per server. One address can lead to several

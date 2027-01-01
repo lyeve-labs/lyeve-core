@@ -759,7 +759,7 @@ func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if err != nil {
-		slog.WarnContext(r.Context(), "delivery: localizer failed", "schema", sc.Name, "locale", locale, "err", err)
+		logContentFailure(r, slog.LevelWarn, "delivery: localizer failed", sc.Name, err, "locale", locale)
 		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "localization unavailable")
 		return false
 	}

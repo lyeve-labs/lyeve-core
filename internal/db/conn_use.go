@@ -126,14 +126,17 @@ func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
 
 // mysqlSessionQuery asks in one round trip whether the server reads the
 // session's statements, and the literals in them, as utf8mb4, and for the
-// statement that stops whatever the session runs.
+// statement that ends the session and whatever it runs.
 //
 // Session ids are counted per server, and one address can lead to several
 // servers, so that statement names its host too. On another host it asks for
 // session 0, which no server has, so it stops nothing there and the statement
 // it was meant for runs on.
+//
+// It ends the whole session. KILL QUERY does nothing to a session that has not
+// read its statement yet, and the statement would run once the session did.
 const mysqlSessionQuery = `SELECT @@character_set_client = 'utf8mb4' AND @@character_set_connection = 'utf8mb4',
-	CONCAT('KILL QUERY IF(@@hostname = ', QUOTE(@@hostname), ', ', CONNECTION_ID(), ', 0)')`
+	CONCAT('KILL CONNECTION IF(@@hostname = ', QUOTE(@@hostname), ', ', CONNECTION_ID(), ', 0)')`
 
 func readMySQLSession(ctx context.Context, conn driver.QueryerContext) (utf8mb4 bool, stop string, err error) {
 	rows, err := conn.QueryContext(ctx, mysqlSessionQuery, nil)
@@ -171,8 +174,8 @@ type mysqlConn struct {
 	use connUse
 	// prepares has database/sql prepare each statement with arguments.
 	prepares bool
-	// stop is the statement that stops what this session runs, sent through
-	// stopper.
+	// stop is the statement that ends this session on the server, sent
+	// through stopper.
 	stop    string
 	stopper *mysqlStopper
 }
@@ -230,13 +233,16 @@ func (s *mysqlStopper) close() error {
 // stopCanceled stops on the server the statement that ctx canceled. The driver
 // only closes the connection. The server notices that once it has rows to
 // send, so until then the statement keeps its CPU and its locks, and a write
-// runs to its end and commits.
+// runs to its end and commits. The server is asked to end the session, which
+// nothing can use again.
 //
 // It is called where a statement failed or its result closed. The driver has
-// closed the connection by then if it was the cancel that ended it, so a
-// session that can still be used is never named. The caller does not wait.
+// closed the connection by then if it was the cancel that ended it. Ping on a
+// context that has ended sends nothing and says whether it did. IsValid would
+// also call a connection with an unread result closed, and its session can
+// still hold a transaction. The caller does not wait.
 func (c *mysqlConn) stopCanceled(ctx context.Context) {
-	if ctx.Err() == nil || c.IsValid() {
+	if ctx.Err() == nil || !errors.Is(c.Ping(ctx), driver.ErrBadConn) {
 		return
 	}
 	c.stopper.send(ctx, c.stop)
