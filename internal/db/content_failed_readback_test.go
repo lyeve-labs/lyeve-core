@@ -32,7 +32,8 @@ type afterWriteDB struct {
 
 func (d *afterWriteDB) Exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
 	res, err := d.DB.Exec(ctx, q, args...)
-	if err == nil && (strings.HasPrefix(q, "INSERT INTO "+d.table) || strings.HasPrefix(q, "UPDATE "+d.table)) {
+	stmt := strings.TrimSpace(q)
+	if err == nil && (strings.HasPrefix(stmt, "INSERT INTO "+d.table) || strings.HasPrefix(stmt, "UPDATE "+d.table)) {
 		d.written = true
 		d.refuse = d.wrote()
 	}

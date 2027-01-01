@@ -44,6 +44,9 @@ type MemberSessions interface {
 	// SetPassword replaces a member's password and ends every session. A
 	// password the engine's policy refuses answers a *PasswordViolation, and
 	// an account that is no member answers ErrNotFound.
+	//
+	// SetPassword and SetState open a transaction as CreateTenantAccount of
+	// TenantAccountStore does, under the same condition.
 	SetPassword(ctx context.Context, userID uuid.UUID, password string) error
 	// SetState disables or enables a member's account. Disabling ends every
 	// session. An account that is no member answers ErrNotFound, and enabling
