@@ -237,10 +237,12 @@ func (s *mysqlStopper) close() error {
 // nothing can use again.
 //
 // It is called where a statement failed or its result closed. The driver has
-// closed the connection by then if it was the cancel that ended it, so a
-// session that can still be used is never named. The caller does not wait.
+// closed the connection by then if it was the cancel that ended it. Ping on a
+// context that has ended sends nothing and says whether it did. IsValid would
+// also call a connection with an unread result closed, and its session can
+// still hold a transaction. The caller does not wait.
 func (c *mysqlConn) stopCanceled(ctx context.Context) {
-	if ctx.Err() == nil || c.IsValid() {
+	if ctx.Err() == nil || !errors.Is(c.Ping(ctx), driver.ErrBadConn) {
 		return
 	}
 	c.stopper.send(ctx, c.stop)

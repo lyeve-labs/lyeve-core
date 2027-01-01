@@ -149,6 +149,39 @@ func TestMySQLConn_ACanceledStatementStopsOnTheServer(t *testing.T) {
 	assert.Equal(t, 1, v, "a canceled write landed")
 }
 
+// A statement whose caller left before it was sent is no reason to end the
+// session: an unread result makes the connection busy, not closed, and the
+// transaction on it still commits.
+func TestMySQLConn_ACancelBeforeTheStatementKeepsTheSession(t *testing.T) {
+	pool := testdb.MySQL(t)
+	bg := context.Background()
+	_, err := pool.SQLDB().ExecContext(bg, `CREATE TABLE cancel_probe (v INT NOT NULL)`)
+	require.NoError(t, err)
+	conn, err := pool.SQLDB().Conn(bg)
+	require.NoError(t, err)
+	defer conn.Close()
+	tx, err := conn.BeginTx(bg, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(bg, `INSERT INTO cancel_probe (v) VALUES (1), (2)`)
+	require.NoError(t, err)
+	rows, err := conn.QueryContext(bg, `SELECT v FROM cancel_probe`)
+	require.NoError(t, err)
+	defer rows.Close()
+	require.True(t, rows.Next())
+
+	gone, cancel := context.WithCancel(bg)
+	cancel()
+	_, err = conn.ExecContext(gone, `UPDATE cancel_probe SET v = 3`)
+	require.ErrorIs(t, err, context.Canceled)
+	// A session asked to end is gone well within this.
+	time.Sleep(300 * time.Millisecond)
+
+	require.NoError(t, rows.Close())
+	require.NoError(t, rows.Err())
+	require.NoError(t, tx.Commit())
+}
+
 // Session ids are counted per server. One address can lead to several
 // servers, so the request to stop a statement counts only where it ran.
 func TestMySQLConn_AnotherServerStopsNothing(t *testing.T) {
