@@ -2230,7 +2230,7 @@ func buildInsert(sc *domain.Schema, data map[string]any, d dialect.Dialect) (col
 			}
 			v = f.Default
 		}
-		bound, err := bindContentValue(f, v)
+		bound, err := bindContentValue(d.Name(), f, v)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2263,7 +2263,7 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 			v, ok = data[f.Name]
 		}
 		if ok {
-			bound, err := bindContentValue(f, v)
+			bound, err := bindContentValue(d.Name(), f, v)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -2279,7 +2279,7 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 	return sets, args, nil
 }
 
-// bindContentValue prepares a user-supplied field value for binding.
+// bindContentValue prepares a user-supplied field value for binding on engine.
 //
 // A value that came out of encoding/json as a composite (map[string]any for a
 // nested object, []any for a list) cannot be bound by any driver as-is. pgx
@@ -2299,8 +2299,11 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 // rather than handed to the database: PostgreSQL and SQL Server round extra
 // fractional digits and MySQL rounds them with only a note.
 //
+// A number is bound as its text on SQL Server, which mssqlNumber explains, and
+// as it came on the other two, which keep the digits of a float64 as sent.
+//
 // An empty string is bound as NULL in a field domain.EmptyIsNull names.
-func bindContentValue(f domain.SchemaField, v any) (any, error) {
+func bindContentValue(engine string, f domain.SchemaField, v any) (any, error) {
 	if v == "" && domain.EmptyIsNull(f) {
 		return nil, nil
 	}
@@ -2319,6 +2322,14 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 				return nil, fmt.Errorf("%w: field %q: %w", domain.ErrValidation, f.Name, err)
 			}
 			return text, nil
+		case "number":
+			if engine == "mssql" {
+				text, err := mssqlNumber(v)
+				if err != nil {
+					return nil, fmt.Errorf("%w: field %q: %w", domain.ErrValidation, f.Name, err)
+				}
+				return text, nil
+			}
 		}
 	}
 	// A datetime is bound as a time in UTC rather than as the caller's text.
@@ -2352,6 +2363,32 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 		return v, nil
 	}
 	return string(b), nil
+}
+
+// mssqlNumber answers the text SQL Server is sent for v in a number column.
+// The server turns a float64 into the decimal of its binary value and would
+// keep 123456789.1229999959 for 123456789.123. Text that is no plain decimal
+// is core.ErrNumericForm, as the server refuses it too. A number that rounds
+// to zero in the column is 0, because the server keeps the sign of a text and
+// a unique field would then hold two zeros.
+func mssqlNumber(v any) (string, error) {
+	text, isText := v.(string)
+	if isText {
+		plain, ok := plainDecimal(text)
+		if !ok {
+			return "", fmt.Errorf("%w: %q", core.ErrNumericForm, text)
+		}
+		text = plain
+	} else {
+		var err error
+		if text, err = numberFilter(v); err != nil {
+			return "", err
+		}
+	}
+	if strings.HasPrefix(text, "-0.0000000000") && text < "-0.00000000005" {
+		return "0", nil
+	}
+	return text, nil
 }
 
 // fieldColumn returns the physical DB column name for a schema field.
