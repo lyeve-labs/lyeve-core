@@ -38,6 +38,17 @@ func runningOn(t *testing.T, observer *sql.DB) []int64 {
 	return ids
 }
 
+// requireSessionEnds waits until the server has ended the session id. Nothing
+// it was sent can run after that.
+func requireSessionEnds(t *testing.T, observer *sql.DB, id int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var n int
+		err := observer.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM information_schema.processlist WHERE id = ?`, id).Scan(&n)
+		return err == nil && n == 0
+	}, 3*time.Second, 10*time.Millisecond, "the server still keeps the session of a canceled statement")
+}
+
 // killLeftovers ends what a failed test would leave running on the server.
 func killLeftovers(t *testing.T, observer *sql.DB) {
 	t.Cleanup(func() {
@@ -114,8 +125,11 @@ func TestMySQLConn_ACanceledStatementStopsOnTheServer(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- run(ctx) }()
-			require.Eventually(t, func() bool { return len(runningOn(t, observer)) == 1 }, 10*time.Second, 10*time.Millisecond,
-				"the statement never started")
+			var running []int64
+			require.Eventually(t, func() bool {
+				running = runningOn(t, observer)
+				return len(running) == 1
+			}, 10*time.Second, 10*time.Millisecond, "the statement never started")
 
 			cancel()
 			select {
@@ -124,8 +138,10 @@ func TestMySQLConn_ACanceledStatementStopsOnTheServer(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the caller still waits for a canceled statement")
 			}
-			assert.Eventually(t, func() bool { return len(runningOn(t, observer)) == 0 }, 3*time.Second, 10*time.Millisecond,
-				"the server still runs a statement nobody waits for")
+			// The lock is given back only then. A prepared write is not listed
+			// between its two steps, so an empty list would not prove that it
+			// has stopped.
+			requireSessionEnds(t, observer, running[0])
 		})
 	}
 	var v int
