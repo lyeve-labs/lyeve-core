@@ -1012,8 +1012,12 @@ body (json, newline):
               "application/json": {
                 "schema": {
                   "properties": {
+                    "awaits_hold": {
+                      "description": "True when no part failed and the erasure waits for a legal hold on another account to end",
+                      "type": "boolean"
+                    },
                     "complete": {
-                      "description": "True only when every part erased and no legal hold kept any",
+                      "description": "True only when every part erased, no legal hold kept any and no row was kept because another account shares an address",
                       "type": "boolean"
                     },
                     "errors": {
@@ -1031,7 +1035,7 @@ body (json, newline):
                       "type": "array"
                     },
                     "holds": {
-                      "description": "Legal holds that kept data",
+                      "description": "Legal holds on the subject that stopped the erasure, so nothing was erased",
                       "items": {
                         "type": "object"
                       },
@@ -1061,15 +1065,19 @@ body (json, newline):
                 }
               }
             },
-            "description": "Erased. complete is false when a legal hold kept data"
+            "description": "Erased. complete is false when a legal hold on the subject stopped the erasure, and nothing was erased then"
           },
           "207": {
             "content": {
               "application/json": {
                 "schema": {
                   "properties": {
+                    "awaits_hold": {
+                      "description": "True when no part failed and the erasure waits for a legal hold on another account to end",
+                      "type": "boolean"
+                    },
                     "complete": {
-                      "description": "True only when every part erased and no legal hold kept any",
+                      "description": "True only when every part erased, no legal hold kept any and no row was kept because another account shares an address",
                       "type": "boolean"
                     },
                     "errors": {
@@ -1087,7 +1095,7 @@ body (json, newline):
                       "type": "array"
                     },
                     "holds": {
-                      "description": "Legal holds that kept data",
+                      "description": "Legal holds on the subject that stopped the erasure, so nothing was erased",
                       "items": {
                         "type": "object"
                       },

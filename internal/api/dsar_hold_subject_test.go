@@ -224,7 +224,11 @@ func TestDSARHandler_Erase_UnreadableLinksRefuse(t *testing.T) {
 // visitedAccount resolves the subject to one account in acme whose second
 // address a held account of another tenant holds too. Its erasure runs last,
 // as the engine's account eraser does.
-type visitedAccount struct{ sharingAccount }
+type visitedAccount struct {
+	sharingAccount
+	// neighbor adds an address another account of the same tenant holds.
+	neighbor bool
+}
 
 const visitorID = "0b9d7e4c-1a2f-4e6b-8c3d-5f7a9e1b2c40"
 
@@ -234,7 +238,18 @@ func (a visitedAccount) SubjectAccounts(ctx context.Context, identifier string) 
 	if identifier == "both@example.com" {
 		return []compliance.SubjectAccount{{ID: visitorID, Tenant: "globex", Addresses: []string{identifier}}}, nil
 	}
-	return a.sharingAccount.SubjectAccounts(ctx, identifier)
+	accounts, err := a.sharingAccount.SubjectAccounts(ctx, identifier)
+	if a.neighbor {
+		accounts[0].Addresses = append(accounts[0].Addresses, "desk@example.com")
+	}
+	return accounts, err
+}
+
+func (a visitedAccount) AddressHolders(_ context.Context, tenant, address string) ([]compliance.SubjectAccount, error) {
+	if !a.neighbor || address != "desk@example.com" {
+		return nil, nil
+	}
+	return []compliance.SubjectAccount{{ID: "4c8e1f7a-3d5b-4a9c-b2e6-7f0d1a3c5e84", Tenant: tenant, Addresses: []string{address}}}, nil
 }
 
 type failingEraser struct{ err error }
@@ -248,21 +263,23 @@ func (f failingEraser) EraseSubject(context.Context, string) (int64, error) { re
 // the address nor the other account.
 func TestDSARHandler_Erase_WaitsForAHoldOnAnotherAccount(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		err     error
-		failed  []string
-		reasons int
-		now     bool
+		name     string
+		err      error
+		neighbor bool
+		failed   []string
+		reasons  int
+		now      bool
 	}{
-		{"nothing failed", nil, []string{"account"}, 3, false},
-		{"a part failed too", errors.New("connection refused: 127.0.0.1:5432"), []string{"mail", "account"}, 4, true},
+		{"nothing failed", nil, false, []string{"account"}, 3, false},
+		{"a part failed too", errors.New("connection refused: 127.0.0.1:5432"), false, []string{"mail", "account"}, 4, true},
+		{"an address is shared too", nil, true, []string{"account"}, 4, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() {
 				compliance.ResetSubjectErasers()
 				compliance.ResetHoldChecker()
 			})
-			compliance.RegisterSubjectEraser(visitedAccount{})
+			compliance.RegisterSubjectEraser(visitedAccount{neighbor: tc.neighbor})
 			compliance.RegisterSubjectEraser(failingEraser{tc.err})
 			compliance.RegisterHoldChecker(namedHolds{visitorID: "h-1"})
 
@@ -276,11 +293,15 @@ func TestDSARHandler_Erase_WaitsForAHoldOnAnotherAccount(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
 			assert.False(t, resp.Complete)
 			assert.Equal(t, tc.failed, resp.Failed)
+			assert.Equal(t, !tc.now, strings.Contains(rr.Body.String(), `"awaits_hold":true`),
+				"the field is set only while there is nothing to fix: %s", rr.Body.String())
 			assert.Empty(t, resp.Holds, "no hold is on the subject")
 			reasons := strings.Join(resp.Errors, "\n")
 			assert.Len(t, resp.Errors, tc.reasons)
 			assert.Contains(t, reasons, "a legal hold covers another account's data; repeat the request once that hold has ended to finish the erasure")
 			assert.Contains(t, reasons, "signed out and locked")
+			assert.Equal(t, tc.neighbor, strings.Contains(reasons, "cannot be told apart from another account's data"),
+				"no repeat reaches the shared rows, so the answer names them while it waits: %s", reasons)
 			assert.NotContains(t, reasons, "repeat the request to finish", "a repeat before the hold ends cannot finish")
 			assert.Equal(t, tc.now, strings.Contains(reasons, "repeat the request now to erase the part that failed"), reasons)
 			for _, private := range []string{"@", visitorID, "globex", "h-1", "127.0.0.1"} {
