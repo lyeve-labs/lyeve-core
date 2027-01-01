@@ -26,6 +26,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A capture sink learns which tenant a request ran in from `RequestTenantID` on `observability.CaptureEntry`. The engine files a super admin's call about another tenant under no tenant, so a sink that keeps what a tenant's own rule chose can now recognize the rule there. A sink must not store or show it.
 - A plugin that runs an erasure learns that rows wait for a legal hold on somebody else to end, through `compliance.ErrErasureAwaitsHold` and `AwaitingHold` on `compliance.ErasureResult`. One that erases can ask `compliance.ErasureAwaitsHold` during the run.
 - `POST /api/admin/gdpr/erase` answers with `awaits_hold` set to `true` when no part failed and the erasure waits for a legal hold on another account to end. Such an answer also names parts in `failed`, so a client could not tell it from a failure.
+- Through the localization release this engine pins: the public delivery routes serve an entry in a locale the tenant enabled. They serve only published translations, and a tenant with no stored locale settings is served none.
+- Through the cache release this engine pins: saving a translation clears the cached responses of its content type, and changing a tenant's locale settings clears every cached response of that tenant.
+- Through the A/B testing release this engine pins: a GDPR access or portability request includes the person's exposures and conversions in each tenant it covers.
 
 ### Fixed
 
@@ -108,6 +111,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A plugin route that sends an early hint (103) before its response keeps the status of that response. On a request that accepts compression, or on a route with cache headers, the client read a 200 in place of any status that followed, errors included.
 - On SQL Server, a number saved through the Content API is stored as it was sent. Before, `123456789.123` was stored as `123456789.1229999959`, so a filter for the exact number could miss the entry, and a unique number field took the same number again when another way of writing it had kept its digits. In a bulk create, an empty text in a number field is refused, as it is in a single create, and no longer stored as 0. A number stored before keeps its value until it is saved again. Until then a unique field does not see that it is the same as a new one. The same holds for a number written through GraphQL, which keeps the old form until the GraphQL plugin's next release.
 - `PUT /api/admin/users/{id}/password` answers 503 with the code `PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED` when the account's passkeys were removed and the new password could then not be stored. Before, it answered `DATABASE_ERROR` and did not say that the passkeys were gone. Sending the request again completes the change.
+- Through the content release this engine pins: an old entry of a deleted content type that is moved to another type while the deleted type's entries are being cleaned up stays. Before, the move answered 200 and the entry was then deleted.
+- Through the same release: an update that a validation rule refuses counts as a refused write, so an alert rule on `content.validation_refused` sees it. On SQL Server, recording history and activity no longer fills the plan cache with a plan for nearly every write.
 
 ### Security
 
@@ -115,6 +120,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The engine hands the bodies of the same routes to no request capture plugin. The LyEve request capture plugin already stored none of these calls.
 - With `LYEVE_DEBUG_TRACER_ENABLED=true`, the report a super admin asks for with `X-Debug: true` is no longer kept in a request capture, or for an `Idempotency-Key` with an idempotency plugin that reads the engine's mark. Before, both kept it under the tenant the super admin worked in, where an admin of that tenant could read the queries and errors in it. A retry of such a request with the same key answers 409. The same holds for a super admin's call with that header to a plugin route under `/api/admin`, which gets the plain answer. A report stored before the upgrade stays readable until its capture or key expires.
 - The log lines of a plugin that failed on a stored change or for a content request, of an event the message broker did not take, and of a content request the database failed are no longer filed under the tenant. They can hold the database's own message or the broker's address, and an admin of that tenant could read them in the log views. An operator reads them in the whole log, where all but the last name the tenant in `tenant`. The line of a failed content request is now the warning `store call failed` that the other routes write, with the route and the request id, in place of an error that started with `content:`.
+- Through the localization release this engine pins: a draft translation is no longer served to readers who may not read drafts. Before, a change to the source entry marked the draft as outdated, and an outdated translation was served. An outdated translation stored before the upgrade is not served until a translator publishes it again with **Mark translated**.
+- Through the same release: a tenant that localization is withheld from gets an entry's own fields. Before, content reads that asked for a locale still merged its stored translations.
 
 ## [0.70.0] - 2026-12-28
 

@@ -18,7 +18,7 @@
 # Generated 2026-11-28T01:53:07Z from origin default branches.
 
 lyeve-libs = e725434614a2ff1fc613c43f2b40662488f3a920
-lyeve-plugin-ab-testing = 710d711f3fc61ce8d3f4da155ad1caab9dcaad64
+lyeve-plugin-ab-testing = 7013c367b8a6ad8b6c23958db205ea67db57418e
 lyeve-plugin-ai = 992bbe9cc5dae3b25883012644a236926841e4c5
 lyeve-plugin-analytics = 3e1d3b2ea758d071f0b3e18a2e6bf6ef73b53933
 lyeve-plugin-apianalytics = 66df6a869484cb9fb8e59c8e4825d7a6c75625dd
@@ -26,10 +26,10 @@ lyeve-plugin-apikey = 4202bf9801e0268ffc4062c4764d473263e27d96
 lyeve-plugin-audit = 527f9cd4da901bb3b2fc620142adaa4d68354b12
 lyeve-plugin-builder = 6949535b8cd7af117a30963428b97b2a44d83856
 lyeve-plugin-bulk-import = 6bbb02332d4cbe22cb7f22e8e34b6e540ef835a7
-lyeve-plugin-cache = 6da8307665ad21ab9a51f82c4880ff978ba0558a
+lyeve-plugin-cache = ebada1f3b9a898a10b21f132e411910428e5e426
 lyeve-plugin-captcha = 0f54e86d1620a07b012be2989fa359d7eb1f9020
 lyeve-plugin-cluster = 9c985ba4ac394b22853365cd7d4577c4ecb4f7e3
-lyeve-plugin-content = c896c48915fe0851d442646ec70022b430e4bbbc
+lyeve-plugin-content = 041f8ccd6db42265ea8935b400f41903472e150e
 lyeve-plugin-cron = c89da668f9196ed2dfe46a89b94665d6f6527d4d
 lyeve-plugin-data-export = dc266657e24c7dbd818aaa20c3b7002621259d34
 lyeve-plugin-data-residency = 933949f9d1283bcf789e74fa903cee6cca2d23bb
@@ -42,7 +42,7 @@ lyeve-plugin-goroutine-engine = dfa5210547e08b5698c328b6d90f00a306c4453c
 lyeve-plugin-graphql = 7867c38a462b305dd436c1a618fd8d9d91568356
 lyeve-plugin-grpc = 2fa080df424c0c063b177e568f6aad8a8539b9b5
 lyeve-plugin-idempotency = ccbe279cedb9d3cf538b905ba7fb025c52fe5a2b
-lyeve-plugin-localization = 1e4458cd8f2dee3f04e348f396855962c0ddcbcc
+lyeve-plugin-localization = e31facc3822a143252d501cb8c54033c22dd1a41
 lyeve-plugin-logging = afd160b604df9f16c34c23a0f89b8ab5795d13bb
 lyeve-plugin-magic-link = 094fdfc4e802932132022c46c4f1ad58f4f7dd71
 lyeve-plugin-mcp = 42d01fa68fa012d86570185a5a0ea8f05ff7d5e1
