@@ -16,6 +16,8 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
+	"github.com/lyeve-labs/lyeve-core/internal/testdb"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 )
 
@@ -189,6 +191,31 @@ func TestUsersHandler_SetPasswordSaysThePasskeysAreGoneWhenTheWriteFails(t *test
 		require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
 		assert.Contains(t, rr.Body.String(), `"DATABASE_ERROR"`, "no passkey was lost, so the answer names none")
 	})
+}
+
+// A pool with no free connection is the likeliest reason for the write to
+// fail. The middleware answers such a request with the busy code, which would
+// hide that the passkeys are gone.
+func TestUsersHandler_SetPasswordSaysThePasskeysAreGoneWhenThePoolIsFull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if !testdb.ShouldTest("postgres") {
+		t.Skip("postgres not enabled")
+	}
+	pool := testdb.PostgresWithMaxConns(t, 1)
+	p := newPasskeyReset(t, db.NewUserStore(pool), "")
+	p.revoker.afterRemoval = func() {
+		p.revoker.afterRemoval = nil
+		held, err := pool.Conn(context.Background())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = held.Close() })
+	}
+	r := httptest.NewRequest(http.MethodPut, "/api/admin/users/"+p.user.ID.String()+"/password", strings.NewReader(`{"password":"The-new-password-2"}`))
+	rr := httptest.NewRecorder()
+	apimw.DatabaseBusy(http.HandlerFunc(p.h.SetPassword)).ServeHTTP(rr, chiCtx(r, map[string]string{"id": p.user.ID.String()}))
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), `"PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED"`)
 }
 
 // A trusted issuer's account has no password here, so the route refuses it

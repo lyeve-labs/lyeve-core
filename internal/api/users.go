@@ -18,6 +18,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/logging"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
@@ -411,6 +412,7 @@ func (h *UsersHandler) SetPassword(w http.ResponseWriter, r *http.Request) {
 		code := i18n.CodeDatabaseError
 		if removed > 0 {
 			code = i18n.CodePasswordNotChangedPasskeysRemoved
+			engine.AcquireScopeFrom(r.Context()).KeepAnswer()
 		}
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, code)
 		return
