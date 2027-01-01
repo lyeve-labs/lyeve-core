@@ -185,3 +185,49 @@ func TestStoreError_LogsOnceWithItsRequestID(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rr.Code)
 	assert.Empty(t, linesFor(t, buf, "rid-content"), "a 4xx is the caller's outcome")
 }
+
+// unsavedRevisions is a revision store that cannot keep the row a write
+// replaces.
+type unsavedRevisions struct{ memRevisions }
+
+func (*unsavedRevisions) SaveRecordRevision(context.Context, string, uuid.UUID, map[string]any, *uuid.UUID) error {
+	return errors.New(storeFailureDriverText)
+}
+
+// A content request asks plugins for a row's history, its language and its
+// rules, and each keeps tables of its own.
+func TestContentHandler_PluginFailuresAreFiledUnderNoTenant(t *testing.T) {
+	failed := errors.New(storeFailureDriverText)
+	item := func() *domain.Content {
+		return &domain.Content{ID: uuid.New(), SchemaName: "notes", Data: map[string]any{"title": "First"}}
+	}
+	for name, run := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"snapshot": func(_ http.ResponseWriter, r *http.Request) {
+			h := &ContentHandler{revisions: &revisionProvider{s: &unsavedRevisions{}}}
+			h.snapshot(r, "notes", uuid.New(), nil)
+		},
+		"localizer": func(w http.ResponseWriter, r *http.Request) {
+			(&ContentHandler{}).localize(w, r, &recordingLocalizer{fail: failed}, "fr", item())
+		},
+		"page localizer": func(w http.ResponseWriter, r *http.Request) {
+			loc := &batchLocalizer{recordingLocalizer: recordingLocalizer{fail: failed}}
+			(&ContentHandler{}).localizeAll(w, r, loc, "fr", "notes", []*domain.Content{item()})
+		},
+		"delivery localizer": func(w http.ResponseWriter, r *http.Request) {
+			(&ContentHandler{}).deliveryLocalize(w, r, &deliveryLocalizer{fail: failed}, "fr", &core.Schema{Name: "notes"}, nil, []*domain.Content{item()})
+		},
+		"rules": func(w http.ResponseWriter, r *http.Request) { rulesUnavailable(w, r, failed) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := storeFailureLog(t)
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/content/notes", nil)
+			r = r.WithContext(withRequestID(core.WithTenantID(r.Context(), "acme"), "rid-plugin"))
+			run(httptest.NewRecorder(), r)
+			lines := linesFor(t, buf, "rid-plugin")
+			require.Len(t, lines, 1)
+			assert.Contains(t, lines[0]["err"], storeFailureDriverText)
+			assert.Equal(t, "acme", lines[0]["tenant"])
+			assert.NotContains(t, lines[0], "tenant_id")
+		})
+	}
+}

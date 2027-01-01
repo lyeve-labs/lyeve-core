@@ -25,7 +25,7 @@ func (b *batchLocalizer) LocalizeAll(ctx context.Context, schema string, entryID
 	out := make([]map[string]any, 0, len(data))
 	resolved := make([]string, 0, len(data))
 	for i := range data {
-		var r recordingLocalizer
+		r := recordingLocalizer{fail: b.fail}
 		d, loc, err := r.Localize(ctx, schema, entryIDs[i], locale, data[i])
 		if err != nil {
 			return nil, nil, err
