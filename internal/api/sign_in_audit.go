@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"net"
 	"net/http"
@@ -37,6 +38,10 @@ type signInAttempt struct {
 	http.ResponseWriter
 	status int
 	step   string
+	// method is how the person proved who they are, "password" when empty.
+	method string
+	// site is the built site a member signs in to, empty for staff.
+	site string
 	// email is the address as typed. It names the attempt by its digest when
 	// no account matched.
 	email   string
@@ -98,6 +103,11 @@ func watchSignIn(w http.ResponseWriter, step string) *signInAttempt {
 // account nor an address, such as a body that did not parse, is not a
 // sign-in attempt and records nothing.
 func (h *AuthHandler) auditSignIn(r *http.Request, a *signInAttempt) {
+	h.recordSignIn(r.Context(), a, reqparse.RemoteIP(r), r.UserAgent())
+}
+
+// recordSignIn is auditSignIn for a sign-in that arrives without its request.
+func (h *AuthHandler) recordSignIn(ctx context.Context, a *signInAttempt, ip, userAgent string) {
 	if h.host == nil || (a.account == uuid.Nil && a.email == "") {
 		return
 	}
@@ -108,7 +118,10 @@ func (h *AuthHandler) auditSignIn(r *http.Request, a *signInAttempt) {
 	case a.status == http.StatusOK:
 		action = auditActionSignInMFARequired
 	}
-	after := map[string]any{"method": "password", "step": a.step, "status": a.status}
+	after := map[string]any{"method": cmp.Or(a.method, "password"), "step": a.step, "status": a.status}
+	if a.site != "" {
+		after["site"] = a.site
+	}
 	resourceID := ""
 	if a.account != uuid.Nil {
 		resourceID = a.account.String()
@@ -116,15 +129,18 @@ func (h *AuthHandler) auditSignIn(r *http.Request, a *signInAttempt) {
 		after["subject_digest"] = compliance.SubjectDigest(core.NormalizeEmail(a.email))
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), signInAuditWait)
+	ctx, cancel := context.WithTimeout(ctx, signInAuditWait)
 	defer cancel()
 	if a.tenant != "" {
 		ctx = core.WithTenantID(ctx, a.tenant)
 	}
 	// The password proved who is acting, so the account is the actor. A
-	// refused attempt proved nothing and has none.
+	// refused attempt proved nothing and has none, and a session the request
+	// arrived with is not who made it.
+	var actor *core.AuthClaims
 	if action != auditActionSignInRefused {
-		ctx = context.WithValue(ctx, core.ClaimsKey, &core.AuthClaims{UserID: resourceID, TenantID: a.tenant})
+		actor = &core.AuthClaims{UserID: resourceID, TenantID: a.tenant}
 	}
-	compliance.RecordAuditWithState(ctx, h.host, action, "user", resourceID, reqparse.RemoteIP(r), r.UserAgent(), nil, after)
+	ctx = context.WithValue(ctx, core.ClaimsKey, actor)
+	compliance.RecordAuditWithState(ctx, h.host, action, "user", resourceID, ip, userAgent, nil, after)
 }

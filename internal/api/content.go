@@ -68,6 +68,16 @@ func (h *ContentHandler) revisionStore(w http.ResponseWriter, r *http.Request) (
 	return nil, false
 }
 
+// logContentFailure logs the failure of a plugin or the store that the answer
+// does not name. The error can hold the database driver's text, and a tenant's
+// admins read every line filed under it, so the line is filed under no tenant
+// and names it in its own key.
+func logContentFailure(r *http.Request, level slog.Level, msg, schema string, err error, args ...any) {
+	ctx := r.Context()
+	args = append([]any{"tenant", core.TenantIDFromCtx(ctx), "schema", schema, "err", err}, args...)
+	slog.Log(core.LogContextWithoutTenant(ctx), level, msg, args...)
+}
+
 // snapshot records the state of a record before the write that replaces it.
 // A failure never fails the write: the update the caller asked for has
 // already been validated and the history is the secondary record. With no
@@ -82,7 +92,7 @@ func (h *ContentHandler) snapshot(r *http.Request, schemaName string, id uuid.UU
 		return
 	}
 	if err := store.SaveRecordRevision(r.Context(), schemaName, id, data, actorID(r)); err != nil {
-		slog.WarnContext(r.Context(), "content: pre-update snapshot failed", "schema", schemaName, "id", id, "err", err)
+		logContentFailure(r, slog.LevelWarn, "content: pre-update snapshot failed", schemaName, err, "id", id)
 	}
 }
 
@@ -125,7 +135,7 @@ func (h *ContentHandler) localize(w http.ResponseWriter, r *http.Request, loc co
 	}
 	data, resolved, err := loc.Localize(r.Context(), item.SchemaName, item.ID.String(), locale, item.Data)
 	if err != nil {
-		slog.WarnContext(r.Context(), "content: localizer failed", "schema", item.SchemaName, "locale", locale, "err", err)
+		logContentFailure(r, slog.LevelWarn, "content: localizer failed", item.SchemaName, err, "locale", locale)
 		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "localization unavailable")
 		return false
 	}
@@ -160,7 +170,7 @@ func (h *ContentHandler) localizeAll(w http.ResponseWriter, r *http.Request, loc
 		err = fmt.Errorf("localizer answered %d entries and %d locales for %d", len(out), len(resolved), len(items))
 	}
 	if err != nil {
-		slog.WarnContext(r.Context(), "content: localizer failed", "schema", schemaName, "locale", locale, "err", err)
+		logContentFailure(r, slog.LevelWarn, "content: localizer failed", schemaName, err, "locale", locale)
 		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "localization unavailable")
 		return false
 	}
@@ -238,6 +248,39 @@ func (h *ContentHandler) runBeforeRequest(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	return true
+}
+
+// relatedGate returns what tells, for each type a read about listed reaches,
+// whether its entries may be in the answer: they are read over REST, and no
+// BeforeRequest hook refuses a list of them. Whether the caller may read them is
+// a question of its own. It asks once for each type of the request, and never
+// for listed, which its own handler has asked about.
+func (h *ContentHandler) relatedGate(r *http.Request, listed string) func(schema string) bool {
+	served := map[string]bool{core.TableName(listed): true}
+	return func(schema string) bool {
+		table := core.TableName(schema)
+		ok, asked := served[table]
+		if !asked {
+			ok = h.relatedServed(r, schema)
+			served[table] = ok
+		}
+		return ok
+	}
+}
+
+func (h *ContentHandler) relatedServed(r *http.Request, schema string) bool {
+	if h.schemas != nil {
+		s, err := h.schemas.GetByName(r.Context(), schema)
+		if err == nil && s != nil && !s.Transports.CanRead(core.TransportREST) {
+			return false
+		}
+	}
+	return h.hooks.Run(r.Context(), hooks.Event{
+		Type:   hooks.BeforeRequest,
+		Schema: schema,
+		Method: "list",
+		Data:   map[string]any{"method": "list"},
+	}) == nil
 }
 
 // publishAfter fires the after-write lifecycle event through the one builder
@@ -397,8 +440,8 @@ func (h *ContentHandler) hiddenFieldsBy(r *http.Request, schemas core.SchemaSour
 // populate resolves ?populate= and ?depth= on items, putting every relation
 // the walk reaches through the same checks a direct read of its target gets.
 // A relation into a schema the caller may not read, by its credential's list
-// or by the rules, is left out of the entry, and one it may read comes back
-// with the target's field mask applied.
+// or by the rules, is left out of the entry, and so is one related refuses.
+// One it may read comes back with the target's field mask applied.
 //
 // A relation the store cannot read, or a rule store that cannot answer,
 // fails the read rather than serving the relation empty, and a walk past its
@@ -407,7 +450,7 @@ func (h *ContentHandler) hiddenFieldsBy(r *http.Request, schemas core.SchemaSour
 // wildcard or a depth reaches it. A relation field the caller's mask hides
 // on the items' own type is not read. populate reports false after writing
 // the answer.
-func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items []*domain.Content, hidden core.HiddenFields) bool {
+func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items []*domain.Content, hidden core.HiddenFields, related func(string) bool) bool {
 	cfg, ok := parsePopulateFromQuery(r)
 	if !ok {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid query parameter: depth")
@@ -446,6 +489,10 @@ func (h *ContentHandler) populate(w http.ResponseWriter, r *http.Request, items 
 				decided[target] = d
 				return nil, nil, false, core.RowReach{}, false
 			}
+		}
+		if !related(target) {
+			decided[target] = d
+			return nil, nil, false, core.RowReach{}, false
 		}
 		reach, err := h.authorize(r, target, "read")
 		switch {
@@ -556,7 +603,7 @@ func (h *ContentHandler) prepareCreate(w http.ResponseWriter, r *http.Request, s
 // not-found, a conflict or a validation sentinel inside it says nothing about
 // the entry the caller sent. The cause goes to the log, never the wire.
 func rulesUnavailable(w http.ResponseWriter, r *http.Request, err error) {
-	slog.ErrorContext(r.Context(), "content: content rules unavailable", "schema", chi.URLParam(r, "schema"), "err", err)
+	logContentFailure(r, slog.LevelError, "content: content rules unavailable", chi.URLParam(r, "schema"), err)
 	msg := "the content rules could not be checked, so the write was not stored"
 	if errors.Is(err, core.ErrNoContentRules) {
 		msg = "the schema engine supplies no content rules, so the engine cannot accept content writes"

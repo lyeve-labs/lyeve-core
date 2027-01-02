@@ -348,13 +348,13 @@ func (d *deliveryReader) schema(name string) (*core.Schema, error) {
 }
 
 // servesEveryRow reports whether a caller nobody knows reaches every row of
-// sc. A type with an owner is never served, whatever the rules answer. For a
-// type without one, rules that know about rows are asked, because a checker may
+// sc. A type that keeps private rows is never served, whatever the rules
+// answer. For any other, rules that know about rows are asked, because a checker may
 // narrow even a caller nobody knows. The rules that ship with the product give
 // a caller with no role and no person every row, so under them this narrows
 // nothing.
 func (d *deliveryReader) servesEveryRow(sc *core.Schema) (bool, error) {
-	if sc.WithOwner {
+	if sc.KeepsPrivateRows() {
 		return false, nil
 	}
 	scoper, ok := d.h.checker().(core.RowScoper)
@@ -658,28 +658,35 @@ func (h *ContentHandler) deliveryBeforeRequest(w http.ResponseWriter, r *http.Re
 }
 
 // deliveryPopulate resolves populate and depth over belongs_to relations
-// only, each put to the delivery gate: a to-many relation and a target
-// delivery does not serve are left out, and a target it serves comes back
-// with its own hidden fields left out and as null when it is not published.
+// only, each put to the delivery gate: a to-many relation, a target delivery
+// does not serve and one a BeforeRequest hook refuses are left out, and a
+// target it serves comes back with its own hidden fields left out and as null
+// when it is not published. An answer a hook left a relation out of is not for
+// a shared cache, because the hook can answer the next caller otherwise.
 // A to-many relation would pull every entry it reaches, with no bound. A
 // relation field the caller's mask hides on the items' own type is not read.
 // A definition or a relation that cannot be read answers 503, never an
 // answer with the relation left empty.
-func (h *ContentHandler) deliveryPopulate(w http.ResponseWriter, r *http.Request, d *deliveryReader, items []*domain.Content, cfg domain.PopulateConfig, hidden core.HiddenFields) bool {
+func (h *ContentHandler) deliveryPopulate(w http.ResponseWriter, r *http.Request, d *deliveryReader, sc *core.Schema, items []*domain.Content, cfg domain.PopulateConfig, hidden core.HiddenFields) bool {
 	if cfg.IsEmpty() || len(items) == 0 {
 		return true
 	}
+	related := h.relatedGate(r, sc.Name)
 	var gateErr error
 	gate := func(_ context.Context, f domain.SchemaField) (func(map[string]any) map[string]any, func(string) bool, bool, core.RowReach, bool) {
 		if f.RelationType != core.RelBelongsTo && f.RelationType != "" {
 			return nil, nil, false, core.RowReach{}, false
 		}
-		sc, err := d.schema(f.RelationTo)
-		if err != nil || sc == nil {
+		target, err := d.schema(f.RelationTo)
+		if err != nil || target == nil {
 			gateErr = errors.Join(gateErr, err)
 			return nil, nil, false, core.RowReach{}, false
 		}
-		hidden, err := d.hiddenFields(sc)
+		if !related(target.Name) {
+			w.Header().Set(apimw.PrivateResponseHeader, "1")
+			return nil, nil, false, core.RowReach{}, false
+		}
+		hidden, err := d.hiddenFields(target)
 		if err != nil {
 			gateErr = errors.Join(gateErr, err)
 			return nil, nil, false, core.RowReach{}, false
@@ -752,7 +759,7 @@ func (h *ContentHandler) deliveryLocalize(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if err != nil {
-		slog.WarnContext(r.Context(), "delivery: localizer failed", "schema", sc.Name, "locale", locale, "err", err)
+		logContentFailure(r, slog.LevelWarn, "delivery: localizer failed", sc.Name, err, "locale", locale)
 		httpx.ErrorReq(w, r, http.StatusServiceUnavailable, "localization unavailable")
 		return false
 	}
@@ -870,7 +877,7 @@ func (h *ContentHandler) DeliveryList(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, err, "failed to list content")
 		return
 	}
-	if !h.deliveryPopulate(w, r, d, items, q.populate, hidden) {
+	if !h.deliveryPopulate(w, r, d, sc, items, q.populate, hidden) {
 		return
 	}
 	if !h.deliveryLocalize(w, r, loc, q.locale, sc, hidden, items) {
@@ -933,7 +940,7 @@ func (h *ContentHandler) DeliveryGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := []*domain.Content{item}
-	if !h.deliveryPopulate(w, r, d, items, q.populate, hidden) {
+	if !h.deliveryPopulate(w, r, d, sc, items, q.populate, hidden) {
 		return
 	}
 	if !h.deliveryLocalize(w, r, loc, q.locale, sc, hidden, items) {

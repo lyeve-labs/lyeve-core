@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +42,7 @@ func saveSettings(t *testing.T, store *db.PluginConfigStore, body string) (*http
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(body))
 	req = req.WithContext(core.WithTenantID(req.Context(), "default"))
-	configSaveHandler(store, nil, nil).ServeHTTP(rec, req)
+	configSaveHandler(store, nil, nil, nil).ServeHTTP(rec, req)
 
 	var out configSaveResponse
 	if rec.Body.Len() > 0 {
@@ -56,15 +59,15 @@ func configStore(t *testing.T) *db.PluginConfigStore {
 
 func TestConfigSave_StoresAnOverridableFileKey(t *testing.T) {
 	withResolver(t, map[string]config.FileValue{
-		"STORAGE_DRIVER": {Value: "local", Overridable: true, Origin: "lyeve.yaml:21"},
+		"CORS_MAX_AGE": {Value: "3600", Overridable: true, Origin: "lyeve.yaml:21"},
 	})
 	store := configStore(t)
 
-	rec, out := saveSettings(t, store, `{"values":{"storage_driver":"s3"}}`)
+	rec, out := saveSettings(t, store, `{"values":{"cors_max_age":"600"}}`)
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Len(t, out.Saved, 1)
-	assert.Equal(t, "STORAGE_DRIVER", out.Saved[0].Key)
+	assert.Equal(t, "CORS_MAX_AGE", out.Saved[0].Key)
 	assert.Empty(t, out.Refused)
 }
 
@@ -88,11 +91,11 @@ func TestConfigSave_RefusesAKeyTheEnvironmentHolds(t *testing.T) {
 
 func TestConfigSave_RefusesAKeyThePinnedFileHolds(t *testing.T) {
 	withResolver(t, map[string]config.FileValue{
-		"APP_ENV": {Value: "production", Origin: "lyeve.yaml:33"},
+		"CORS_MAX_AGE": {Value: "3600", Origin: "lyeve.yaml:33"},
 	})
 	store := configStore(t)
 
-	rec, out := saveSettings(t, store, `{"values":{"app_env":"development"}}`)
+	rec, out := saveSettings(t, store, `{"values":{"cors_max_age":"600"}}`)
 
 	require.Equal(t, http.StatusConflict, rec.Code)
 	require.Len(t, out.Refused, 1)
@@ -101,20 +104,36 @@ func TestConfigSave_RefusesAKeyThePinnedFileHolds(t *testing.T) {
 		"the refusal names the file holding the key, or the operator cannot find it")
 }
 
+// The pool is open before the stored settings load, so a value saved for its
+// size would wait for a restart that never uses it.
+func TestConfigSave_RefusesAKeyTheEngineReadsBeforeTheStoredSettings(t *testing.T) {
+	withResolver(t, nil)
+	store := configStore(t)
+
+	rec, out := saveSettings(t, store, `{"values":{"database_max_connections":"40"}}`)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Len(t, out.Refused, 1)
+	assert.Equal(t, "DATABASE_MAX_CONNECTIONS", out.Refused[0].Key)
+	assert.Contains(t, out.Refused[0].Reason, "before the stored settings load")
+	assert.NotContains(t, out.Refused[0].Reason, config.OverridableEnvKey)
+	assert.Empty(t, out.Saved)
+}
+
 func TestConfigSave_StoresTheAcceptedKeysAndReportsTheRest(t *testing.T) {
 	// A partial save is better than none: the screen has one pinned field and
 	// refusing the whole submission would make the other fields uneditable.
 	t.Setenv("APP_ENV", "production")
 	withResolver(t, map[string]config.FileValue{
-		"STORAGE_DRIVER": {Value: "local", Overridable: true, Origin: "lyeve.yaml:21"},
+		"CORS_MAX_AGE": {Value: "3600", Overridable: true, Origin: "lyeve.yaml:21"},
 	})
 	store := configStore(t)
 
-	rec, out := saveSettings(t, store, `{"values":{"storage_driver":"s3","app_env":"development"}}`)
+	rec, out := saveSettings(t, store, `{"values":{"cors_max_age":"600","app_env":"development"}}`)
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Len(t, out.Saved, 1)
-	assert.Equal(t, "STORAGE_DRIVER", out.Saved[0].Key)
+	assert.Equal(t, "CORS_MAX_AGE", out.Saved[0].Key)
 	require.Len(t, out.Refused, 1)
 	assert.Equal(t, "APP_ENV", out.Refused[0].Key)
 }
@@ -169,20 +188,71 @@ func TestConfigSave_RejectsABodyThatIsNotASettingsObject(t *testing.T) {
 }
 
 func TestConfigSave_WithoutAStoreIsUnavailable(t *testing.T) {
-	rec, _ := saveSettings(t, nil, `{"values":{"storage_driver":"s3"}}`)
+	rec, _ := saveSettings(t, nil, `{"values":{"cors_max_age":"600"}}`)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
 
 // A setting the engine describes carries its description and default, so the
 // page that edits it says what it does. One it does not describe carries none.
 func TestSettingResponse_CarriesTheSettingsDescription(t *testing.T) {
-	got := settingResponse(config.Resolution{Key: "JWT_EXPIRY_SECS", Value: "900", From: config.SourceEnv})
+	got := settingResponse(config.Resolution{Key: "JWT_EXPIRY_SECS", Value: "900", From: config.SourceEnv}, nil)
 	assert.Contains(t, got.Description, "Access token lifetime")
 	assert.Equal(t, "900 (15 minutes)", got.Default)
 
-	got = settingResponse(config.Resolution{Key: "SOME_PLUGIN_KEY", Value: "x", From: config.SourceAdmin})
+	got = settingResponse(config.Resolution{Key: "SOME_PLUGIN_KEY", Value: "x", From: config.SourceAdmin}, nil)
 	assert.Empty(t, got.Description)
 	assert.Empty(t, got.Default)
+}
+
+// The list and a save's answer describe a setting a running plugin declares.
+// The engine's own words stand for a key it describes itself.
+func TestConfigSettings_CarryWhatARunningPluginDeclares(t *testing.T) {
+	withResolver(t, nil)
+	config.ActiveResolver().SetAdminLayer(map[string]string{})
+	for _, key := range []string{"example_mode", "EXAMPLE_LIMIT", "EXAMPLE_PLAIN", "JWT_EXPIRY_SECS"} {
+		config.ActiveResolver().Get(key)
+	}
+	store := configStore(t)
+	schemas := schemaFor{
+		"empty": nil,
+		"example": {"type": "object", "properties": map[string]any{
+			"example_mode":    map[string]any{"description": "How the example runs.", "default": "batch"},
+			"example.limit":   map[string]any{"description": "How many at once.", "default": float64(1000000)},
+			"example_plain":   map[string]any{"type": "string"},
+			"example_broken":  "not a property",
+			"jwt_expiry_secs": map[string]any{"description": "Not the plugin's to describe.", "default": "1"},
+		}},
+	}
+
+	rec := httptest.NewRecorder()
+	configProvenanceHandler(schemas).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listed configProvenanceResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	byKey := map[string]configSettingResponse{}
+	for _, s := range listed.Settings {
+		byKey[s.Key] = s
+	}
+	assert.Equal(t, "How the example runs.", byKey["EXAMPLE_MODE"].Description)
+	assert.Equal(t, "batch", byKey["EXAMPLE_MODE"].Default)
+	assert.Equal(t, "How many at once.", byKey["EXAMPLE_LIMIT"].Description)
+	assert.Equal(t, "1000000", byKey["EXAMPLE_LIMIT"].Default)
+	assert.Empty(t, byKey["EXAMPLE_PLAIN"].Description)
+	assert.Empty(t, byKey["EXAMPLE_PLAIN"].Default)
+	assert.Contains(t, byKey["JWT_EXPIRY_SECS"].Description, "Access token lifetime")
+	assert.Equal(t, "900 (15 minutes)", byKey["JWT_EXPIRY_SECS"].Default)
+	assert.NotContains(t, byKey, "EXAMPLE_BROKEN", "a declared key nothing reads gets no row here")
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/config", strings.NewReader(`{"values":{"example_mode":"single"}}`))
+	req = req.WithContext(core.WithTenantID(req.Context(), "default"))
+	configSaveHandler(store, schemas, nil, nil).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var saved configSaveResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &saved))
+	require.Len(t, saved.Saved, 1)
+	assert.Equal(t, "single", saved.Saved[0].Value)
+	assert.Equal(t, "How the example runs.", saved.Saved[0].Description)
 }
 
 func TestConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
@@ -198,6 +268,53 @@ func TestConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
 	assert.Equal(t, "KMS_ENDPOINT", out.Refused[0].Key)
 	assert.Contains(t, out.Refused[0].Reason, "only by the operator")
 	assert.Empty(t, out.Saved)
+}
+
+// LYEVE_OVERRIDABLE cannot open an operator-only key, so a refusal of one the
+// environment sets must not point there.
+func TestConfigSave_RefusesAnOperatorOnlyKeyTheEnvironmentHolds(t *testing.T) {
+	t.Setenv("STORAGE_S3_BUCKET", "media")
+	withResolver(t, nil)
+	store := configStore(t)
+
+	rec, out := saveSettings(t, store, `{"values":{"storage_s3_bucket":"elsewhere"}}`)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Len(t, out.Refused, 1)
+	assert.Contains(t, out.Refused[0].Reason, "only by the operator")
+	assert.NotContains(t, out.Refused[0].Reason, config.OverridableEnvKey)
+}
+
+// Nothing reads these but the environment, so a saved value would do nothing
+// and neither would one in the file. The refusal names the environment alone,
+// whether or not the variable is set.
+func TestConfigSave_RefusesAKeyReadFromTheEnvironmentAlone(t *testing.T) {
+	t.Setenv("POOL_HEALTH_MIN_IDLE", "2")
+	withResolver(t, nil)
+	store := configStore(t)
+	keys := []string{
+		"POOL_MAX_CLIENT_CONN", "POOL_DEFAULT_POOL_SIZE", "POOL_RESERVE_POOL_SIZE", "POOL_TENANT_SIZES",
+		"POOL_HEALTH_MAX_LATENCY", "POOL_HEALTH_MIN_IDLE", "POOL_HEALTH_MAX_UTIL", "POOL_EXHAUSTION_THRESHOLD",
+		"API_KEY_PEPPER", "GOMEMLIMIT", "GOGC", "GOMAXPROCS",
+		"JWT_ALG", "HEALTH_DISK_PATH", "COMPRESS_GZIP_JSON_LEVEL", "CONTROL_STRICT_MODE",
+	}
+	values := map[string]string{}
+	for _, key := range keys {
+		values[key] = "1"
+	}
+	body, err := json.Marshal(map[string]any{"values": values})
+	require.NoError(t, err)
+
+	rec, out := saveSettings(t, store, string(body))
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	assert.Empty(t, out.Saved)
+	require.Len(t, out.Refused, len(keys))
+	for _, refused := range out.Refused {
+		assert.Contains(t, refused.Reason, "never read from the stored settings. Set the environment variable", refused.Key)
+		assert.NotContains(t, refused.Reason, config.OverridableEnvKey, refused.Key)
+		assert.NotContains(t, refused.Reason, "configuration file", refused.Key)
+	}
 }
 
 func TestConfigSave_StoresAKeyTheEngineReadsAtStartForTheNextStart(t *testing.T) {
@@ -241,7 +358,7 @@ func TestConfigProvenance_ListsAnUnsetSettingTheFirstSaveFills(t *testing.T) {
 func readProvenance(t *testing.T) map[string]configSettingResponse {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	configProvenanceHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	configProvenanceHandler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var out configProvenanceResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
@@ -252,9 +369,37 @@ func readProvenance(t *testing.T) map[string]configSettingResponse {
 	return byKey
 }
 
+// When two plugins declare one key, in any spelling, the first in name order
+// describes it, and one that says nothing about it is passed over.
+func TestPluginSettingDocs_TheFirstPluginToDescribeAKeyIsHeard(t *testing.T) {
+	withResolver(t, nil)
+	declares := func(key, description string) map[string]any {
+		return map[string]any{"properties": map[string]any{
+			key: map[string]any{"description": description, "default": description + " default"},
+		}}
+	}
+	docs := pluginSettingDocs(schemaFor{
+		"alpha": declares("shared.mode", ""),
+		"beta":  declares("shared_mode", "beta"),
+		"gamma": declares("SHARED_MODE", "gamma"),
+	})
+	assert.Equal(t, map[string]config.SettingDoc{
+		"SHARED_MODE": {Description: "beta", Default: "beta default"},
+	}, docs)
+	assert.Empty(t, pluginSettingDocs(nil))
+}
+
 type schemaFor map[string]map[string]any
 
 func (s schemaFor) PluginSchema(name string) map[string]any { return s[name] }
+
+func (s schemaFor) PluginSchemas() []map[string]any {
+	out := make([]map[string]any, 0, len(s))
+	for _, name := range slices.Sorted(maps.Keys(s)) {
+		out = append(out, s[name])
+	}
+	return out
+}
 
 func TestPluginConfigSave_RefusesAnOperatorOnlyKey(t *testing.T) {
 	withResolver(t, nil)
@@ -320,4 +465,153 @@ func TestPluginConfigSave_RefusesAKeyThePluginDoesNotDeclare(t *testing.T) {
 
 	rec = put(`{"example_retention_days":30}`)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// reloadRecorder records the context each reload got and the value a plugin
+// would read then.
+type reloadRecorder struct {
+	key     string
+	values  []string
+	told    []string
+	ctxErrs []error
+}
+
+func (r *reloadRecorder) ReloadConfig(ctx context.Context) (int, []error) {
+	r.values = append(r.values, config.ActiveResolver().Get(r.key))
+	r.ctxErrs = append(r.ctxErrs, ctx.Err())
+	return 1, nil
+}
+
+// SettingsSaved records what the value was and whether it was installed when
+// the other replicas would be told.
+func (r *reloadRecorder) SettingsSaved(_ context.Context, applied bool) {
+	r.told = append(r.told, fmt.Sprintf("%s %t", config.ActiveResolver().Get(r.key), applied))
+}
+
+// The save is committed when its values are applied, so a browser that gave up
+// on the answer must not leave the engine or the other replicas on the old
+// values.
+func TestApplySave_OutlivesTheRequestThatSaved(t *testing.T) {
+	withResolver(t, nil)
+	store := configStore(t)
+	ctx := core.WithTenantID(context.Background(), "default")
+	require.NoError(t, store.Set(ctx, config.CoreSettingsOwner, map[string]any{"cors_max_age": "600"}, nil))
+
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	rec := &reloadRecorder{key: "CORS_MAX_AGE"}
+	applySave(gone, store, rec)
+
+	assert.Equal(t, []string{"600"}, rec.values)
+	assert.Equal(t, []error{nil}, rec.ctxErrs)
+	assert.Equal(t, []string{"600 true"}, rec.told)
+}
+
+// A replica that cannot read its own save back still tells the others, which
+// can. Its plugins keep what they have.
+func TestApplySave_TellsTheOthersWhenItsOwnReadFails(t *testing.T) {
+	withResolver(t, nil)
+	pool := testdb.Postgres(t)
+	require.NoError(t, pool.SQLDB().Close())
+	rec := &reloadRecorder{key: "CORS_MAX_AGE"}
+	applySave(context.Background(), db.NewPluginConfigStore(pool), rec)
+
+	assert.Equal(t, []string{" false"}, rec.told)
+	assert.Empty(t, rec.values, "a plugin reloaded although no new value was installed")
+}
+
+// The console tells an operator how to set a key it cannot edit. The layer
+// that holds the key does not say it: an operator-only key in the file stays
+// closed whatever tag it carries, and a boot key nothing sets reads as a
+// default like any other.
+func TestConfigProvenance_SaysWhyAKeyIsNotEditable(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "777")
+	t.Setenv("KMS_REGION", "eu-west-1")
+	t.Setenv("STORAGE_S3_BUCKET", "media")
+	t.Setenv("EVENT_BUS", "nats")
+	t.Setenv(config.OverridableEnvKey, "KMS_REGION,EVENT_BUS")
+	withResolver(t, map[string]config.FileValue{
+		"CORS_MAX_AGE": {Value: "3600", Origin: "lyeve.yaml:33"},
+		"LOG_LEVEL":    {Value: "info", Overridable: true, Origin: "lyeve.yaml:34"},
+		"KMS_ENDPOINT": {Value: "https://kms.example", Overridable: true, Origin: "lyeve.yaml:35"},
+	})
+	for _, key := range []string{"RATE_LIMIT_RPS", "KMS_REGION", "STORAGE_S3_BUCKET", "DATABASE_MAX_CONNECTIONS", "POOL_TENANT_SIZES", "EVENT_BUS"} {
+		config.ActiveResolver().Get(key)
+	}
+
+	rec := httptest.NewRecorder()
+	configProvenanceHandler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var out struct {
+		Settings []map[string]any `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	got := map[string]any{}
+	for _, s := range out.Settings {
+		got[s["key"].(string)] = s["pinned_by"]
+		assert.Equal(t, s["editable"], s["pinned_by"] == nil, "%s says why exactly when it is not editable", s["key"])
+	}
+
+	assert.Equal(t, "env", got["RATE_LIMIT_RPS"])
+	assert.Equal(t, "file", got["CORS_MAX_AGE"])
+	assert.Equal(t, "operator", got["KMS_ENDPOINT"], "the tag cannot open it")
+	assert.Equal(t, "operator", got["KMS_REGION"], "LYEVE_OVERRIDABLE cannot open it")
+	assert.Equal(t, "operator", got["STORAGE_S3_BUCKET"], "a variable holds it, and naming it would not open it")
+	assert.Equal(t, "boot", got["DATABASE_MAX_CONNECTIONS"])
+	assert.Equal(t, "env_only", got["POOL_TENANT_SIZES"])
+	assert.Nil(t, got["LOG_LEVEL"])
+	assert.Contains(t, got, "EVENT_BUS")
+	assert.Nil(t, got["EVENT_BUS"], "LYEVE_OVERRIDABLE opened it")
+}
+
+// A plugin reads these from the environment alone, so neither the !overridable
+// tag nor LYEVE_OVERRIDABLE gives a saved value a reader.
+func TestConfigProvenance_OffersNoWayToOpenAVariableOnlyAPluginReads(t *testing.T) {
+	fromFile := []string{"NO_PROXY", "REALTIME_REDIS_URL", "OTEL_EXPORTER_OTLP_CERTIFICATE", "AWS_ENDPOINT_URL", "AWS_SECRET_ACCESS_KEY", "PGHOST", "PGSSLMODE", "OAUTH_HEALTH_CHECK_TIMEOUT", "SYNTHETIC_MONITORING_HTTP_TIMEOUT", "SYNTHETIC_MONITORING_MAX_TREND_RANGE"}
+	files := map[string]config.FileValue{
+		"SYNTHETIC_MONITORING_ALLOWED_TARGETS": {Value: "10.0.0.0/8", Origin: "lyeve.yaml:1"},
+	}
+	for _, key := range fromFile {
+		files[key] = config.FileValue{Value: "5", Overridable: true, Origin: "lyeve.yaml:2"}
+	}
+	files["REALTIME_REDIS_URL"] = config.FileValue{Value: "redis://:hunter2@redis:6379/1", Overridable: true, Origin: "lyeve.yaml:3"}
+	withSecret := []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_METRICS_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", "HTTP_PROXY", "HTTPS_PROXY", "PGPASSWORD", "PGSSLPASSWORD"}
+	for _, key := range withSecret {
+		files[key] = config.FileValue{Value: "hunter3", Overridable: true, Origin: "lyeve.yaml:4"}
+	}
+	files["OTEL_EXPORTER_OTLP_ENDPOINT"] = config.FileValue{Value: "collector:4317", Origin: "lyeve.yaml:5"}
+	t.Setenv("REALTIME_BACKEND", "redis")
+	t.Setenv(config.OverridableEnvKey, "REALTIME_BACKEND")
+	withResolver(t, files)
+	config.ActiveResolver().Get("REALTIME_BACKEND")
+
+	rec := httptest.NewRecorder()
+	configProvenanceHandler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/config", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var out struct {
+		Settings []struct {
+			Key      string `json:"key"`
+			PinnedBy string `json:"pinned_by"`
+			Editable bool   `json:"editable"`
+		} `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	got := map[string]string{}
+	for _, s := range out.Settings {
+		got[s.Key] = s.PinnedBy
+		if s.PinnedBy == "env_only" {
+			assert.False(t, s.Editable, s.Key)
+		}
+	}
+	for _, key := range append(append(fromFile, withSecret...), "REALTIME_BACKEND", "SYNTHETIC_MONITORING_ALLOWED_TARGETS") {
+		assert.Equal(t, "env_only", got[key], key)
+	}
+	assert.NotContains(t, rec.Body.String(), "hunter2", "a Redis address holds a password")
+	assert.NotContains(t, rec.Body.String(), "hunter3", "a collector's headers, a proxy address and a database password are credentials")
+	assert.Equal(t, "boot", got["OTEL_EXPORTER_OTLP_ENDPOINT"], "the engine reads the endpoint from the file")
+
+	saved, answer := saveSettings(t, configStore(t), `{"values":{"SYNTHETIC_MONITORING_ALLOWED_TARGETS":"10.0.0.0/8","AWS_ENDPOINT_URL":"https://s3.example"}}`)
+	assert.Equal(t, http.StatusConflict, saved.Code)
+	assert.Empty(t, answer.Saved)
+	assert.Len(t, answer.Refused, 2)
 }

@@ -36,7 +36,7 @@ func gogcInForce() int64 {
 
 func gcConfigRequest(t *testing.T, method, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(), WithLifetime(testLifetime(t)))
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(), WithLifetime(testLifetime(t)))
 	require.NoError(t, err)
 	req := httptest.NewRequest(method, "/api/admin/debug/gc-config", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+bearerWithRoles(t, "super_admin"))
@@ -54,6 +54,15 @@ func TestAdminRouter_GCConfigRefusesTurningTheCollectorOffWithoutAMemoryLimit(t 
 	rec := gcConfigRequest(t, http.MethodPost, `{"gogc": -1}`)
 
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Equal(t, int64(100), gogcInForce(), "the refused setting was applied")
+}
+
+func TestAdminRouter_GCConfigRefusesTextAfterItsBody(t *testing.T) {
+	setGC(t, 100, math.MaxInt64)
+
+	rec := gcConfigRequest(t, http.MethodPost, `{"gogc": 150} x`)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Equal(t, int64(100), gogcInForce(), "the refused setting was applied")
 }
 

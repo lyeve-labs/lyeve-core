@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/cache"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
@@ -38,7 +37,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// Built-in middleware (rate limiter, response time, etc.). The caller's
 	// address is resolved ahead of it, so the per-address limiter and the IP
 	// allowlist see the client rather than the proxy in front of the engine.
-	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets()),
+	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets(), cfg.MaxBodyBytes),
 		apimw.APISecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))
@@ -46,8 +45,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// a custom path in the tenant its provider names.
 	chain := &tenantChain{}
 	applyCustomRoutes(r, o.customRoutes, chain)
-	r.Use(middleware.Recoverer)
-	r.Use(reportPanics)
+	r.Use(recoverPanics)
 	r.Use(apimw.AllowedHosts(cfg.AllowedHosts))
 	r.Use(apimw.HTTPSRedirect(cfg.SecureCookie))
 	// Content-Type enforcement: rejects mutation requests (POST/PUT/PATCH)
@@ -85,7 +83,8 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	if err != nil {
 		return nil, fmt.Errorf("api router: %w", err)
 	}
-	r.Use(memberAuth(cfg.JWTSecrets, routeIn(root, memberRoutes), o.memberTypes))
+	r.Use(memberAuth(cfg.JWTSecrets, routeIn(root, memberRoutes), o.memberTypes, o.memberships))
+	r.Use(carryOrganizations(o.organizations))
 
 	// Kubernetes health probes
 	if o.healthProbes != nil {
@@ -125,10 +124,11 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 	// the rows cached against the old column set. The plugin that edits a
 	// schema drops the content caches through the shared content store.
 	userStore := db.NewUserStore(pool)
+	sessionVersion := tokenVersionGetter(newSessionVersions(userStore, pool))
 	// Auto-mounted via RoutesPlugin.
 
 	contentHandler := &ContentHandler{store: contentStore, schemas: contentSchemas, rules: o.contentRules, hooks: hookRegistry, perms: o.permissionChecker, localizer: o.contentLocalizer, revisions: o.recordRevisions, streamDeadlineWarn: new(sync.Once), streamSlots: new(streamSlots),
-		streamCredential: streamCredential(tokenVersionGetter(userStore), o.apiKeyAuth)}
+		streamCredential: streamCredential(sessionVersion, o.apiKeyAuth)}
 
 	secureCook := cfg.SecureCookie
 	authHandler := NewAuthHandler(userStore, o.mfaStore, pool, cfg.JWTSecret, cfg.JWTExpirySecs, secureCook, cfg.PasswordHashAlgo)
@@ -192,33 +192,35 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// Request capture: records full request/response for debugging.
 		// Positioned after tenant/auth middleware so the captured entry
 		// includes the resolved TenantID. The bodies of a route that declared
-		// them sensitive stay out of it. The lookup asks the outer router,
-		// which knows every pattern under this prefix.
+		// them sensitive stay out of it, and so do those of a request that
+		// matches no route or gets a debug report. The lookup asks the outer
+		// router, which knows every pattern under this prefix.
 		// Debug mode, after it: X-Debug header gated behind super admin.
 		// Replaces response body with timing breakdown report.
 		chain.mws = append(chain.mws,
-			apimw.RequestCaptureWithPolicy(o.requestCapture, sensitiveRoutes(root, o.declaredRouteSets()), o.capturePolicy),
+			apimw.RequestCaptureWithPolicy(o.requestCapture, orDebugReport(cfg.DebugTracer, captureWithholds(root, o.declaredRouteSets())), o.capturePolicy, crossTenantCall(cfg.MultiTenant, o.tenantSlugs, root, o.declaredRouteSets())),
 			debug.Handler(cfg.DebugTracer, debug.SuperAdminFromClaims()))
 		chain.mws = append(chain.mws, o.admission...)
 		// A session the engine has ended reaches the plugin middleware with
 		// no caller, and gets its claims back before the routes judge it.
-		hideEnded, restoreEnded := hideEndedSession(tokenVersionGetter(userStore))
+		hideEnded, restoreEnded := hideEndedSession(sessionVersion)
 		chain.mws = append(chain.mws, hideEnded)
 		// Caller-supplied extra middleware.
 		chain.mws = append(chain.mws, o.extra...)
 		// The idempotency slot, filled through
 		// core.IdempotencyMiddlewareProvider and mounted after every extra
 		// middleware and before the routes, the position that interface
-		// documents.
+		// documents. It sits inside the debug report, so it stores the route's
+		// own answer and never the report.
 		if o.idempotency != nil {
-			chain.mws = append(chain.mws, o.idempotency)
+			chain.mws = append(chain.mws, markSensitive(o.idempotency, sensitiveRoutes(root, o.declaredRouteSets())))
 		}
 		chain.mws = append(chain.mws, restoreEnded)
 		r.Use(chain.mws...)
 
 		// Mount the routes the plugins and the other owners declared.
 		publicRL := buildPublicRateLimiter(o)
-		mountDeclaredRoutes(r, o.pluginRoutes, o.ownerRoutes, o.entitlements.Withholds, "/api/v1", true, cfg.MaxJSONBodyBytes, publicRL, apimw.RequirePublicTenant(cfg.MultiTenant, o.tenantRoster), tokenVersionCheck(tokenVersionGetter(userStore)))
+		mountDeclaredRoutes(r, o.pluginRoutes, o.ownerRoutes, o.entitlements.Withholds, "/api/v1", true, cfg.MaxJSONBodyBytes, publicRL, apimw.RequirePublicTenant(cfg.MultiTenant, o.tenantRoster), tokenVersionCheck(sessionVersion))
 
 		// Public: obtain Bearer token (rate-limited to prevent brute-force).
 		// Body-capped for the same reason as its admin counterpart: this is
@@ -260,7 +262,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// probe that returns nothing but liveness. Authentication still applies.
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Get("/health", healthHandlerFn(pool))
 			r.Get("/ready", readyHandlerFn(pool, schemaCount(contentSchemas), schemaPresent))
 		})
@@ -268,7 +270,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// All routes below require auth (JWT or API key).
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Use(apimw.CSRFCheck)
 			r.Use(apimw.ContentLengthLimit(cfg.MaxJSONBodyBytes))
 			// API key scope enforcement: gates API key requests based on their

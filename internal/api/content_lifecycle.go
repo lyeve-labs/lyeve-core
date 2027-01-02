@@ -41,7 +41,7 @@ func actorIDFromCtx(ctx context.Context) *uuid.UUID {
 // PUT /api/v1/content/{schema}/{id}/publish
 func (h *ContentHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
@@ -60,7 +60,7 @@ func (h *ContentHandler) Publish(w http.ResponseWriter, r *http.Request) {
 // PUT /api/v1/content/{schema}/{id}/unpublish
 func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
@@ -81,9 +81,15 @@ func (h *ContentHandler) Unpublish(w http.ResponseWriter, r *http.Request) {
 // The status write has committed before the event fires, so a read failure
 // around it is logged and the answer is still 204. A caller whose reach is
 // narrowed changes nothing until the row is read and found in it.
+//
+// The event's row before comes from the database, because the item cache can
+// hold it from before another replica's write. Its status is the one the write
+// replaced, which another call can have set since that read. The row after is
+// the row as it reads once the write is done, so a later change that landed in
+// between shows there, and the last event names the status the entry has.
 func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schemaName string, id uuid.UUID, reach core.RowReach, status, failure string) {
 	var before map[string]any
-	existing, err := h.reachedRow(r, schemaName, id, reach)
+	existing, err := h.currentRow(r, schemaName, id, reach)
 	if err != nil && !reach.All {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), failure)
 		return
@@ -91,14 +97,18 @@ func (h *ContentHandler) setStatus(w http.ResponseWriter, r *http.Request, schem
 	if err == nil && existing != nil {
 		before = existing.Data
 	}
-	if err := h.store.SetStatus(r.Context(), schemaName, id, status); err != nil {
+	replaced, err := h.store.SetStatus(r.Context(), schemaName, id, status)
+	if err != nil {
 		httpx.ErrorReq(w, r, storeFailureStatus(r, err), failure)
 		return
+	}
+	if before != nil {
+		before[core.ContentStatusKey] = replaced
 	}
 	if after, err := h.store.GetByID(r.Context(), schemaName, id); err == nil && after != nil {
 		h.publishAfter(r, core.AfterUpdate, schemaName, id.String(), before, after.Data)
 	} else if err != nil {
-		slog.WarnContext(r.Context(), "content: read after status change failed", "schema", schemaName, "err", err)
+		logContentFailure(r, slog.LevelWarn, "content: read after status change failed", schemaName, err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -119,6 +129,9 @@ func revisionError(w http.ResponseWriter, r *http.Request, err error, failure st
 // GET /api/v1/content/{schema}/{id}/revisions
 func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
+	if !h.runBeforeRequest(w, r, schemaName, "list") {
+		return
+	}
 	reach, ok := h.checkPermission(w, r, schemaName, "read")
 	if !ok {
 		return
@@ -163,6 +176,7 @@ func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rev.Data = mask(rev.Data)
+		h.runAfterResponse(r, schemaName, "list", rev.Data)
 		served = append(served, rev)
 	}
 	respond(w, http.StatusOK, served)
@@ -172,7 +186,7 @@ func (h *ContentHandler) ListRevisions(w http.ResponseWriter, r *http.Request) {
 // PUT /api/v1/content/{schema}/{id}/revisions/{rev_id}/restore
 func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
@@ -232,7 +246,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 		// A revision can predate the content type's current rules, so it is
 		// checked as an update of every field it holds before anything is
 		// written.
-		restored := keepReadOnly(sc, withoutOwner(withoutStatus(rev.Data)), current.Data)
+		restored := keepReadOnly(sc, withoutStamps(withoutStatus(rev.Data)), current.Data)
 		if err := coerceEveryNumber(sc, restored); err != nil {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "the revision holds a number out of range")
 			return nil, errAnswered
@@ -247,7 +261,7 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
 			return nil, errAnswered
 		}
-		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, restored))
+		stored, ok := h.asWriter(w, r, db.Writer{}, linkTargets(sc, restored))
 		if !ok {
 			return nil, errAnswered
 		}
@@ -264,6 +278,8 @@ func (h *ContentHandler) RestoreRevision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.publishAfter(r, core.AfterUpdate, schemaName, id.String(), existing.Data, item.Data)
+
+	h.runAfterResponse(r, schemaName, "update", item.Data)
 	item.Data = mask(item.Data)
 	respond(w, http.StatusOK, item)
 }
@@ -526,10 +542,13 @@ func (h *ContentHandler) streamAccess(r *http.Request, schema string, data map[s
 	if h.schemas != nil {
 		schemas = def
 	}
-	reach, err := authorizeRows(r.Context(), h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
+	// The request has been open since before this event, and the caller may
+	// have left their organization since.
+	ctx := core.RereadOrganizations(r.Context())
+	reach, err := authorizeRows(ctx, h.checker(), schemas, requestClaims(r), schema, core.ActionRead)
 	switch {
 	case err != nil && def.err != nil:
-		// The rules grant the read, and whether the type's rows have owners
+		// The rules grant the read, and whether the type's rows are private
 		// is not known.
 		return nil, false, nil
 	case err != nil:

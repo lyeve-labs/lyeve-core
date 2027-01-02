@@ -21,6 +21,16 @@ var errNoSecrets = errors.New("lyeve-core: no JWT secrets configured")
 
 func init() {
 	security.VerifyJWT = func(host core.Host, tokenStr string) (*core.AuthClaims, error) {
+		// The engine's host verifies with keys it does not hand out, so a
+		// plugin without the grant to read them still gets an answer. A host
+		// without the role, which is what a plugin's test host is, publishes
+		// its secrets instead.
+		if v, ok := host.(core.TokenVerifier); ok {
+			claims, err := v.VerifyToken(tokenStr)
+			if !errors.Is(err, core.ErrHostRoleUnsupported) {
+				return claims, err
+			}
+		}
 		// core.SecretList is the one place that knows the precedence:
 		// SecretsProvider where the host implements it, Config otherwise.
 		// Reading it here keeps a host that publishes the rotation list

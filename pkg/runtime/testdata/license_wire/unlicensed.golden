@@ -1012,12 +1012,16 @@ body (json, newline):
               "application/json": {
                 "schema": {
                   "properties": {
+                    "awaits_hold": {
+                      "description": "True when no part failed and the erasure waits for a legal hold on another account to end",
+                      "type": "boolean"
+                    },
                     "complete": {
-                      "description": "True only when every part erased and no legal hold kept any",
+                      "description": "True only when every part erased, no legal hold kept any and no row was kept because another account shares an address",
                       "type": "boolean"
                     },
                     "errors": {
-                      "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it",
+                      "description": "What is unfinished, that the account was not erased, and when repeating the request finishes it",
                       "items": {
                         "type": "string"
                       },
@@ -1031,7 +1035,7 @@ body (json, newline):
                       "type": "array"
                     },
                     "holds": {
-                      "description": "Legal holds that kept data",
+                      "description": "Legal holds on the subject that stopped the erasure, so nothing was erased",
                       "items": {
                         "type": "object"
                       },
@@ -1043,6 +1047,13 @@ body (json, newline):
                     "total_rows": {
                       "description": "Rows erased or anonymized",
                       "type": "integer"
+                    },
+                    "warnings": {
+                      "description": "What a person has to check by hand, such as rows whose owner could not be read, or rows an earlier request may have kept. One alone does not make complete false",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -1054,19 +1065,23 @@ body (json, newline):
                 }
               }
             },
-            "description": "Erased. complete is false when a legal hold kept data"
+            "description": "Erased. complete is false when a legal hold on the subject stopped the erasure, and nothing was erased then"
           },
           "207": {
             "content": {
               "application/json": {
                 "schema": {
                   "properties": {
+                    "awaits_hold": {
+                      "description": "True when no part failed and the erasure waits for a legal hold on another account to end",
+                      "type": "boolean"
+                    },
                     "complete": {
-                      "description": "True only when every part erased and no legal hold kept any",
+                      "description": "True only when every part erased, no legal hold kept any and no row was kept because another account shares an address",
                       "type": "boolean"
                     },
                     "errors": {
-                      "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it",
+                      "description": "What is unfinished, that the account was not erased, and when repeating the request finishes it",
                       "items": {
                         "type": "string"
                       },
@@ -1080,7 +1095,7 @@ body (json, newline):
                       "type": "array"
                     },
                     "holds": {
-                      "description": "Legal holds that kept data",
+                      "description": "Legal holds on the subject that stopped the erasure, so nothing was erased",
                       "items": {
                         "type": "object"
                       },
@@ -1092,6 +1107,13 @@ body (json, newline):
                     "total_rows": {
                       "description": "Rows erased or anonymized",
                       "type": "integer"
+                    },
+                    "warnings": {
+                      "description": "What a person has to check by hand, such as rows whose owner could not be read, or rows an earlier request may have kept. One alone does not make complete false",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -1103,7 +1125,7 @@ body (json, newline):
                 }
               }
             },
-            "description": "Partly erased: either the account was not erased, failed names the owners left, and repeating the request finishes it, or some rows were kept because they cannot be told apart from another account's data"
+            "description": "Partly erased. Either the account was not erased: failed names the owners left, and repeating the request finishes it, once the hold has ended when a legal hold on another account keeps rows. Or some rows were kept because they cannot be told apart from another account's data"
           },
           "400": {
             "description": "Bad request"
@@ -1141,6 +1163,7 @@ body (json, newline):
     },
     "/api/admin/gdpr/export": {
       "post": {
+        "description": "Reads the request's tenant, or every tenant with all_tenants, which alone finds rows the subject left in a tenant they only visited or are a member of no longer. incomplete is true and errors says why when a part could not be read: a tenant the subject has an account in or is a member of was not asked, their memberships could not be read, rows were left out because they cannot be told apart from another account's data, or a plugin that is not running left rows.",
         "operationId": "exportSubjectData",
         "requestBody": {
           "content": {
@@ -1455,7 +1478,7 @@ body (json, newline):
     },
     "/api/admin/plugins/status": {
       "get": {
-        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name.",
+        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name. An admin without super_admin reads compiled and plugins only, and a row then has no requested, version or last_error.",
         "operationId": "listPluginStatus",
         "responses": {
           "200": {
@@ -2168,7 +2191,10 @@ body (json, newline):
             "description": "Not found"
           },
           "409": {
-            "description": "The account's erasure is not complete, so it is kept"
+            "description": "The account is kept: a legal hold covers it, or its erasure is not complete"
+          },
+          "503": {
+            "description": "The legal hold status or the account could not be read, or the delete failed, so nothing was deleted. Repeat the request"
           }
         },
         "security": [
@@ -2598,7 +2624,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
-        "description": "A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
+        "description": "The record's fields go in a data object, and a body without one is refused. A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -2624,6 +2650,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -2791,10 +2820,21 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "items": {
-                  "type": "object"
+                "properties": {
+                  "items": {
+                    "items": {
+                      "description": "The fields of one record",
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
                 },
-                "type": "array"
+                "required": [
+                  "items"
+                ],
+                "type": "object"
               }
             }
           },
@@ -2803,6 +2843,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or its items list is missing, empty, too long or holds something other than objects"
           },
           "401": {
             "description": "Unauthorized"
@@ -3179,7 +3222,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "put": {
-        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
+        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. An update does not change _status: the status the record has is accepted, and any other answers 422. The publish and unpublish routes change it. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
         "operationId": "updateContent",
         "parameters": [
           {
@@ -3215,6 +3258,9 @@ body (json, newline):
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -3392,12 +3438,19 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "example": {
-                  "ids": [
-                    "\u003cuuid\u003e",
-                    "\u003cuuid\u003e"
-                  ]
+                "properties": {
+                  "ids": {
+                    "description": "The ids of every related record. An empty list clears the relation.",
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
                 },
+                "required": [
+                  "ids"
+                ],
                 "type": "object"
               }
             }
@@ -3405,14 +3458,23 @@ body (json, newline):
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "Replaced"
+          },
+          "400": {
+            "description": "The field is no many_to_many relation, or the body is not JSON or holds no list of ids"
           },
           "401": {
             "description": "Unauthorized"
           },
           "404": {
             "description": "Not found"
+          },
+          "422": {
+            "description": "An id names no record of the related content type, so nothing was stored"
+          },
+          "503": {
+            "description": "The database could not be reached, so nothing was stored"
           }
         },
         "security": [
@@ -4702,7 +4764,7 @@ body (json, newline):
     },
     "/api/admin/plugins/status": {
       "get": {
-        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name.",
+        "description": "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most 40 characters, a description of at most 240, a category (content, delivery, access, automation, insight, operations, compliance, ai, platform) and a maturity (stable or beta). A plugin that does not is listed by its name. An admin without super_admin reads compiled and plugins only, and a row then has no requested, version or last_error.",
         "operationId": "listPluginStatus",
         "responses": {
           "200": {
@@ -5216,7 +5278,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "post": {
-        "description": "A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
+        "description": "The record's fields go in a data object, and a body without one is refused. A many_to_many field in data writes its links with the record, in one transaction. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
         "operationId": "createContent",
         "parameters": [
           {
@@ -5242,6 +5304,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -5409,10 +5474,21 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "items": {
-                  "type": "object"
+                "properties": {
+                  "items": {
+                    "items": {
+                      "description": "The fields of one record",
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
                 },
-                "type": "array"
+                "required": [
+                  "items"
+                ],
+                "type": "object"
               }
             }
           },
@@ -5421,6 +5497,9 @@ body (json, newline):
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "400": {
+            "description": "The body is not JSON, or its items list is missing, empty, too long or holds something other than objects"
           },
           "401": {
             "description": "Unauthorized"
@@ -5797,7 +5876,7 @@ body (json, newline):
         "x-effect": "read"
       },
       "put": {
-        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
+        "description": "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. An update does not change _status: the status the record has is accepted, and any other answers 422. The publish and unpublish routes change it. A many_to_many field takes a list of record ids, or of records as populate returns them, read by their id. An id that names no record of the caller's tenant answers 422 naming the field, and nothing is stored. A has_one or has_many field keeps its key on the related record, so it cannot be written from this side: a value equal to what a read returns, null or an empty list when nothing points back, is accepted and changes nothing, and any other value answers 422 naming the field. Set the belongs_to field of the related record instead. A value refused because the records pointing back changed after the client read them is accepted once the client reads the record again and resends it. A many_to_many field from a content type to itself keeps no links, so any value for it answers 422 naming the field. A record read with or without populate saves back unchanged.",
         "operationId": "updateContent",
         "parameters": [
           {
@@ -5833,6 +5912,9 @@ body (json, newline):
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "The body is not JSON, or it holds no data object"
           },
           "401": {
             "description": "Unauthorized"
@@ -6010,12 +6092,19 @@ body (json, newline):
           "content": {
             "application/json": {
               "schema": {
-                "example": {
-                  "ids": [
-                    "\u003cuuid\u003e",
-                    "\u003cuuid\u003e"
-                  ]
+                "properties": {
+                  "ids": {
+                    "description": "The ids of every related record. An empty list clears the relation.",
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
                 },
+                "required": [
+                  "ids"
+                ],
                 "type": "object"
               }
             }
@@ -6023,14 +6112,23 @@ body (json, newline):
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "Replaced"
+          },
+          "400": {
+            "description": "The field is no many_to_many relation, or the body is not JSON or holds no list of ids"
           },
           "401": {
             "description": "Unauthorized"
           },
           "404": {
             "description": "Not found"
+          },
+          "422": {
+            "description": "An id names no record of the related content type, so nothing was stored"
+          },
+          "503": {
+            "description": "The database could not be reached, so nothing was stored"
           }
         },
         "security": [

@@ -99,44 +99,56 @@ func structuredLogger(next http.Handler) http.Handler {
 		done := metrics.RecordInFlightStart(r)
 		defer done()
 
+		// A handler cuts its response with panic(http.ErrAbortHandler) and never
+		// returns here, so the line and the metric are written while the panic
+		// passes on to the server. The status of a cut response is often a 200,
+		// so the line says that it was cut.
+		returned := false
+		defer func() {
+			dur := time.Since(start)
+
+			logCtx := r.Context()
+			if tid := tenantSlot.Get(); tid != "" && !superAdmin.Load() {
+				logCtx = core.WithTenantID(logCtx, tid)
+			}
+
+			// The trace and span ids come from the enrich handler, which adds
+			// them only while tracing is on, so a line never carries zero ids.
+			attrs := make([]any, 0, 18)
+			attrs = append(attrs, "method", r.Method)
+			// A route that takes an identifier in its path is logged by its
+			// pattern alone, because the identifier can be an address. An
+			// unrouted path is kept, since it is what a scan looks like.
+			route := ""
+			if rctx := chi.RouteContext(r.Context()); rctx != nil {
+				route = rctx.RoutePattern()
+			}
+			if route != "" {
+				attrs = append(attrs, "route", route)
+			}
+			if !strings.Contains(route, "{") {
+				attrs = append(attrs, "path", logstream.Clip(r.URL.Path, maxLoggedPathBytes))
+			}
+			attrs = append(attrs,
+				"status", ww.Status(),
+				"bytes", ww.BytesWritten(),
+				"duration_ms", dur.Milliseconds(),
+				"request_id", middleware.GetReqID(r.Context()),
+			)
+			if actor := actorSlot.Load(); actor != nil {
+				attrs = append(attrs, "actor", *actor)
+			}
+			if !returned {
+				attrs = append(attrs, "aborted", true)
+			}
+			slog.InfoContext(logCtx, "request", attrs...)
+
+			// Record Prometheus metrics.
+			metrics.RecordRequest(r, ww.Status(), dur.Seconds())
+		}()
+
 		next.ServeHTTP(ww, r)
-		dur := time.Since(start)
-
-		logCtx := r.Context()
-		if tid := tenantSlot.Get(); tid != "" && !superAdmin.Load() {
-			logCtx = core.WithTenantID(logCtx, tid)
-		}
-
-		// The trace and span ids come from the enrich handler, which adds
-		// them only while tracing is on, so a line never carries zero ids.
-		attrs := make([]any, 0, 16)
-		attrs = append(attrs, "method", r.Method)
-		// A route that takes an identifier in its path is logged by its
-		// pattern alone, because the identifier can be an address. An
-		// unrouted path is kept, since it is what a scan looks like.
-		route := ""
-		if rctx := chi.RouteContext(r.Context()); rctx != nil {
-			route = rctx.RoutePattern()
-		}
-		if route != "" {
-			attrs = append(attrs, "route", route)
-		}
-		if !strings.Contains(route, "{") {
-			attrs = append(attrs, "path", logstream.Clip(r.URL.Path, maxLoggedPathBytes))
-		}
-		attrs = append(attrs,
-			"status", ww.Status(),
-			"bytes", ww.BytesWritten(),
-			"duration_ms", dur.Milliseconds(),
-			"request_id", middleware.GetReqID(r.Context()),
-		)
-		if actor := actorSlot.Load(); actor != nil {
-			attrs = append(attrs, "actor", *actor)
-		}
-		slog.InfoContext(logCtx, "request", attrs...)
-
-		// Record Prometheus metrics.
-		metrics.RecordRequest(r, ww.Status(), dur.Seconds())
+		returned = true
 	})
 }
 

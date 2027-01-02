@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,10 @@ import (
 // dialect string at EraseSubject time.
 type sysUserEraser struct {
 	host core.Host
+	// members holds the running membership reader, which exists only once the
+	// plugins have started and the eraser is registered already. Unset, or
+	// holding nil, when no running plugin keeps memberships.
+	members atomic.Pointer[core.MembershipReader]
 }
 
 // newSysUserEraser constructs a sys_users eraser. Callers pass the engine
@@ -34,6 +39,7 @@ var _ compliance.SubjectEraser = (*sysUserEraser)(nil)
 var _ compliance.AccountEraser = (*sysUserEraser)(nil)
 var _ compliance.SessionEnder = (*sysUserEraser)(nil)
 var _ compliance.SubjectAccountResolver = (*sysUserEraser)(nil)
+var _ compliance.SubjectMembershipResolver = (*sysUserEraser)(nil)
 
 // ErasesAccount puts this eraser at the end of the fan-out.
 //
@@ -47,9 +53,12 @@ func (e *sysUserEraser) ErasesAccount() {}
 // registerSysUserEraser puts the engine-owned account eraser on the global
 // DSAR registry. Lives here for the same reason as registerSysUserExporter:
 // runtime.go binds the name "compliance" to the internal controls package, so
-// registration happens beside the eraser itself.
-func registerSysUserEraser(host core.Host) {
-	compliance.RegisterSubjectEraser(newSysUserEraser(host))
+// registration happens beside the eraser itself. It returns the eraser, which
+// the runtime hands the membership reader once the plugins have started.
+func registerSysUserEraser(host core.Host) *sysUserEraser {
+	e := newSysUserEraser(host)
+	compliance.RegisterSubjectEraser(e)
+	return e
 }
 
 // keySubjectRefs keys the reference every log line names a data subject by.
@@ -117,8 +126,9 @@ func logSubjectEraserRoster(ctx context.Context, logger *slog.Logger) {
 // Clears erasure_pending_at, which EndSessions set, so the account is no
 // longer held by a pending erasure. Skips rows already marked anonymized, so
 // a second erasure is a no-op. Clears the accounts' ids from the plugin
-// configuration rows they last saved. It returns the number of rows erased
-// and cleared.
+// configuration rows they last saved. An account id that names an account
+// already erased, and an address no account holds, are answered with a
+// warning. It returns the number of rows erased and cleared.
 func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (int64, error) {
 	if strings.TrimSpace(identifier) == "" {
 		return 0, nil
@@ -175,9 +185,12 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 	// account of its variant and erase another person. The ids also drive
 	// refresh-token revocation, and the UPDATE rewrites email, so they are read
 	// first.
-	ids, err := e.resolveSubjectIDs(ctx, q, idCast, boolFalse, identifier)
+	ids, _, err := e.resolveSubjectIDs(ctx, q, idCast, boolFalse, identifier)
 	if err != nil {
 		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, e.warnErasedBefore(ctx, q, boolTrue, identifier)
 	}
 
 	// A plugin configuration row keeps the id of the admin who last saved it.
@@ -234,6 +247,51 @@ func (e *sysUserEraser) EraseSubject(ctx context.Context, identifier string) (in
 	return n + cleared, nil
 }
 
+// warnErasedBefore warns when identifier is the id of an account an earlier
+// run erased. That run may have kept rows under an address another account
+// holds too. The erased account no longer holds the address, so this run
+// finds neither the rows nor a sign of them, and says so instead of reading as
+// proof that nothing is left. Neither the address nor a count is stored to
+// answer it, because that would be a record about an erased person.
+//
+// So an address no account is registered under may be an erased account's. It
+// cannot be told from one that never had an account or whose account was
+// deleted, and all three are answered alike.
+func (e *sysUserEraser) warnErasedBefore(ctx context.Context, q core.Querier, boolTrue, identifier string) error {
+	if strings.Contains(identifier, "@") {
+		compliance.WarnErasure(ctx, noAccountWarning)
+		slog.InfoContext(logging.WithoutTenant(ctx), "sys_users erasure: no account is registered under the address", "subject_ref", compliance.SubjectRef(identifier))
+		return nil
+	}
+	id, err := uuid.Parse(identifier)
+	if err != nil {
+		return nil //nolint:nilerr // an identifier that is no account id names no erased account
+	}
+	// lyeve:cross-tenant sys_users asks whether the account the erasure names by id is already erased, in whichever tenant it was
+	rows, err := q.Query(ctx, `SELECT 1 FROM sys_users WHERE id = $1 AND anonymized = `+boolTrue, id)
+	if err != nil {
+		return fmt.Errorf("sys_users erasure: read erased account: %w", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		compliance.WarnErasure(ctx, erasedBeforeWarning)
+		slog.InfoContext(logging.WithoutTenant(ctx), "sys_users erasure: the account was already erased", "subject_ref", compliance.SubjectRef(identifier))
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("sys_users erasure: read erased account: %w", err)
+	}
+	return nil
+}
+
+// The warnings below are read by the caller of the erase route.
+const (
+	erasedBeforeWarning     = "this account was already erased. " + earlierRunWarning
+	unfinishedBeforeWarning = "an earlier request started to erase this account and did not finish. " + earlierRunWarning
+	noAccountWarning        = "no account is registered under this address. An earlier request may have erased one that was. " + earlierRunWarning
+
+	earlierRunWarning = "This request cannot tell whether an earlier one kept rows that could not be told apart from another account's data. If that request was made on this route, its answer and the server log say whether it did"
+)
+
 // eraseIDBatch is how many ids one UPDATE names, well under the 2100
 // parameters SQL Server accepts.
 const eraseIDBatch = 500
@@ -283,6 +341,34 @@ func (e *sysUserEraser) SubjectAccounts(ctx context.Context, identifier string) 
 	return compliance.SubjectAccounts(ctx, e.host, identifier)
 }
 
+// setMembers wires the running membership reader. Nil means no running plugin
+// keeps memberships.
+func (e *sysUserEraser) setMembers(m core.MembershipReader) { e.members.Store(&m) }
+
+// SubjectMemberships names the tenants the account may act in beside its home,
+// so an export of one tenant says which others it did not read. With no reader
+// it names none, and cannot tell an install without memberships from one whose
+// tenancy plugin is not running.
+func (e *sysUserEraser) SubjectMemberships(ctx context.Context, accountID string) ([]string, error) {
+	m := e.members.Load()
+	if m == nil || *m == nil {
+		return nil, nil
+	}
+	id, err := uuid.Parse(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("subject memberships: %w", err)
+	}
+	held, err := (*m).ListForUser(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("subject memberships: %w", err)
+	}
+	tenants := make([]string, 0, len(held))
+	for _, membership := range held {
+		tenants = append(tenants, membership.TenantID)
+	}
+	return tenants, nil
+}
+
 // AddressHolders names the accounts of tenant that hold address, so the
 // erasure keeps an address two accounts hold away from both.
 func (e *sysUserEraser) AddressHolders(ctx context.Context, tenant, address string) ([]compliance.SubjectAccount, error) {
@@ -298,6 +384,11 @@ func (e *sysUserEraser) AddressHolders(ctx context.Context, tenant, address stri
 // has already run. The account keeps its address until EraseSubject runs,
 // which is once every other eraser has succeeded, and stays locked while an
 // eraser keeps failing.
+//
+// An account an earlier run locked is answered with a warning. That run may
+// have reported an address another account holds too, and erased the record
+// that tied the address to this one before it failed. This run then finds
+// nothing shared.
 func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) error {
 	if strings.TrimSpace(identifier) == "" {
 		return nil
@@ -310,9 +401,13 @@ func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) erro
 	case "mssql":
 		utcFn, idCast, boolTrue, boolFalse = "SYSUTCDATETIME()", "CAST(id AS NVARCHAR(36))", "1", "0"
 	}
-	ids, err := e.resolveSubjectIDs(ctx, q, idCast, boolFalse, identifier)
+	ids, pending, err := e.resolveSubjectIDs(ctx, q, idCast, boolFalse, identifier)
 	if err != nil {
 		return err
+	}
+	if pending {
+		compliance.WarnErasure(ctx, unfinishedBeforeWarning)
+		slog.InfoContext(logging.WithoutTenant(ctx), "sys_users erasure: an earlier run did not finish", "subject_ref", compliance.SubjectRef(identifier))
 	}
 	// erasure_pending_at keeps the lock: while it is set, the engine's enable
 	// and a directory's reactivation leave the account disabled. A retry
@@ -343,30 +438,33 @@ func (e *sysUserEraser) EndSessions(ctx context.Context, identifier string) erro
 // The id half keeps the identifier as supplied, because folding a cast id is
 // not this function's business. A disabled account is still found: the
 // erasure's own sign-out disables it before the account eraser runs.
-func (e *sysUserEraser) resolveSubjectIDs(ctx context.Context, q core.Querier, idCast, boolFalse, identifier string) ([]uuid.UUID, error) {
+//
+// pending reports whether a sign-out has locked one of the accounts for an
+// erasure.
+func (e *sysUserEraser) resolveSubjectIDs(ctx context.Context, q core.Querier, idCast, boolFalse, identifier string) (ids []uuid.UUID, pending bool, err error) {
 	// lyeve:cross-tenant sys_users the subject is one person across every
 	// tenant, named by a super admin's identifier or by the caller's own account
 	// id from self-service erasure, its retry worker or a super admin's rerun,
 	// and each row's address is confirmed in Go.
 	rows, err := q.Query(ctx, fmt.Sprintf(
-		`SELECT %s, email, provider_email, CASE WHEN %s = $4 THEN 1 ELSE 0 END FROM sys_users
+		`SELECT %s, email, provider_email, CASE WHEN %s = $4 THEN 1 ELSE 0 END,
+		        CASE WHEN erasure_pending_at IS NULL THEN 0 ELSE 1 END FROM sys_users
 		 WHERE (%s OR %s OR %s = $4) AND anonymized = %s`,
 		idCast, idCast, compliance.AddressCandidates("email", 1), compliance.AddressCandidates("provider_email", 1), idCast, boolFalse),
 		append(compliance.AddressForms(identifier), identifier)...)
 	if err != nil {
-		return nil, fmt.Errorf("sys_users erasure: resolve: %w", err)
+		return nil, false, fmt.Errorf("sys_users erasure: resolve: %w", err)
 	}
 	defer rows.Close()
 
-	var ids []uuid.UUID
 	for rows.Next() {
 		var (
 			idText, email string
 			provider      sql.NullString
-			byID          int
+			byID, locked  int
 		)
-		if err := rows.Scan(&idText, &email, &provider, &byID); err != nil {
-			return nil, fmt.Errorf("sys_users erasure: scan id: %w", err)
+		if err := rows.Scan(&idText, &email, &provider, &byID, &locked); err != nil {
+			return nil, false, fmt.Errorf("sys_users erasure: scan id: %w", err)
 		}
 		if byID == 0 && !compliance.SameAddress(email, identifier) &&
 			(!provider.Valid || !compliance.SameAddress(provider.String, identifier)) {
@@ -374,12 +472,13 @@ func (e *sysUserEraser) resolveSubjectIDs(ctx context.Context, q core.Querier, i
 		}
 		id, err := uuid.Parse(idText)
 		if err != nil {
-			return nil, fmt.Errorf("sys_users erasure: parse id %q: %w", idText, err)
+			return nil, false, fmt.Errorf("sys_users erasure: parse id %q: %w", idText, err)
 		}
 		ids = append(ids, id)
+		pending = pending || locked == 1
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sys_users erasure: iterate ids: %w", err)
+		return nil, false, fmt.Errorf("sys_users erasure: iterate ids: %w", err)
 	}
-	return ids, nil
+	return ids, pending, nil
 }

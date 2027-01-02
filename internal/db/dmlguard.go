@@ -22,6 +22,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -203,6 +204,14 @@ func (g *DMLGuardConnector) Driver() driver.Driver {
 	return g.inner.Driver()
 }
 
+// Close ends what the inner connector keeps open beside its connections.
+func (g *DMLGuardConnector) Close() error {
+	if c, ok := g.inner.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
 // dmlGuardConn wraps a driver.Conn and rejects DML on Prepare/PrepareContext,
 // and on ExecContext (for drivers that support direct exec). All other calls
 // forward to the inner connection.
@@ -344,6 +353,9 @@ func connectorForDSN(engine, dsn string) (driver.Connector, error) {
 		}
 		return mssqlCancelConnector{c}, nil
 	default:
+		if engine == "mysql" {
+			dsn = withInterpolation(dsn)
+		}
 		// Open a temporary DB to extract the connector from the registered
 		// driver (pgx or mysql). The temp DB is immediately discarded. Only
 		// the connector is kept.
@@ -357,6 +369,10 @@ func connectorForDSN(engine, dsn string) (driver.Connector, error) {
 		if !ok {
 			return nil, fmt.Errorf("dml_guard: driver %q does not implement DriverContext", driverName)
 		}
-		return dc.OpenConnector(dsn)
+		c, err := dc.OpenConnector(dsn)
+		if err != nil || engine != "mysql" {
+			return c, err
+		}
+		return newMySQLConnector(c), nil
 	}
 }

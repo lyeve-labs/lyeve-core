@@ -123,8 +123,9 @@ type DefaultTenantProvider interface {
 type TenancyConnProvider interface {
 	// AcquireTenantConn returns a context whose Querier is bound to the
 	// tenant's isolated schema/database. The returned cleanup func resets
-	// session state and returns the connection to the pool. It MUST be
-	// deferred by the caller. Returns (ctx, noop-cleanup, nil) when
-	// tenantID is empty or tenancy is not configured.
+	// session state and returns the connection to the pool, or hands it back
+	// to the request that lent it. It MUST be deferred by the caller, and the
+	// returned context MUST NOT be used after it. Returns (ctx,
+	// noop-cleanup, nil) when tenantID is empty or tenancy is not configured.
 	AcquireTenantConn(ctx context.Context, tenantID string) (context.Context, func(), error)
 }

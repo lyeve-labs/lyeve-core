@@ -16,7 +16,7 @@ var contentDefinitions = struct {
 
 // RegisterContentDefinitions adds a registry of content types that
 // AuthorizeContent reads. Its callers hand it no definition, and access rules
-// that know nothing of rows cannot vouch for a type whose rows have owners.
+// that know nothing of rows cannot vouch for a type whose rows are private.
 // The runtime registers the engine's own registry before any plugin starts.
 //
 // A source only ever closes a type. One registered source that says a type
@@ -35,10 +35,10 @@ func RegisterContentDefinitions(src SchemaSource) (remove func()) {
 	}
 }
 
-// typeKeepsOwner reports whether a registered source says schema, in the
-// tenant on ctx, keeps an owner on each row. A process that runs no engine
+// typeKeepsPrivateRows reports whether a registered source says schema, in
+// the tenant on ctx, keeps an owner or an organization on each row. A process that runs no engine
 // has no source and no content type, so it answers false.
-func typeKeepsOwner(ctx context.Context, schema string) (bool, error) {
+func typeKeepsPrivateRows(ctx context.Context, schema string) (bool, error) {
 	contentDefinitions.mu.RLock()
 	sources := contentDefinitions.sources
 	contentDefinitions.mu.RUnlock()
@@ -48,7 +48,7 @@ func typeKeepsOwner(ctx context.Context, schema string) (bool, error) {
 		case unknownType(err):
 		case err != nil:
 			return false, err
-		case sc != nil && sc.WithOwner:
+		case sc != nil && sc.KeepsPrivateRows():
 			return true, nil
 		}
 	}

@@ -606,6 +606,10 @@ func (h *AuthHandler) stepUp(r *http.Request, u *domain.User, mfaCode, password 
 	return h.stepUpCode(r, u, encSecret, strings.TrimSpace(mfaCode))
 }
 
+// usedCodeMessage refuses a code that already confirmed something. CheckStepUp
+// tells a plugin the same by it.
+const usedCodeMessage = "This MFA code was already used. Wait for the next one."
+
 func (h *AuthHandler) stepUpCode(r *http.Request, u *domain.User, encSecret, code string) (int, string) {
 	ctx := r.Context()
 	if code == "" {
@@ -644,7 +648,7 @@ func (h *AuthHandler) stepUpCode(r *http.Request, u *domain.User, encSecret, cod
 	}
 	switch outcome {
 	case totpReplayed:
-		return http.StatusForbidden, "This MFA code was already used. Wait for the next one."
+		return http.StatusForbidden, usedCodeMessage
 	case totpInvalid:
 		return http.StatusForbidden, "The MFA code is not valid."
 	}

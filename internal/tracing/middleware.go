@@ -2,6 +2,7 @@ package tracing
 
 import (
 	"bufio"
+	"context"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,7 +22,7 @@ import (
 // context propagation and per-request tracing. On each request it:
 //
 //  1. Extracts incoming trace context (traceparent, tracestate) from request headers
-//  2. Creates a SERVER span named "{METHOD} {path}"
+//  2. Creates a SERVER span named "{METHOD} {route}"
 //  3. Records standard HTTP semantic conventions + user agent on the span
 //  4. Injects the span context into response headers for downstream propagation
 //  5. Records the HTTP status code and sets span error status on 4xx/5xx
@@ -35,7 +36,7 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+			ctx := boundTraceState(propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header)))
 
 			// The span is renamed by its route once routing is done. A name
 			// built from the path would make one span name per identifier and
@@ -52,8 +53,11 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 					// query string, which can carry a token.
 					attribute.String("url.path", logstream.Clip(r.URL.Path, maxSpanURLBytes)),
 					attribute.String("url.scheme", schemeFromReq(r)),
-					attribute.String("server.address", r.Host),
-					attribute.String("user_agent.original", r.UserAgent()),
+					// An absolute target gives the request its host as part of
+					// the request line, and a user agent can fill the header
+					// limit.
+					attribute.String("server.address", logstream.Clip(r.Host, logstream.MaxValueBytes)),
+					attribute.String("user_agent.original", logstream.Clip(r.UserAgent(), logstream.MaxValueBytes)),
 				),
 			)
 			defer span.End()
@@ -63,36 +67,44 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 			ww := &tracingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 			r = r.WithContext(ctx)
 
-			next.ServeHTTP(ww, r)
-
-			// Enrich span with attributes available after handler chain runs.
-			attrs := []attribute.KeyValue{
-				attribute.Int("http.response.status_code", ww.statusCode),
-			}
-			// Tenant ID: use raw context key to avoid importing core
-			// (which creates an import cycle through config -> db -> tracing).
-			if tenantID := tenantIDFromCtx(r.Context()); tenantID != "" {
-				attrs = append(attrs, attribute.String("tenant.id", tenantID))
-			}
-			// HTTP route pattern: set by chi after handler matching.
-			if rctx := chi.RouteContext(r.Context()); rctx != nil {
-				if route := rctx.RoutePattern(); route != "" {
-					attrs = append(attrs, attribute.String("http.route", route))
-					span.SetName(methodName + " " + route)
+			// Enriched in a deferred call, because a handler that cuts its
+			// response panics with http.ErrAbortHandler and never returns here.
+			returned := false
+			defer func() {
+				attrs := []attribute.KeyValue{
+					attribute.Int("http.response.status_code", ww.statusCode),
 				}
-			}
-			span.SetAttributes(attrs...)
-			if ww.statusCode >= 400 {
-				span.SetStatus(codes.Error, http.StatusText(ww.statusCode))
-			}
+				// Tenant ID: use raw context key to avoid importing core
+				// (which creates an import cycle through config -> db -> tracing).
+				if tenantID := tenantIDFromCtx(r.Context()); tenantID != "" {
+					attrs = append(attrs, attribute.String("tenant.id", tenantID))
+				}
+				// HTTP route pattern: set by chi after handler matching.
+				if rctx := chi.RouteContext(r.Context()); rctx != nil {
+					if route := rctx.RoutePattern(); route != "" {
+						attrs = append(attrs, attribute.String("http.route", route))
+						span.SetName(methodName + " " + route)
+					}
+				}
+				span.SetAttributes(attrs...)
+				if ww.statusCode >= 400 {
+					span.SetStatus(codes.Error, http.StatusText(ww.statusCode))
+				}
+				if !returned {
+					span.SetStatus(codes.Error, "response cut")
+				}
 
-			slog.Debug("http span",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"status", ww.statusCode,
-				"trace_id", span.SpanContext().TraceID().String(),
-				"span_id", span.SpanContext().SpanID().String(),
-			)
+				slog.Debug("http span",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", ww.statusCode,
+					"trace_id", span.SpanContext().TraceID().String(),
+					"span_id", span.SpanContext().SpanID().String(),
+				)
+			}()
+
+			next.ServeHTTP(ww, r)
+			returned = true
 		})
 	}
 }
@@ -100,6 +112,27 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 // maxSpanURLBytes caps the path a span records, the bound the access log
 // uses.
 const maxSpanURLBytes = 256
+
+// maxTraceStateBytes caps the tracestate a span carries on from the caller.
+// W3C Trace Context asks a service to pass on at least 512 characters.
+const maxTraceStateBytes = 1 << 10
+
+// boundTraceState replaces the tracestate read from the request with a copy
+// that shares no memory with the header, or with none when it is over the cap.
+// The parser skips empty members and keeps the others as parts of the header,
+// so a span would hold the whole header until it is exported.
+func boundTraceState(ctx context.Context) context.Context {
+	sc := trace.SpanContextFromContext(ctx)
+	if sc.TraceState().Len() == 0 {
+		return ctx
+	}
+	var own trace.TraceState
+	if s := sc.TraceState().String(); len(s) <= maxTraceStateBytes {
+		// What the parser wrote it also reads, so an error leaves none.
+		own, _ = trace.ParseTraceState(s)
+	}
+	return trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceState(own))
+}
 
 // standardMethods maps each of the nine standard methods to its net/http
 // constant. The method as parsed shares memory with the request line, and the

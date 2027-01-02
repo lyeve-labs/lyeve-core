@@ -13,6 +13,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 )
 
 // A plugin asks the handler the token routes ask, so its checks count
@@ -31,6 +32,7 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 		return err
 	}
 	var status int
+	var msg string
 	switch factor {
 	case core.StepUpPassword:
 		if !hasPassword(u.PasswordHash) {
@@ -55,7 +57,7 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 		encSecret, _, err := h.mfaStore.GetEnabled(ctx, u.ID)
 		if errors.Is(err, core.ErrNotFound) {
 			// The only second factor is a passkey, which holds no code.
-			return core.ErrStepUpUnavailable
+			return core.ErrStepUpPasskeyOnly
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "step-up totp secret read failed", "err", err, "user_id", u.ID)
@@ -65,7 +67,7 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 		if answer == "" {
 			return core.ErrStepUpRequired
 		}
-		status, _ = h.stepUpCode(r, u, encSecret, answer)
+		status, msg = h.stepUpCode(r, u, encSecret, answer)
 	default:
 		return fmt.Errorf("step-up factor %q is not one the engine checks: %w", factor, core.ErrServiceUnavailable)
 	}
@@ -73,6 +75,9 @@ func (h *AuthHandler) CheckStepUp(r *http.Request, factor, answer string) error 
 	case 0:
 		return nil
 	case http.StatusForbidden:
+		if msg == usedCodeMessage {
+			return core.ErrStepUpReplayed
+		}
 		return core.ErrStepUpRefused
 	case http.StatusTooManyRequests:
 		return core.ErrStepUpLocked
@@ -109,6 +114,9 @@ func (h *AuthHandler) stepUpAccount(r *http.Request) (*domain.User, error) {
 		return nil, core.ErrStepUpUnavailable
 	}
 	if err != nil {
+		// Logged here once for every plugin that asks: each answers 503, and some
+		// log nothing of their own.
+		httpx.LogStoreFailure(r, http.StatusServiceUnavailable, err)
 		return nil, fmt.Errorf("step-up account: %w", errors.Join(err, core.ErrServiceUnavailable))
 	}
 	tenant := core.TenantIDFromCtx(r.Context())

@@ -27,10 +27,19 @@ type versionReads struct {
 }
 
 func (v *versionReads) QueryRow(ctx context.Context, q string, args ...any) (*sql.Row, error) {
+	v.count(q)
+	return v.DB.QueryRow(ctx, q, args...)
+}
+
+func (v *versionReads) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	v.count(q)
+	return v.DB.Query(ctx, q, args...)
+}
+
+func (v *versionReads) count(q string) {
 	if strings.Contains(q, "token_version FROM sys_users") {
 		v.n.Add(1)
 	}
-	return v.DB.QueryRow(ctx, q, args...)
 }
 
 // A request the engine sheds under load or turns away while it drains costs

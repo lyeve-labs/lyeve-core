@@ -172,7 +172,7 @@ func (s *ContentStore) ensureTable(ctx context.Context, table string) error {
 	}
 	s.dbNameOnce.Do(func() { s.dbName = DatabaseNameOf(s.pool) })
 	ref := qualifyGeneratedTable(s.pool.Engine(), s.dbName, table)
-	if _, err := s.pool.Exec(ctx, AddTenantColumnIfMissingSQL(s.pool.Engine(), ref, table, s.dbName)); err != nil {
+	if _, err := s.pool.Exec(asTableRepair(ctx), AddTenantColumnIfMissingSQL(s.pool.Engine(), ref, table, s.dbName)); err != nil {
 		if isDuplicateColumnError(err, s.pool.Engine()) {
 			s.ensured.Store(table, struct{}{})
 			return nil
@@ -210,7 +210,7 @@ func cacheListKey(tenantID, schemaName string, q ListQuery) string {
 		h += ":s=" + q.Sort.String()
 	}
 	if !q.Rows.All {
-		h += ":own=" + q.Rows.Owner.String()
+		h += ":own=" + q.Rows.Owner.String() + ":org=" + q.Rows.Org.String()
 	}
 	return h
 }
@@ -403,10 +403,7 @@ func (s *ContentStore) insertRow(ctx context.Context, sc *domain.Schema, schemaN
 	if err != nil {
 		return nil, fmt.Errorf("content insert: %w", err)
 	}
-	if owner, ok := ownerColumn(ctx, sc); ok {
-		cols = append(cols, d.QuoteIdentifier(core.ContentOwnerKey))
-		args = append(args, owner)
-	}
+	cols, args = appendStamps(ctx, sc, d, cols, args)
 	cols = append([]string{d.QuoteIdentifier(TenantColumnName)}, cols...)
 	args = append([]any{tenantID}, args...)
 
@@ -697,7 +694,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	if err != nil {
 		return nil, err
 	}
-	d := plan.dialect
+	d, narrowed := plan.dialect, q.narrowed(paths)
 	orderBy, pageOrder := "created_at DESC, id DESC", "r.created_at DESC, r.id DESC"
 	if q.Sort.Column != "" {
 		orderBy = q.Sort.orderBy(d)
@@ -721,7 +718,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 			%s
 		) k
 		JOIN %s r ON r.id = k.id AND r.%s
-		ORDER BY %s%s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder, q.Sort.pagePlan(d, sc, offset)),
+		ORDER BY %s%s`, plan.selectExpr, table, where, order, plan.pagination, table, plan.tenantClause, pageOrder, q.Sort.pagePlan(d, sc, narrowed, offset)),
 			args...,
 		)
 		if err != nil {
@@ -743,7 +740,7 @@ func (s *ContentStore) ListPage(ctx context.Context, schemaName string, q ListQu
 	// closes with an order and a window that keep its one row.
 	count := func(where string) (int, error) {
 		args[1], args[2] = 1, 0
-		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination+q.Sort.freshPlan(d, sc, ""), args...)
+		row, err := s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" r "+where+" ORDER BY 1 "+plan.pagination+q.Sort.freshPlan(d, sc, narrowed, ""), args...)
 		if err != nil {
 			return 0, fmt.Errorf("content list %s: %w", table, err)
 		}
@@ -1551,14 +1548,24 @@ func (w *actionWalker) exec(q string, args ...any) (int64, error) {
 	return n, nil
 }
 
+// childPlan has SQL Server plan the search for the entries that require a
+// deleted one for the average entry. The plan it kept for an entry with
+// 200,000 of them scanned the table for every later delete, 19 ms at 400,000
+// rows, not 0.5. A cascade runs the search once for each child, so it keeps
+// one plan rather than compiling each time.
+const childPlan = " OPTION (OPTIMIZE FOR UNKNOWN)"
+
 func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
-	key := schemaName + "/" + id.String()
+	// A relation, and on SQL Server a caller, can spell a type in another case
+	// than its definition does. The table is one all the same.
+	ownTable := domain.TableName(schemaName)
+	key := ownTable + "/" + id.String()
 	if w.seen[key] {
 		return 0, nil
 	}
 	w.seen[key] = true
 
-	ownCol := strings.TrimPrefix(domain.TableName(schemaName), "_") + "_id"
+	ownCol := strings.TrimPrefix(ownTable, "_") + "_id"
 	for _, sc := range w.schemas {
 		for _, f := range sc.Fields {
 			if f.FieldType != "relation" || f.RelationTo == "" {
@@ -1566,7 +1573,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 			}
 			switch f.RelationType {
 			case domain.RelBelongsTo, "":
-				if f.RelationTo != schemaName {
+				if domain.TableName(f.RelationTo) != ownTable {
 					continue
 				}
 				fk := domain.FKColumn(f.Name, f.RelationFKName)
@@ -1577,7 +1584,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 					}
 					continue
 				}
-				children, err := w.ids(fmt.Sprintf(`SELECT id FROM %s WHERE %s = $1 AND tenant_id = $2`, table, fk), id, w.tenantID)
+				children, err := w.ids(fmt.Sprintf(`SELECT id FROM %s WHERE %s = $1 AND tenant_id = $2%s`, table, fk, childPlan), id, w.tenantID)
 				if err != nil {
 					return 0, fmt.Errorf("delete %s: find %s rows: %w", schemaName, sc.Name, err)
 				}
@@ -1593,7 +1600,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 				}
 				pivot = w.store.qualify(pivot)
 				for _, side := range []string{sc.Name, f.RelationTo} {
-					if side != schemaName {
+					if domain.TableName(side) != ownTable {
 						continue
 					}
 					if _, err := w.exec(fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND tenant_id = $2`, pivot, ownCol), id, w.tenantID); err != nil {
@@ -1604,7 +1611,7 @@ func (w *actionWalker) delete(schemaName string, id uuid.UUID) (int64, error) {
 		}
 	}
 
-	table := w.store.qualify(domain.TableName(schemaName))
+	table := w.store.qualify(ownTable)
 	n, err := w.exec(fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND tenant_id = $2`, table), id, w.tenantID)
 	if err != nil {
 		return 0, fmt.Errorf("delete from %s: %w", table, err)
@@ -1666,7 +1673,9 @@ func (s *ContentStore) ListCursorSorted(ctx context.Context, schemaName string, 
 	dataExpr := dataColumnExpr(engine, sc, "r")
 	limitClause := "LIMIT $1"
 	if engine == "mssql" {
-		limitClause = "OFFSET 0 ROWS FETCH NEXT $1 ROWS ONLY"
+		// The kept plan of a tenant with few rows looks each up and sorts them,
+		// so one with 400,000 rows took 3.9 s a page. Its own takes 2 ms.
+		limitClause = "OFFSET 0 ROWS FETCH NEXT $1 ROWS ONLY" + ownPlan(engine, "")
 	}
 	tenantID := tenant.ID(ctx)
 	visible := softDeleteWhere(sc) + draftWhere(sc, "r", drafts)
@@ -1783,36 +1792,60 @@ func (s *ContentStore) BulkInsert(ctx context.Context, schemaName string, items 
 	return results, nil
 }
 
-// SetStatus updates the _status column of a content row. The status is one
-// of draft, published and archived, and the schema must have draft and
-// publish enabled, or there is no column to write. Both are refused as
+// SetStatus updates the _status column of a content row and answers the
+// status it replaced, nil for a row that had none. The status is one of
+// draft, published and archived, and the schema must have draft and publish
+// enabled, or there is no column to write. Both are refused as
 // domain.ErrValidation before any SQL runs, so a caller that passes a value
 // through from a plugin or a request cannot store one the read filters never
 // match. A row the tenant does not have is domain.ErrNotFound.
-func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid.UUID, status string) error {
+//
+// The row is locked before its status is read, so of two calls at once the
+// second answers the status the first one wrote.
+func (s *ContentStore) SetStatus(ctx context.Context, schemaName string, id uuid.UUID, status string) (any, error) {
 	if !core.ValidContentStatus(status) {
-		return fmt.Errorf("set status %s: %w: unknown status %q", schemaName, domain.ErrValidation, status)
+		return nil, fmt.Errorf("set status %s: %w: unknown status %q", schemaName, domain.ErrValidation, status)
 	}
 	sc, table, err := s.table(ctx, schemaName)
 	if err != nil {
-		return fmt.Errorf("set status %s: %w", schemaName, err)
+		return nil, fmt.Errorf("set status %s: %w", schemaName, err)
 	}
 	if !sc.WithDraftPublish {
-		return fmt.Errorf("set status %s: %w: content type has no draft and publish", schemaName, domain.ErrValidation)
+		return nil, fmt.Errorf("set status %s: %w: content type has no draft and publish", schemaName, domain.ErrValidation)
 	}
 	d := dialect.Must(s.pool.Engine())
-	tag, err := s.pool.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET _status = $1, updated_at = `+nextUpdatedAt(d)+` WHERE id = $2 AND tenant_id = $3`, table),
-		status, id, tenant.ID(ctx),
-	)
-	if err != nil {
-		return fmt.Errorf("set status %s/%s: %w", schemaName, id, err)
+	from, lock := table, " FOR UPDATE"
+	if d.Name() == "mssql" {
+		from, lock = table+" WITH (UPDLOCK, ROWLOCK)", ""
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		return domain.ErrNotFound
+	var replaced sql.NullString
+	err = retryOwnTx(ctx, "content set status", func() error {
+		return WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
+			row, err := s.pool.QueryRow(ctx,
+				`SELECT _status FROM `+from+` WHERE id = $1 AND tenant_id = $2`+lock, id, tenant.ID(ctx))
+			if err != nil {
+				return err
+			}
+			if err := row.Scan(&replaced); err != nil {
+				return err
+			}
+			_, err = s.pool.Exec(ctx,
+				`UPDATE `+table+` SET _status = $1, updated_at = `+nextUpdatedAt(d)+` WHERE id = $2 AND tenant_id = $3`,
+				status, id, tenant.ID(ctx))
+			return err
+		})
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("set status %s/%s: %w", schemaName, id, err)
 	}
 	s.invalidateSchema(ctx, sc.Name, id)
-	return nil
+	if !replaced.Valid {
+		return nil, nil
+	}
+	return replaced.String, nil
 }
 
 // jsonColumn scans a JSON-valued column that a driver may return as either
@@ -1931,6 +1964,9 @@ func normalizeContentData(engine string, sc *domain.Schema, data map[string]any)
 	if owner, isStr := data[core.ContentOwnerKey].(string); isStr && sc.WithOwner && engine == "mssql" {
 		data[core.ContentOwnerKey] = strings.ToLower(owner)
 	}
+	if org, isStr := data[core.ContentOrgKey].(string); isStr && sc.WithOrganization && engine == "mssql" {
+		data[core.ContentOrgKey] = strings.ToLower(org)
+	}
 }
 
 // writtenTimeLayouts are the forms a caller may send a datetime in. The
@@ -1952,6 +1988,32 @@ func ParseContentTime(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// writtenClockLayouts are the forms of the time of day a date may be sent
+// with, after its T or its space.
+var writtenClockLayouts = []string{"15:04:05Z07:00", "15:04:05", "15:04Z07:00", "15:04"}
+
+// writtenDay is the calendar day a caller wrote for a date, without the time
+// and the offset it may carry. PostgreSQL and SQL Server take that day from
+// the text by themselves. MySQL moves a value with an offset into the
+// session's zone first, so near midnight it would store the day before or
+// after. Text that is no date is returned as it came, for the database to
+// refuse.
+func writtenDay(s string) string {
+	if len(s) <= len(time.DateOnly) {
+		return s
+	}
+	day, clock := s[:len(time.DateOnly)], s[len(time.DateOnly):]
+	if _, err := time.Parse(time.DateOnly, day); err != nil || (clock[0] != 'T' && clock[0] != ' ') {
+		return s
+	}
+	for _, layout := range writtenClockLayouts {
+		if _, err := time.Parse(layout, clock[1:]); err == nil {
+			return day
+		}
+	}
+	return s
 }
 
 // normalizeContentTime rewrites a stored datetime into contentTimeLayout. A
@@ -2033,6 +2095,9 @@ func dataColumnExpr(engine string, sc *domain.Schema, alias string) string {
 	}
 	if sc.WithOwner {
 		cols = append(cols, core.ContentOwnerKey)
+	}
+	if sc.WithOrganization {
+		cols = append(cols, core.ContentOrgKey)
 	}
 
 	if engine == "postgres" {
@@ -2165,7 +2230,7 @@ func buildInsert(sc *domain.Schema, data map[string]any, d dialect.Dialect) (col
 			}
 			v = f.Default
 		}
-		bound, err := bindContentValue(f, v)
+		bound, err := bindContentValue(d.Name(), f, v)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2198,7 +2263,7 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 			v, ok = data[f.Name]
 		}
 		if ok {
-			bound, err := bindContentValue(f, v)
+			bound, err := bindContentValue(d.Name(), f, v)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -2214,7 +2279,7 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 	return sets, args, nil
 }
 
-// bindContentValue prepares a user-supplied field value for binding.
+// bindContentValue prepares a user-supplied field value for binding on engine.
 //
 // A value that came out of encoding/json as a composite (map[string]any for a
 // nested object, []any for a list) cannot be bound by any driver as-is. pgx
@@ -2234,8 +2299,11 @@ func buildUpdate(sc *domain.Schema, data map[string]any, d dialect.Dialect) (set
 // rather than handed to the database: PostgreSQL and SQL Server round extra
 // fractional digits and MySQL rounds them with only a note.
 //
+// A number is bound as its text on SQL Server, which mssqlNumber explains, and
+// as it came on the other two, which keep the digits of a float64 as sent.
+//
 // An empty string is bound as NULL in a field domain.EmptyIsNull names.
-func bindContentValue(f domain.SchemaField, v any) (any, error) {
+func bindContentValue(engine string, f domain.SchemaField, v any) (any, error) {
 	if v == "" && domain.EmptyIsNull(f) {
 		return nil, nil
 	}
@@ -2254,6 +2322,14 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 				return nil, fmt.Errorf("%w: field %q: %w", domain.ErrValidation, f.Name, err)
 			}
 			return text, nil
+		case "number":
+			if engine == "mssql" {
+				text, err := mssqlNumber(v)
+				if err != nil {
+					return nil, fmt.Errorf("%w: field %q: %w", domain.ErrValidation, f.Name, err)
+				}
+				return text, nil
+			}
 		}
 	}
 	// A datetime is bound as a time in UTC rather than as the caller's text.
@@ -2269,6 +2345,14 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 		}
 		return v, nil
 	}
+	if f.FieldType == "date" {
+		switch d := v.(type) {
+		case string:
+			return writtenDay(d), nil
+		case time.Time:
+			return d.Format(time.DateOnly), nil
+		}
+	}
 	switch v.(type) {
 	case map[string]any, []any:
 	default:
@@ -2279,6 +2363,32 @@ func bindContentValue(f domain.SchemaField, v any) (any, error) {
 		return v, nil
 	}
 	return string(b), nil
+}
+
+// mssqlNumber answers the text SQL Server is sent for v in a number column.
+// The server turns a float64 into the decimal of its binary value and would
+// keep 123456789.1229999959 for 123456789.123. Text is a plain decimal, with
+// spaces around it or none, and any other is core.ErrNumericForm. A number that rounds
+// to zero in the column is 0, because the server keeps the sign of a text and
+// a unique field would then hold two zeros.
+func mssqlNumber(v any) (string, error) {
+	text, isText := v.(string)
+	if isText {
+		plain, ok := plainDecimal(strings.Trim(text, " "))
+		if !ok {
+			return "", fmt.Errorf("%w: %q", core.ErrNumericForm, text)
+		}
+		text = plain
+	} else {
+		var err error
+		if text, err = numberFilter(v); err != nil {
+			return "", err
+		}
+	}
+	if strings.HasPrefix(text, "-0.0000000000") && text < "-0.00000000005" {
+		return "0", nil
+	}
+	return text, nil
 }
 
 // fieldColumn returns the physical DB column name for a schema field.

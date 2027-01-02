@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
@@ -79,7 +78,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 
 	r := chi.NewRouter()
 	applyAccessLogging(r, "cms-api")
-	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets()),
+	applyBuiltinMiddleware(r, cfg, pluginBodyOverrides(o.declaredRouteSets(), cfg.MaxBodyBytes),
 		apimw.APISecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))
@@ -94,7 +93,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 		mws = append(mws, o.admission...)
 		mws = append(mws, o.extra...)
 		if o.idempotency != nil {
-			mws = append(mws, o.idempotency)
+			mws = append(mws, markSensitive(o.idempotency, sensitiveRoutes(r, o.declaredRouteSets())))
 		}
 		return mws
 	}
@@ -102,8 +101,7 @@ func NewStatelessRouter(cfg *config.Config, mode StatelessMode, opts ...RouterOp
 	// so a relay's inbound URL is the same in either mode.
 	chain := &tenantChain{mws: tenantScoped()}
 	applyCustomRoutes(r, o.customRoutes, chain)
-	r.Use(middleware.Recoverer)
-	r.Use(reportPanics)
+	r.Use(recoverPanics)
 	r.Use(apimw.AllowedHosts(cfg.AllowedHosts))
 	r.Use(apimw.HTTPSRedirect(cfg.SecureCookie))
 	r.Use(apimw.RequireJSONContentType(declaredMediaTypes(r, o.declaredRouteSets())))

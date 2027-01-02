@@ -145,7 +145,9 @@ type recordingDB struct {
 	engine   string
 	pingErr  error
 	closeErr error
+	connErr  error
 	stats    sql.DBStats
+	sqlDB    *sql.DB
 
 	queryRowN, queryN, execN, beginN, connN, querierRON int
 }
@@ -168,13 +170,13 @@ func (r *recordingDB) Begin(_ context.Context) (*sql.Tx, error) {
 }
 func (r *recordingDB) Conn(_ context.Context) (*sql.Conn, error) {
 	r.connN++
-	return nil, nil
+	return nil, r.connErr
 }
 func (r *recordingDB) Ping(_ context.Context) error { return r.pingErr }
 func (r *recordingDB) Close() error                 { return r.closeErr }
 func (r *recordingDB) Stats() sql.DBStats           { return r.stats }
 func (r *recordingDB) Engine() string               { return r.engine }
-func (r *recordingDB) SQLDB() *sql.DB               { return nil }
+func (r *recordingDB) SQLDB() *sql.DB               { return r.sqlDB }
 func (r *recordingDB) QuerierRO(_ context.Context) (db.ReadOnlyQuerier, error) {
 	r.querierRON++
 	return nil, nil
@@ -206,28 +208,52 @@ func TestFailoverDB_Routing(t *testing.T) {
 	// Reads route to the active pool (initially primary).
 	f.QueryRow(ctx, "SELECT 1")
 	_, _ = f.Query(ctx, "SELECT 1")
-	_, _ = f.Conn(ctx)
 	_, _ = f.QuerierRO(ctx)
 	assert.Equal(t, 1, primary.queryRowN)
 	assert.Equal(t, 1, primary.queryN)
-	assert.Equal(t, 1, primary.connN)
 	assert.Equal(t, 1, primary.querierRON)
 
-	// Writes always route to the primary.
+	// Writes, and a connection that can carry one, always route to the primary.
 	_, _ = f.Exec(ctx, "INSERT")
 	_, _ = f.Begin(ctx)
+	_, _ = f.Conn(ctx)
+	assert.Equal(t, 1, primary.connN)
 	assert.Equal(t, 1, primary.execN)
 	assert.Equal(t, 1, primary.beginN)
 
 	// Replica saw nothing while the primary is healthy.
 	assert.Zero(t, rep.queryRowN+rep.queryN+rep.execN+rep.beginN)
 
-	// Ping/Engine/Stats/SQLDB delegate to the active pool.
+	// Ping and Stats delegate to the active pool, Engine and SQLDB to the primary.
 	primary.pingErr = errors.New("boom")
 	assert.EqualError(t, f.Ping(ctx), "boom")
 	assert.Equal(t, "postgres", f.Engine())
 	assert.Equal(t, 7, f.Stats().MaxOpenConnections)
 	assert.Nil(t, f.SQLDB())
+}
+
+// A connection and the raw pool can carry a write, and a write transaction
+// takes its connection from Conn. A replica never serves either, whatever
+// serves the reads.
+func TestFailoverDB_AWriteTransactionTakesThePrimary(t *testing.T) {
+	ctx := context.Background()
+	fromPrimary := errors.New("the primary answered")
+	primary := &recordingDB{pingErr: errors.New("primary down"), connErr: fromPrimary, sqlDB: &sql.DB{}}
+	rep := &recordingDB{connErr: errors.New("the replica answered"), sqlDB: &sql.DB{}}
+	f := NewFailoverDB(FailoverConfig{Primary: primary, Replicas: []db.DB{rep}, MaxConsecutiveFails: 2})
+	f.runHealthCheck(ctx)
+	require.Equal(t, db.DB(rep), f.activeForReads(), "the replica serves the reads")
+	write := func(context.Context) error { return nil }
+
+	require.ErrorIs(t, db.WriteInTransaction(ctx, f, write), fromPrimary)
+	require.ErrorIs(t, db.SerializeWrite(ctx, f, "key", write), fromPrimary)
+	assert.Same(t, primary.sqlDB, f.SQLDB())
+
+	f.runHealthCheck(ctx)
+	require.True(t, f.CircuitOpen())
+	require.ErrorIs(t, db.WriteInTransaction(ctx, f, write), ErrCircuitOpen)
+	assert.Equal(t, 2, primary.connN, "an open breaker asks the primary for no connection")
+	assert.Zero(t, rep.connN)
 }
 
 func TestFailoverDB_HealthCheck_SwitchAndRecover(t *testing.T) {

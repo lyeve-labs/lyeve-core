@@ -205,6 +205,9 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 		// Null for a row written with no person behind it.
 		cols = append(cols, core.ContentOwnerKey+" "+uuidType)
 	}
+	if sc.WithOrganization {
+		cols = append(cols, core.ContentOrgKey+" "+uuidType)
+	}
 	if sc.WithDraftPublish {
 		// published, not draft. A row written without a status is visible,
 		// and the read path defaults to published, so defaulting the column
@@ -231,7 +234,7 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 			// keep nothing here, as the engine an install runs keeps nothing:
 			// they read the key of a belongs_to on their target.
 			switch f.RelationType {
-			case core.RelBelongsTo:
+			case core.RelBelongsTo, "":
 				// The column alone is not the relation. What happens to a row
 				// whose target is deleted is declared by the key, and the
 				// content store relies on the database to apply it, so a
@@ -329,10 +332,12 @@ func (e *Engine) createTableOn(ctx context.Context, q execer, sc *core.Schema) e
 			indexes = append(indexes, unique)
 		}
 	}
-	if sc.WithOwner {
-		// A list of one person's rows reads by both columns.
-		indexes = append(indexes, fmt.Sprintf("CREATE INDEX %s ON %s (tenant_id, %s)",
-			e.quote("ix_"+core.TableName(sc.Name)+core.ContentOwnerKey), e.quote(core.TableName(sc.Name)), e.quote(core.ContentOwnerKey)))
+	// A list of one person's rows, or one organization's, reads by both columns.
+	for col, on := range map[string]bool{core.ContentOwnerKey: sc.WithOwner, core.ContentOrgKey: sc.WithOrganization} {
+		if on {
+			indexes = append(indexes, fmt.Sprintf("CREATE INDEX %s ON %s (tenant_id, %s)",
+				e.quote("ix_"+core.TableName(sc.Name)+col), e.quote(core.TableName(sc.Name)), e.quote(col)))
+		}
 	}
 	stmt := e.createTableSQL(core.TableName(sc.Name), strings.Join(append(cols, constraints...), ", "))
 	if err := q.exec(ctx, stmt); err != nil {

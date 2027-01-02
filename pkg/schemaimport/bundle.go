@@ -123,8 +123,8 @@ func (b *Bundle) MarshalYAML() ([]byte, error) {
 //
 // Only belongs_to and many_to_many carry a constraint on this table: belongs_to
 // emits a foreign key against the referenced table, and many_to_many builds a
-// pivot referencing both. has_one and has_many hold no column here, so they
-// impose no ordering.
+// pivot referencing both. A relation without a type is a belongs_to. has_one
+// and has_many hold no column here, so they impose no ordering.
 func Dependencies(s domain.Schema) []string {
 	var deps []string
 	seen := map[string]struct{}{}
@@ -133,7 +133,7 @@ func Dependencies(s domain.Schema) []string {
 			continue
 		}
 		switch f.RelationType {
-		case domain.RelBelongsTo, domain.RelManyToMany:
+		case domain.RelBelongsTo, "", domain.RelManyToMany:
 		default:
 			continue
 		}
@@ -147,8 +147,9 @@ func Dependencies(s domain.Schema) []string {
 	return deps
 }
 
-// FirstPass returns the definition a schema in a reference cycle is applied
-// with the first time: every relation to another schema left out.
+// FirstPass returns the definition a schema in a reference cycle is created
+// with: every relation to another schema left out. Plan.FirstPass also answers
+// for a schema that is stored already.
 //
 // A relation becomes a foreign key, or a pivot table with two of them, and
 // either names a table that has to exist already. In a cycle one of the two
@@ -161,11 +162,25 @@ func Dependencies(s domain.Schema) []string {
 // An index over a relation that is left out is left out with it, because it
 // would name a field the definition no longer has. The second pass adds it.
 func FirstPass(s domain.Schema) domain.Schema {
+	return withoutRelations(s, func(string) bool { return true })
+}
+
+// withoutRelations returns s without its relations to the other schemas leave
+// reports, and without the indexes over them.
+func withoutRelations(s domain.Schema, leave func(target string) bool) domain.Schema {
+	return withoutFields(s, func(f domain.SchemaField) bool {
+		return f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name && leave(f.RelationTo)
+	})
+}
+
+// withoutFields returns s without the fields leave reports, and without the
+// indexes over them.
+func withoutFields(s domain.Schema, leave func(domain.SchemaField) bool) domain.Schema {
 	out := s
 	out.Fields = make([]domain.SchemaField, 0, len(s.Fields))
 	removed := map[string]struct{}{}
 	for _, f := range s.Fields {
-		if f.FieldType == "relation" && f.RelationTo != "" && f.RelationTo != s.Name {
+		if leave(f) {
 			removed[f.Name] = struct{}{}
 			continue
 		}
@@ -200,9 +215,10 @@ func indexNamesAny(idx domain.SchemaIndex, names map[string]struct{}) bool {
 // case for anything exported from a real project.
 //
 // Schemas caught in a reference cycle cannot be fully applied in one pass, so
-// they are emitted last in name order and named in the second return. The
-// importer applies those a second time once every table exists, which adds the
-// constraints the first pass had to leave out.
+// they are emitted last in name order and named in the second return. While a
+// table of the cycle is missing, the importer applies those that need it a
+// second time once every table exists, which adds the constraints the first
+// pass had to leave out.
 func (b *Bundle) Ordered() (ordered []domain.Schema, cyclic []string) {
 	byName := make(map[string]domain.Schema, len(b.Schemas))
 	names := make([]string, 0, len(b.Schemas))

@@ -52,10 +52,12 @@ type routerOptions struct {
 	archivedChecker      core.TenantArchivedFunc                // nil -> no archived-tenant guard
 	tenantValidator      core.TenantValidatorFunc               // nil -> no X-Tenant-ID validation
 	tenantRoster         core.TenantRosterFunc                  // nil -> no public-route tenant guard
+	tenantSlugs          core.TenantSlugsFunc                   // nil -> capture takes MULTI_TENANT for the number of tenants
 	tenantLimits         apimw.TenantLimitSource                // nil -> every request spends the global per-address limit
 	defaultTenant        core.DefaultTenantFunc                 // nil -> first-run setup registers no tenant
 	memberships          core.MembershipReader                  // nil -> every session acts in its home tenant only
 	memberTypes          core.MemberTypeSource                  // nil -> a site member reaches no content type
+	organizations        core.OrganizationSourceProvider        // nil -> nobody is in an organization
 	adminTokens          core.AdminTokenStore                   // nil -> every admin token is refused and no token route is served
 	requestCapture       observability.CaptureSink              // nil -> no request capture
 	capturePolicy        core.CapturePolicy                     // nil -> every request captured for core.DefaultCaptureTTL
@@ -408,6 +410,24 @@ func WithMemberTypes(src core.MemberTypeSource) RouterOption {
 	}
 }
 
+// WithOrganizations injects what answers the caller's organization, which
+// decides the rows a rule opens to it. Without it nobody is in one.
+func WithOrganizations(from core.OrganizationSourceProvider) RouterOption {
+	return func(o *routerOptions) {
+		o.organizations = from
+	}
+}
+
+// carryOrganizations puts from on every request, so each reads the caller's
+// organization once and none keeps it for the next.
+func carryOrganizations(from core.OrganizationSourceProvider) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(core.WithOrganizations(r.Context(), from)))
+		})
+	}
+}
+
 // WithAdminTokenStore injects the admin token store a plugin supplied. When
 // set, the admin router authenticates admin tokens and serves the routes that
 // issue, rotate, revoke and audit them.
@@ -448,6 +468,14 @@ func WithTenantRoster(fn core.TenantRosterFunc) RouterOption {
 	return func(o *routerOptions) {
 		o.tenantRoster = fn
 	}
+}
+
+// WithTenantSlugs injects the list of every tenant, a disabled one included.
+// Passed from the runtime when a plugin keeps tenants. Request capture reads it
+// on an install with MULTI_TENANT unset, to keep a super admin's call about
+// another tenant away from the admins of the one it ran in.
+func WithTenantSlugs(fn core.TenantSlugsFunc) RouterOption {
+	return func(o *routerOptions) { o.tenantSlugs = fn }
 }
 
 // WithRequestCapture injects a CaptureSink for request/response debugging.
@@ -1204,11 +1232,11 @@ func declaredMediaTypes(mux routeFinder, sets []plugin.PluginRoutes) apimw.Conte
 // the "METHOD /path" form the global body guard matches on.
 //
 // That guard runs ahead of routing, so it can only recognize a literal path. A
-// declaration on a pattern holding a path parameter is reported and dropped
-// rather than half-applied: the route would pass its own group guard and then
-// be refused by the global one at the smaller limit, which is the fiction this
-// mechanism exists to remove.
-func pluginBodyOverrides(pluginRoutes []plugin.PluginRoutes) map[string]int64 {
+// declaration on a pattern holding a path parameter is left out, and its group
+// guard, which runs after routing, honors it up to globalLimit. One past that
+// is reported, because the global guard refuses the rest. A globalLimit of
+// zero or less is no limit.
+func pluginBodyOverrides(pluginRoutes []plugin.PluginRoutes, globalLimit int64) map[string]int64 {
 	out := map[string]int64{}
 	for _, pr := range pluginRoutes {
 		for _, rd := range pr.Routes {
@@ -1216,8 +1244,10 @@ func pluginBodyOverrides(pluginRoutes []plugin.PluginRoutes) map[string]int64 {
 				continue
 			}
 			if strings.ContainsRune(rd.Pattern, '{') {
-				slog.Error("plugin route declares MaxBodyBytes on a pattern with a path parameter: the global body guard matches literal paths only, so the declaration is ignored and the route keeps the group limit",
-					"plugin", pr.Name, "method", rd.Method, "pattern", rd.Pattern)
+				if globalLimit > 0 && rd.MaxBodyBytes > globalLimit {
+					slog.Error("plugin route declares a MaxBodyBytes over MAX_BODY_BYTES on a pattern with a path parameter: the global body guard matches literal paths only, so the route takes no more than MAX_BODY_BYTES",
+						"plugin", pr.Name, "method", rd.Method, "pattern", rd.Pattern, "declared", rd.MaxBodyBytes, "limit", globalLimit)
+				}
 				continue
 			}
 			key := apimw.BodyLimitKey(rd.Method, rd.Pattern)

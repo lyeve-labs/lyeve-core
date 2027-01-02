@@ -115,3 +115,32 @@ func TestErasureHostCaps_NarrowsThePolicyToDatabaseAndSecrets(t *testing.T) {
 		t.Errorf("erasureHostCaps(keyless) = %v, want %v", got, want)
 	}
 }
+
+// renamingEngine is a schema engine that says a type was renamed.
+type renamingEngine struct{ core.SchemaEngine }
+
+func (renamingEngine) RenamedFrom(context.Context, string) ([]core.RenamedType, error) {
+	return []core.RenamedType{{Name: "feedback", Table: "_feedback"}}, nil
+}
+
+type renamingHost struct{ testHost }
+
+func (renamingHost) Schema() core.SchemaEngine { return renamingEngine{} }
+
+// An erasure knows a type by its first name, so it has to ask where a renamed
+// type's entries are now. It can, although its grant leaves out CapSchema.
+func TestErasureHostCaps_LetAnEraserAskWhatWasRenamed(t *testing.T) {
+	restoreCapTable(t)
+	SetCapPolicy(map[string]core.Capability{"asker": core.CapDBWrite | core.CapSchema})
+	RegisterPlugin("asker", func() core.Plugin { return nil })
+	defer UnregisterPlugin("asker")
+
+	r, ok := core.NewScopedHost(renamingHost{}, "asker", erasureHostCaps("asker")).Schema().(core.SchemaRenames)
+	if !ok {
+		t.Fatal("an eraser's Schema() is not a SchemaRenames, want the engine's answer passed through")
+	}
+	got, err := r.RenamedFrom(context.Background(), "comments")
+	if err != nil || len(got) != 1 || got[0].Table != "_feedback" {
+		t.Fatalf("RenamedFrom = (%v, %v), want the type now in _feedback", got, err)
+	}
+}

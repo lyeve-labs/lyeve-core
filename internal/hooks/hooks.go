@@ -40,6 +40,10 @@ const (
 	AfterDelete EventType = "after_delete"
 	// BeforeRequest fires at the start of every content handler, before the
 	// request body is decoded. Returning an error aborts with HTTP 403.
+	// It also fires, as a "list", for each other content type a read takes
+	// entries or values from. Returning an error there refuses a relation's
+	// entries with the same 403, leaves the type out of a populate, and makes a
+	// filter through it an unknown field.
 	BeforeRequest EventType = "before_request"
 	// AfterResponse fires after data is fetched and before it is serialized.
 	// Hooks may delete keys from Event.Data to implement field masking.
@@ -372,6 +376,10 @@ type failureLog struct {
 // name goes under its own key, because the log handler sets "plugin" to the
 // plugin whose request is running, which is the publisher. A system event has
 // no schema, so it passes an empty one.
+//
+// The error can hold a database driver's text, and a tenant's admins read
+// every line filed under it. So the line is filed under no tenant and names
+// the tenant in its own key.
 func (r *Registry) warnFailure(ctx context.Context, event, schema string, err error) {
 	plugin := "engine"
 	var named interface{ SubscriberPlugin() string }
@@ -399,7 +407,8 @@ func (r *Registry) warnFailure(ctx context.Context, event, schema string, err er
 	l.at, l.failed = now, 0
 	r.failMu.Unlock()
 
-	slog.WarnContext(ctx, "hooks: subscriber failed on an event that already happened",
+	slog.WarnContext(core.LogContextWithoutTenant(ctx), "hooks: subscriber failed on an event that already happened",
+		"tenant", core.TenantIDFromCtx(ctx),
 		"subscriber", plugin,
 		"event", event,
 		"schema", schema,
@@ -463,7 +472,8 @@ type CorrelationIDKey struct{}
 // is logged. The payload still includes tenant_id (empty string).
 //
 // Errors from the publisher are logged but do not abort the hook chain: the
-// content write already succeeded at this point.
+// content write already succeeded at this point. Those lines are filed under no
+// tenant, because a broker's error can name its address.
 func NewBusHook(publisher eventbus.Publisher) Hook {
 	producerID := uuid.New().String()
 	return func(ctx context.Context, e Event) error {
@@ -484,7 +494,7 @@ func NewBusHook(publisher eventbus.Publisher) Hook {
 		}
 		payload, err := json.Marshal(p)
 		if err != nil {
-			slog.ErrorContext(ctx, "bus hook: marshal failed", "schema", e.Schema, "event", e.Type, "err", err)
+			slog.ErrorContext(core.LogContextWithoutTenant(ctx), "bus hook: marshal failed", "tenant", tenantID, "schema", e.Schema, "event", e.Type, "err", err)
 			return nil // don't abort. Serialization failure is a programming error
 		}
 		var topic string
@@ -499,7 +509,7 @@ func NewBusHook(publisher eventbus.Publisher) Hook {
 			)
 		}
 		if err := publisher.Publish(ctx, topic, payload); err != nil {
-			slog.ErrorContext(ctx, "bus hook: publish failed", "topic", topic, "err", err)
+			slog.ErrorContext(core.LogContextWithoutTenant(ctx), "bus hook: publish failed", "tenant", tenantID, "topic", topic, "err", err)
 		}
 		return nil // fire-and-forget. Do not abort
 	}

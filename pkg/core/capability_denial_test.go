@@ -387,6 +387,66 @@ func TestScopedHost_CheckStepUpNeedsTheStepUpGrant(t *testing.T) {
 	}
 }
 
+// memberHost offers the member sessions the way the engine does.
+type memberHost struct {
+	*capturingHost
+	asked int
+}
+
+func (h *memberHost) MemberSessions() (MemberSessions, error) {
+	h.asked++
+	return nil, nil
+}
+
+// The member sessions sign in any member of a tenant and set their passwords,
+// so they take a grant of their own. Holding every other grant is not enough,
+// and a host that has none to offer is an outage.
+func TestScopedHost_MemberSessionsNeedTheirGrant(t *testing.T) {
+	h := &memberHost{capturingHost: newCapturingHost()}
+	denied := NewScopedHost(h, "webhook", CapAll&^CapMemberSession)
+	if _, err := denied.MemberSessions(); !errors.Is(err, ErrCapDenied) || h.asked != 0 {
+		t.Fatalf("MemberSessions err = %v, asked %d: want a denial before the engine is asked", err, h.asked)
+	}
+	rec := requireOneDenial(t, h.capturingHost)
+	assertField(t, rec, "op", "MemberSessions")
+	assertField(t, rec, "capability", "CapMemberSession")
+
+	granted := NewScopedHost(h, "site", CapRoutes|CapMemberSession)
+	if _, err := granted.MemberSessions(); err != nil || h.asked != 1 {
+		t.Fatalf("MemberSessions err = %v, asked %d: want the engine's answer, asked once", err, h.asked)
+	}
+	if s, err := NewScopedHost(newCapturingHost(), "site", CapMemberSession).MemberSessions(); s != nil || !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("MemberSessions on a host without them = %v, %v: want an outage", s, err)
+	}
+}
+
+// organizationHost offers an organization source the way the engine does.
+type organizationHost struct {
+	*capturingHost
+	src OrganizationSource
+}
+
+func (h *organizationHost) OrganizationSource() OrganizationSource { return h.src }
+
+// Join gives an account the rows of an organization, so a plugin without the
+// members' grant is handed no source.
+func TestScopedHost_OrganizationSourceNeedsTheMemberGrant(t *testing.T) {
+	h := &organizationHost{capturingHost: newCapturingHost(), src: &organizationBook{}}
+	if src := NewScopedHost(h, "webhook", CapAll&^CapMemberSession).OrganizationSource(); src != nil {
+		t.Fatalf("OrganizationSource = %v, want none without the grant", src)
+	}
+	rec := requireOneDenial(t, h.capturingHost)
+	assertField(t, rec, "op", "OrganizationSource")
+	assertField(t, rec, "capability", "CapMemberSession")
+
+	if src := NewScopedHost(h, "site", CapMemberSession).OrganizationSource(); src != h.src {
+		t.Fatalf("OrganizationSource = %v, want the engine's", src)
+	}
+	if src := NewScopedHost(newCapturingHost(), "site", CapMemberSession).OrganizationSource(); src != nil {
+		t.Fatalf("OrganizationSource on a host with none = %v, want nil", src)
+	}
+}
+
 // rolesReadingHost answers every account as an editor in every tenant.
 type rolesReadingHost struct {
 	*capturingHost

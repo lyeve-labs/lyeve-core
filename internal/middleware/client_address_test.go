@@ -136,6 +136,46 @@ func TestClientAddress(t *testing.T) {
 		assert.Equal(t, "192.0.2.50:5000", got.remote)
 		assert.Empty(t, got.xff)
 	})
+
+	// A link-local address arrives with the zone it was reached on, and an
+	// address range cannot name one.
+	_, linkLocal, _ := net.ParseCIDR("fe80::/10")
+	t.Run("a console signature over a zoned address names the address", func(t *testing.T) {
+		_, got := run(clientAddress(nil, [][]byte{key}, clock), signed(key, now, "fe80::1%eth0", ""))
+		require.True(t, got.reached)
+		assert.Equal(t, "[fe80::1]:0", got.remote)
+	})
+
+	t.Run("a signature covers the zone it was sent with", func(t *testing.T) {
+		req := signed(key, now, "fe80::1%eth0", "")
+		req.Header.Set(ConsoleClientHeader, "fe80::1%eth1")
+		rec, got := run(clientAddress(nil, [][]byte{key}, clock), req)
+		assert.False(t, got.reached)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("a signed zone on an IPv4 address does not parse", func(t *testing.T) {
+		rec, got := run(clientAddress(nil, [][]byte{key}, clock), signed(key, now, "203.0.113.9%eth0", ""))
+		assert.False(t, got.reached)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("a peer reached over link-local loses its zone", func(t *testing.T) {
+		for _, trusted := range [][]*net.IPNet{nil, {trusted10}} {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "[fe80::1%eth0]:5000"
+			_, got := run(clientAddress(trusted, nil, clock), req)
+			assert.Equal(t, "[fe80::1]:0", got.remote)
+		}
+	})
+
+	t.Run("a trusted proxy reached over link-local names its client", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "[fe80::2%eth0]:5000"
+		req.Header.Set("X-Forwarded-For", "198.51.100.20")
+		_, got := run(clientAddress([]*net.IPNet{linkLocal}, nil, clock), req)
+		assert.Equal(t, "198.51.100.20:0", got.remote)
+	})
 }
 
 // The console computes the same value in TypeScript. This vector is

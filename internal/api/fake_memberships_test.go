@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -71,4 +72,11 @@ func (f *fakeMemberships) ListForUser(_ context.Context, userID uuid.UUID) ([]*c
 		out = append(out, byTenant[k])
 	}
 	return out, nil
+}
+
+// unlistedMemberships is a reader whose list cannot be read.
+type unlistedMemberships struct{ *fakeMemberships }
+
+func (unlistedMemberships) ListForUser(context.Context, uuid.UUID) ([]*core.Membership, error) {
+	return nil, errors.New("driver: gone")
 }

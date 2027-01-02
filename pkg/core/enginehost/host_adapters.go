@@ -172,7 +172,19 @@ func nextSavepoint() string {
 
 // configAdapter: wraps *config.Config to implement core.Config
 
-type configAdapter struct{ cfg *config.Config }
+type configAdapter struct {
+	cfg *config.Config
+	// read resolves a key core has no field for. Nil reads the active
+	// resolver.
+	read func(key string) string
+}
+
+func (c *configAdapter) pluginKey(key string) string {
+	if c.read != nil {
+		return c.read(key)
+	}
+	return pluginEnv(key)
+}
 
 // String redacts secret material via the canonical core.SecretKeys set.
 // Escalate to engineHost.Secret() for the real value.
@@ -197,6 +209,16 @@ func (c *configAdapter) String(key string) string {
 		// own tokens and reads the expiry directly gets the configured value.
 		// The value is seconds, as the key says.
 		return strconv.FormatInt(c.cfg.JWTExpirySecs, 10)
+	case "rate_limit_backend":
+		// The limit the engine enforces. The plugin that shares it across
+		// replicas has to count the same one, and a value from the resolver
+		// can differ: when one stored setting is invalid, the engine starts
+		// with none of them.
+		return c.cfg.RateLimitBackend
+	case "rate_limit_rps":
+		return strconv.FormatFloat(c.cfg.RateLimitRPS, 'f', -1, 64)
+	case "rate_limit_burst":
+		return strconv.Itoa(c.cfg.RateLimitBurst)
 	case "instance_id":
 
 		return c.cfg.InstanceID
@@ -245,7 +267,7 @@ func (c *configAdapter) String(key string) string {
 	case "otel_service_name":
 		return c.cfg.InstanceID // reused as otel service identifier
 	default:
-		return pluginEnv(key)
+		return c.pluginKey(key)
 	}
 }
 
@@ -266,7 +288,7 @@ func (c *configAdapter) Bool(key string) bool {
 		// message to any caller.
 		return c.cfg.IsProduction()
 	default:
-		return pluginEnvBool(key)
+		return parsePluginBool(c.pluginKey(key))
 	}
 }
 
@@ -277,7 +299,7 @@ func (c *configAdapter) Duration(key string) time.Duration {
 	case "cache_ttl":
 		return c.cfg.CacheTTL
 	default:
-		return pluginEnvDuration(key)
+		return parsePluginDuration(c.pluginKey(key))
 	}
 }
 

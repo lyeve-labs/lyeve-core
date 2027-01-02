@@ -37,7 +37,6 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/panicreport"
 	"github.com/lyeve-labs/lyeve-core/internal/provider"
 	"github.com/lyeve-labs/lyeve-core/internal/runtimetune"
-	"github.com/lyeve-labs/lyeve-core/internal/storage"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/cluster"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -572,10 +571,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Storage backend
 	// Default to local filesystem storage. A plugin implementing StorageSetter
 	// can replace it on activation.
-	storageBackend, _ := storage.NewLocal(cfg.StorageLocalPath, cfg.StorageBaseURL)
-	if setter, ok := hostBase.(interface{ WithStorage(core.Storage) }); ok {
-		setter.WithStorage(storageBackend)
-	}
+	wireLocalStorage(hostBase, cfg, logger)
 
 	// Wire scaling engine into host
 	if setter, ok := hostBase.(interface{ WithWorkerPool(*engine.WorkerPool) }); ok {
@@ -626,9 +622,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// Loaded before the activator runs: plugins read their configuration in
 	// Start, so anything installed after this point would be missed. The
 	// environment still wins: stored values only fill keys it leaves unset.
+	var settingsStore *db.PluginConfigStore
 	if pool != nil {
-		loadPluginConfigOverlay(ctx,
-			db.NewPluginConfigStore(pool).WithSealer(db.NewConfigSealer(cfg.EncryptionKey)), logger)
+		settingsStore = db.NewPluginConfigStore(pool).WithSealer(db.NewConfigSealer(cfg.EncryptionKey))
+		loadPluginConfigOverlay(ctx, settingsStore, logger)
 	}
 	// The settings Load read before the database was open take their stored
 	// values here, before the routers and middleware are built from them.
@@ -644,7 +641,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	// a DSAR erasure wipes plugin data but leaves the sys_users account row
 	// behind.
 	registerSysUserExporter(hostBase)
-	registerSysUserEraser(hostBase)
+	accountEraser := registerSysUserEraser(hostBase)
 
 	// The registry is the one /api/admin/metrics serves. The pool collector
 	// was registered on it above, so an exporter plugin gathers every
@@ -678,6 +675,13 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		WithPasskeyRevokers(core.PasskeyRevokerProvider)
 	}); ok {
 		setter.WithPasskeyRevokers(activator)
+	}
+	// The rows of an organization are reached through whichever running plugin
+	// stores organizations, asking the activator on each request.
+	if setter, ok := hostBase.(interface {
+		WithOrganizationSources(core.OrganizationSourceProvider)
+	}); ok {
+		setter.WithOrganizationSources(activator)
 	}
 	// cfg.Plugins comes from LYEVE_PLUGINS.
 	activator.Resolve(mgr, strings.Join(cfg.Plugins, ","))
@@ -780,6 +784,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 		"elapsed_ms", time.Since(warmCacheStart).Milliseconds(),
 		"warmed", warmed)
 
+	replicas.followSettings(ctx,
+		func(ctx context.Context) error { return api.InstallStoredConfig(ctx, settingsStore) },
+		func(ctx context.Context) { api.ReloadPlugins(ctx, activator) })
+
 	// Replication is a plugin. It owns the store the replicas broadcast
 	// through, so an install without it is the single instance the relay has
 	// been behaving as since boot.
@@ -788,7 +796,10 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	} else if ok {
 		if transport := ctp.ClusterTransport(); transport != nil {
 			replicas.attach(ctx, transport)
-			logger.Info("cluster transport wired - a cache, license or tenant feature change on one replica now reaches the others", "instance", replicas.Bus().InstanceID())
+			// A save made after this process read the settings and before the
+			// transport began to listen reached nobody here.
+			request(replicas.settingsDue)
+			logger.Info("cluster transport wired - a cache, license, tenant feature or settings change on one replica now reaches the others", "instance", replicas.Bus().InstanceID())
 		}
 	}
 
@@ -855,6 +866,8 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 	if hb, ok := hostBase.(interface{ SetAdminSeatMembers(core.MembershipReader) }); ok {
 		hb.SetAdminSeatMembers(memberships)
 	}
+	// A subject export of one tenant names the others the person is a member of.
+	accountEraser.setMembers(memberships)
 	if atp, ok, err := plugin.Only[core.AdminTokenStoreProvider](activator); err != nil {
 		return fmt.Errorf("plugin roles: %w", err)
 	} else if ok {
@@ -1270,9 +1283,11 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithArchivedChecker(archivedChecker),
 			api.WithTenantValidator(tenantValidator),
 			api.WithTenantRoster(tenantRoster),
+			api.WithTenantSlugs(tenantSlugs),
 			api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 			api.WithDefaultTenant(defaultTenant),
 			api.WithMembershipStore(memberships),
+			api.WithOrganizations(hostBase.(core.OrganizationSourceProvider)),
 			api.WithAdminTokenStore(adminTokens),
 			// The request path sees TRUSTED_PROXIES only through this option.
 			// See the API router.
@@ -1282,7 +1297,7 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithPluginStatus(activator),
 			api.WithSecurityControls(securityControls{cfg: cfg, activator: activator, order: opts.ControlOrder}),
 			api.WithPluginSchema(activator),
-			api.WithPluginConfigReloader(activator),
+			api.WithPluginConfigReloader(settingsReloader{activator, replicas}),
 			api.WithEntitlements(mgr),
 			api.WithLicenseModule(licenseModule),
 			api.WithPluginRoutes(routes),
@@ -1382,9 +1397,11 @@ func RunWithOptions(ctx context.Context, opts Options) error {
 			api.WithScalingHost(hostBase),
 			api.WithTenantValidator(tenantValidator),
 			api.WithTenantRoster(tenantRoster),
+			api.WithTenantSlugs(tenantSlugs),
 			api.WithTenantRateLimits(tenantLimitSource(hostBase)),
 			api.WithMembershipStore(memberships),
 			api.WithMemberTypes(memberTypes),
+			api.WithOrganizations(hostBase.(core.OrganizationSourceProvider)),
 			api.WithRequestCapture(activator.CaptureSink()),
 			api.WithCapturePolicy(activator.CapturePolicy()),
 			api.WithPreAuthMiddleware(preAuthMW()...),

@@ -23,12 +23,16 @@ type RowScope struct {
 	// Own is the rows the caller owns. It reaches nothing for a caller with
 	// no person behind it, an API key included.
 	Own bool
+	// Org is the rows of the caller's organization, on a type that keeps one.
+	// It reaches nothing for a caller in no organization or with no person
+	// behind it, an API key included.
+	Org bool
 	// Parent names a belongs_to field of the type. It adds the rows whose
 	// parent the caller reaches for reading, one level up: a parent type
 	// whose own scope names a Parent adds nothing by it. A type is read
 	// through one parent, so a rule on a type with several belongs_to fields
 	// names the one that carries access. Only a read follows it. Any other
-	// action is decided by All and Own.
+	// action is decided by All, Own and Org.
 	Parent string
 }
 
@@ -59,6 +63,9 @@ type RowReach struct {
 	All bool
 	// Owner is the account whose rows are reached, or uuid.Nil for none.
 	Owner uuid.UUID
+	// Org is the organization whose rows are reached, or uuid.Nil for none. A
+	// reader that knows nothing of it reaches fewer rows and never more.
+	Org uuid.UUID
 	// Parent is the rows reached through their parent, or nil for none. It is
 	// one level deep and one parent wide, as RowScope.Parent is.
 	Parent *ParentReach
@@ -72,9 +79,11 @@ type ParentReach struct {
 	Column string
 	// SoftDelete says the parent type keeps deleted rows, which reach nothing.
 	SoftDelete bool
-	// All is every parent row, and Owner the account whose parent rows count.
+	// All is every parent row. Owner is the account whose parent rows count,
+	// and Org the organization whose parent rows do.
 	All   bool
 	Owner uuid.UUID
+	Org   uuid.UUID
 }
 
 // PersonID returns the account behind the caller, and false when there is
@@ -112,7 +121,7 @@ func AuthorizeContentRows(ctx context.Context, checker PermissionChecker, schema
 // AuthorizeContentRows does first.
 //
 // It fails closed. A checker that does not implement RowScoper reaches every
-// row of a type with no owner, and none of a type with one, because rules
+// row of a type with no private rows, and none of any other, because rules
 // that cannot be asked about rows cannot vouch for them. A definition or a
 // rule that cannot be read is an error, and a type the source does not know
 // reaches nothing.
@@ -127,7 +136,11 @@ func ContentRowScope(ctx context.Context, checker PermissionChecker, schemas Sch
 	if err != nil || sc == nil {
 		return RowReach{}, err
 	}
-	reach := RowReach{All: scope.All, Owner: ownerReached(sc, scope, claims)}
+	org, err := orgReached(ctx, sc, scope, claims)
+	if err != nil {
+		return RowReach{}, err
+	}
+	reach := RowReach{All: scope.All, Owner: ownerReached(sc, scope, claims), Org: org}
 	if reach.All || scope.Parent == "" || action != ActionRead {
 		return reach, nil
 	}
@@ -150,11 +163,15 @@ func ContentRowScope(ctx context.Context, checker PermissionChecker, schemas Sch
 		if parent == nil {
 			return reach, nil
 		}
+		parentOrg, err := orgReached(ctx, parent, parentScope, claims)
+		if err != nil {
+			return RowReach{}, err
+		}
 		through := ParentReach{
 			Schema: parent.Name, Column: FKColumn(f.Name, f.RelationFKName), SoftDelete: parent.WithSoftDelete,
-			All: parentScope.All, Owner: ownerReached(parent, parentScope, claims),
+			All: parentScope.All, Owner: ownerReached(parent, parentScope, claims), Org: parentOrg,
 		}
-		if through.All || through.Owner != uuid.Nil {
+		if through.All || through.Owner != uuid.Nil || through.Org != uuid.Nil {
 			reach.Parent = &through
 		}
 	}
@@ -176,7 +193,7 @@ func rowScopeOf(ctx context.Context, checker PermissionChecker, schemas SchemaSo
 	}
 	scoper, ok := checker.(RowScoper)
 	if !ok {
-		return sc, RowScope{All: !sc.WithOwner}, nil
+		return sc, RowScope{All: !sc.KeepsPrivateRows()}, nil
 	}
 	scope, err := scoper.RowScope(ctx, claims, schema, action)
 	if err != nil {
@@ -200,4 +217,18 @@ func ownerReached(sc *Schema, scope RowScope, claims *AuthClaims) uuid.UUID {
 	}
 	person, _ := claims.PersonID()
 	return person
+}
+
+// orgReached is the organization whose rows of sc scope reaches. It asks for
+// the caller's only when the answer decides something, and a source that
+// cannot answer is an error.
+func orgReached(ctx context.Context, sc *Schema, scope RowScope, claims *AuthClaims) (uuid.UUID, error) {
+	if scope.All || !scope.Org || !sc.WithOrganization {
+		return uuid.Nil, nil
+	}
+	org, err := OrganizationOf(ctx, claims)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("row scope %s: %w", sc.Name, err)
+	}
+	return org, nil
 }

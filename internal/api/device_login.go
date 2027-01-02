@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"math/big"
@@ -23,6 +22,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
+	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/internal/logging"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
@@ -589,7 +589,7 @@ func (h *deviceLoginHandler) exchange(w http.ResponseWriter, r *http.Request, d 
 		if sessionTenant == "" && !h.multiTenant {
 			sessionTenant = apimw.ImplicitTenant
 		}
-		sessionCtx := accountContext(ctx, sessionTenant)
+		sessionCtx := deviceHistoryContext(ctx, sessionTenant)
 		if err := ra.RecordLogin(sessionCtx, user.ID, collectFingerprint(r), true); err != nil {
 			slog.WarnContext(sessionCtx, "failed to record device login", "err", err)
 		}
@@ -683,11 +683,7 @@ func deviceSessionCaller(w http.ResponseWriter, r *http.Request) *auth.Claims {
 // decodeDeviceBody reads one of the small public bodies.
 func decodeDeviceBody(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, deviceLoginMaxBody)
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	return nil
+	return jsonpool.DecodeJSON(r.Body, v)
 }
 
 // normalizeClientName trims the name and requires 1 to 64 printable

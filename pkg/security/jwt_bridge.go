@@ -7,9 +7,11 @@ import "github.com/lyeve-labs/lyeve-core/pkg/core"
 // algorithms, key rotation via the jwt_secrets config list, and proper
 // claim validation (exp, nbf, alg).
 //
-// Secrets are sourced from the host config: jwt_secrets (comma-separated
-// rotation list) or jwt_secret (a single key). When both are present,
-// jwt_secrets takes precedence. Plugins that need to validate tokens
+// The engine's host verifies through core.TokenVerifier, so a plugin needs no
+// grant to read the signing secret. Over a host without that role, secrets are
+// sourced from the host config: jwt_secrets (comma-separated rotation list) or
+// jwt_secret (a single key). When both are present, jwt_secrets takes
+// precedence. Plugins that need to validate tokens
 // from WebSocket connection_init or other non-HTTP contexts use this
 // instead of hand-rolling JWT verification.
 //

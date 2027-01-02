@@ -177,3 +177,54 @@ func TestRunSubjectErasure_StopsWhenTheSignOutFails(t *testing.T) {
 	assert.ElementsMatch(t, []string{"account", "email", "media"}, res.Failed)
 	assert.Zero(t, res.Rows)
 }
+
+// readableTimes is the account eraser whose accounts can be read a set number
+// of times.
+type readableTimes struct {
+	signingOutAccount
+	reads int
+}
+
+func (a *readableTimes) SubjectAccounts(context.Context, string) ([]SubjectAccount, error) {
+	if a.reads == 0 {
+		return nil, errors.New("db down")
+	}
+	a.reads--
+	return nil, nil
+}
+
+// Addresses nobody can read stop the run before the sign-out. When only the
+// read after the sign-out fails, the error says that the subject is locked.
+func TestRunSubjectErasure_UnreadableAddressesStopItBeforeTheSignOut(t *testing.T) {
+	run := func(reads int) ([]string, ErasureResult, error) {
+		var order []string
+		reg := &SubjectEraserRegistry{}
+		reg.Register(&readableTimes{signingOutAccount: signingOutAccount{order: &order}, reads: reads})
+		reg.Register(&orderedEraser{name: "email", order: &order})
+		res, err := runSubjectErasureOn(context.Background(), reg, "someone@example.test")
+		return order, res, err
+	}
+
+	t.Run("before the sign-out", func(t *testing.T) {
+		order, res, err := run(0)
+		require.ErrorIs(t, err, ErrSubjectAddressesUnresolved)
+		require.NotErrorIs(t, err, ErrSubjectLocked)
+		assert.Empty(t, order, "nobody is signed out for an erasure that cannot run")
+		assert.ElementsMatch(t, []string{"account", "email"}, res.Failed)
+	})
+
+	t.Run("after the sign-out", func(t *testing.T) {
+		order, res, err := run(1)
+		require.ErrorIs(t, err, ErrSubjectAddressesUnresolved)
+		require.ErrorIs(t, err, ErrSubjectLocked)
+		assert.Equal(t, []string{"sign-out"}, order, "no eraser runs")
+		assert.ElementsMatch(t, []string{"account", "email"}, res.Failed)
+	})
+
+	t.Run("readable both times", func(t *testing.T) {
+		order, res, err := run(2)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sign-out", "email", "account"}, order)
+		assert.Empty(t, res.Failed)
+	})
+}

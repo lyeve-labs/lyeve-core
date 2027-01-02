@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/lyeve-labs/lyeve-core/internal/db/dialect"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 )
@@ -267,5 +269,37 @@ func TestBuildInsert_PostgresReservedWordIsOneColumn(t *testing.T) {
 	cols, _, _ := buildInsert(sc, map[string]any{"order": 1}, dialect.Must("postgres"))
 	if len(cols) != 1 {
 		t.Fatalf("expected 1 col, got %d", len(cols))
+	}
+}
+
+// A batch read for an entry with many links took seconds on every core.
+func TestRelatedPlan_OneCoreOnSQLServerAlone(t *testing.T) {
+	assert.Equal(t, " OPTION (RECOMPILE, MAXDOP 1)", relatedPlan("mssql"))
+	assert.Empty(t, relatedPlan("postgres"))
+	assert.Empty(t, relatedPlan("mysql"))
+}
+
+// Each list on SQL Server takes the hint measured for its order: none where
+// the tenant index serves every tenant alike, one core and a capped offset
+// where an index serves the order, and every core where no index does.
+func TestListSort_PagePlan(t *testing.T) {
+	sc := &domain.Schema{Fields: []domain.SchemaField{{Name: "rank", FieldType: "integer", Indexed: true}, {Name: "views", FieldType: "integer"}}}
+	const walk, sorted = " OPTION (RECOMPILE, MAXDOP 1, OPTIMIZE FOR ($3 = 200))", " OPTION (RECOMPILE)"
+	for _, tc := range []struct {
+		column         string
+		plain, narrows string
+	}{
+		{"", "", walk},
+		{"created_at", "", walk},
+		{"updated_at", sorted, sorted},
+		{"rank", walk, walk},
+		{"views", sorted, sorted},
+	} {
+		o := ListSort{Column: tc.column}
+		assert.Equal(t, tc.plain, o.pagePlan(dialect.Must("mssql"), sc, false, 5000), "%q", tc.column)
+		assert.Equal(t, tc.narrows, o.pagePlan(dialect.Must("mssql"), sc, true, 5000), "%q narrowed", tc.column)
+		for _, other := range []string{"postgres", "mysql"} {
+			assert.Empty(t, o.pagePlan(dialect.Must(other), sc, true, 5000), "%q on %s", tc.column, other)
+		}
 	}
 }

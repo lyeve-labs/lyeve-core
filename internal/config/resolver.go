@@ -89,12 +89,26 @@ type Resolution struct {
 
 	// Overridable reports whether the admin layer is allowed to set this key.
 	// False when the environment supplies it, when a file supplies it without
-	// the !overridable tag, or when the key is operator-only.
+	// the !overridable tag, when the key is operator-only, or when the engine
+	// reads it before the admin layer loads or from the environment alone.
 	Overridable bool
+
+	// Opened reports whether the deployment supplies the key and opened it,
+	// with LYEVE_OVERRIDABLE or the !overridable tag. The runtime settings of a
+	// running engine may then replace the value, a key in BeforeAdmin included.
+	Opened bool
+
+	// BeforeAdmin marks a key the engine acts on before the admin layer loads,
+	// so a value stored there could never apply.
+	BeforeAdmin bool
 
 	// OperatorOnly marks a key the admin layer may never set
 	// (core.OperatorOnlyKeys), whatever the other layers hold.
 	OperatorOnly bool
+
+	// EnvOnly marks a key that is read from the environment alone, so
+	// neither a stored value nor one in the file changes what it does.
+	EnvOnly bool
 
 	// ReadAtStart marks a key the engine reads only while it starts. A value
 	// stored for it applies at the next start rather than at once.
@@ -127,10 +141,10 @@ type Resolver struct {
 	mu   sync.RWMutex
 	read map[string]struct{}
 
-	// atStart holds the keys read before the admin layer was offered or while
-	// boot re-reads its settings, and readLive those read after. A key only in
-	// atStart is consumed at boot, so a stored value for it waits for the next
-	// start.
+	// atStart holds the keys read before the admin layer was offered, while
+	// boot re-reads its settings or while a plugin starts, and readLive those
+	// read after. A key only in atStart is consumed at boot, so a stored value
+	// for it waits for the next start.
 	atStart   map[string]struct{}
 	readLive  map[string]struct{}
 	offered   atomic.Bool
@@ -200,6 +214,9 @@ func (r *Resolver) Resolve(key string) Resolution {
 		return res
 	}
 	res.ReadAtStart = r.readOnlyAtStart(name)
+	res.BeforeAdmin = bootKeys[name]
+	res.EnvOnly = readFromEnvOnly(name)
+	res.OperatorOnly = core.IsOperatorOnlyKey(name)
 
 	fv, inFile := r.fileValue(name)
 
@@ -222,8 +239,25 @@ func (r *Resolver) Resolve(key string) Resolution {
 	// from the admin layer. A value the admin layer holds for it, stored before
 	// the key was reserved or written around the save route, is ignored, and so
 	// is LYEVE_OVERRIDABLE naming it.
-	if core.IsOperatorOnlyKey(name) {
-		res.OperatorOnly = true
+	if res.OperatorOnly {
+		switch {
+		case inEnv:
+			res.Value, res.From = envValue, SourceEnv
+		case inFile:
+			res.Value, res.From = fv.Value, SourceFile
+			res.Origin = fv.Origin
+		}
+		return res
+	}
+
+	res.Opened = inEnv || (inFile && fv.Overridable)
+
+	// A key the engine acts on before the admin layer loads answers from the
+	// environment or the file, and a stored value for it is ignored. Answering
+	// with that value would report a pool size or a listener the engine does
+	// not run with. A key read from the environment alone has no reader that
+	// would see a stored value either.
+	if res.BeforeAdmin || res.EnvOnly {
 		switch {
 		case inEnv:
 			res.Value, res.From = envValue, SourceEnv
@@ -289,16 +323,21 @@ func (r *Resolver) Lookup(key string) (string, bool) {
 
 // Get returns the effective value, or "" when no layer supplies the key.
 func (r *Resolver) Get(key string) string {
+	return r.get(key, false)
+}
+
+func (r *Resolver) get(key string, starting bool) string {
 	res := r.Resolve(key)
 	if res.Key != "" {
-		r.markRead(res.Key)
+		r.markRead(res.Key, starting)
 	}
 	return res.Value
 }
 
-// markRead adds a key to the set this build treats as configuration. A nil
-// resolver is usable for reads, so it accepts one and records nothing.
-func (r *Resolver) markRead(name string) {
+// markRead adds a key to the set this build treats as configuration, and says
+// whether the read is part of starting. A nil resolver is usable for reads, so
+// it accepts one and records nothing.
+func (r *Resolver) markRead(name string, starting bool) {
 	if r == nil {
 		return
 	}
@@ -307,7 +346,7 @@ func (r *Resolver) markRead(name string) {
 		r.read = make(map[string]struct{})
 	}
 	r.read[name] = struct{}{}
-	if r.offered.Load() && !r.rereading.Load() {
+	if r.offered.Load() && !r.rereading.Load() && !starting {
 		if r.readLive == nil {
 			r.readLive = make(map[string]struct{})
 		}
@@ -330,8 +369,8 @@ func (r *Resolver) offerAdminLayer() {
 	}
 }
 
-// readOnlyAtStart reports whether the engine read the key only while it
-// started.
+// readOnlyAtStart reports whether the engine and its plugins read the key only
+// while they started.
 func (r *Resolver) readOnlyAtStart(name string) bool {
 	if r == nil {
 		return false
@@ -407,10 +446,11 @@ func (r *Resolver) FileKeys() int {
 	return len(r.file)
 }
 
-// IgnoredAdminKeys reports operator-only keys the admin layer holds a value
-// for. The resolver ignores those values, and an install that stored one
-// would otherwise change behavior with no word:
-// backups encrypted with KMS would fall back to local keys. Boot names them.
+// IgnoredAdminKeys reports the keys the admin layer holds a value for that the
+// resolver ignores: the operator-only ones, and the ones the engine reads
+// before the admin layer loads or from the environment alone. An install that
+// stored one would otherwise change behavior with no word: backups encrypted
+// with KMS would fall back to local keys. Boot names them.
 func (r *Resolver) IgnoredAdminKeys() []string {
 	if r == nil {
 		return nil
@@ -421,7 +461,7 @@ func (r *Resolver) IgnoredAdminKeys() []string {
 	}
 	var out []string
 	for k := range *admin {
-		if core.IsOperatorOnlyKey(k) {
+		if core.IsOperatorOnlyKey(k) || bootKeys[k] || readFromEnvOnly(k) {
 			out = append(out, k)
 		}
 	}

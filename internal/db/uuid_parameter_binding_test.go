@@ -79,29 +79,6 @@ func newUUIDKeyTable(t *testing.T, pool db.DB, colType string) (string, uuid.UUI
 	return table, id
 }
 
-// planFor returns the logical reads per execution and the distinct physical
-// operators SQL Server cached for the statement carrying marker.
-func planFor(t *testing.T, pool db.DB, marker string) (int64, string) {
-	t.Helper()
-	row, err := pool.QueryRow(context.Background(),
-		`SELECT TOP 1 qs.total_logical_reads / qs.execution_count,
-		        CAST(qp.query_plan AS NVARCHAR(MAX))
-		 FROM sys.dm_exec_query_stats qs
-		 CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
-		 CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) qp
-		 WHERE st.text LIKE $1
-		 ORDER BY qs.last_execution_time DESC`, "%"+marker+"%")
-	if err != nil {
-		t.Fatalf("read plan cache: %v", err)
-	}
-	var reads int64
-	var plan string
-	if err := row.Scan(&reads, &plan); err != nil {
-		t.Fatalf("scan plan cache for %s: %v", marker, err)
-	}
-	return reads, physicalOps(plan)
-}
-
 // physicalOps lists the distinct physical operators named in a plan.
 func physicalOps(plan string) string {
 	var ops []string
@@ -130,14 +107,13 @@ func TestUUIDParameter_SeeksTextKeyColumn(t *testing.T) {
 	skipUnlessMSSQL(t)
 	pool := testdb.MSSQL(t)
 	ctx := context.Background()
+	keepPlans(t, pool)
 
 	for _, colType := range []string{"CHAR(36)", "VARCHAR(36)"} {
 		t.Run(colType, func(t *testing.T) {
 			table, id := newUUIDKeyTable(t, pool, colType)
-			marker := fmt.Sprintf("seek_%s_%d", table, time.Now().UnixNano()%100000)
 
-			row, err := pool.QueryRow(ctx, fmt.Sprintf(
-				"/*%s*/ SELECT payload FROM %s WHERE id = $1", marker, table), id)
+			row, err := pool.QueryRow(ctx, fmt.Sprintf("SELECT payload FROM %s WHERE id = $1", table), id)
 			if err != nil {
 				t.Fatalf("lookup: %v", err)
 			}
@@ -146,12 +122,13 @@ func TestUUIDParameter_SeeksTextKeyColumn(t *testing.T) {
 				t.Fatalf("a uuid.UUID argument did not match the row it names: %v", err)
 			}
 
-			reads, ops := planFor(t, pool, marker)
+			plan, reads := keptPlan(t, pool, "%SELECT payload FROM "+table+" WHERE id = @p1%")
+			ops := physicalOps(plan)
 			if !strings.Contains(ops, "Seek") {
-				t.Errorf("lookup by uuid.UUID on a %s key did not seek: plan used %s (%d logical reads)", colType, ops, reads)
+				t.Errorf("lookup by uuid.UUID on a %s key did not seek: plan used %s (%.0f logical reads)", colType, ops, reads)
 			}
 			if reads > seekReadCeiling {
-				t.Errorf("lookup by uuid.UUID on a %s key cost %d logical reads, want <= %d (plan: %s)",
+				t.Errorf("lookup by uuid.UUID on a %s key cost %.0f logical reads, want <= %d (plan: %s)",
 					colType, reads, seekReadCeiling, ops)
 			}
 		})

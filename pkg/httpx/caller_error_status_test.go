@@ -52,6 +52,8 @@ func TestStoreStatusFor_CallerErrorsAreNot503(t *testing.T) {
 		{"mysql out of range", &mysql.MySQLError{Number: 1264}, http.StatusUnprocessableEntity},
 		{"mysql data too long", &mysql.MySQLError{Number: 1406}, http.StatusUnprocessableEntity},
 		{"mysql no parent row", &mysql.MySQLError{Number: 1452}, http.StatusUnprocessableEntity},
+		{"mysql text that is no date", &mysql.MySQLError{Number: 1525}, http.StatusUnprocessableEntity},
+		{"mysql text that is no date written", &mysql.MySQLError{Number: 1292}, http.StatusUnprocessableEntity},
 
 		{"mssql unique constraint", mssqlError{2627}, http.StatusConflict},
 		{"mssql duplicate key index", mssqlError{2601}, http.StatusConflict},
@@ -65,6 +67,9 @@ func TestStoreStatusFor_CallerErrorsAreNot503(t *testing.T) {
 		{"mssql constraint violated", mssqlError{547}, http.StatusUnprocessableEntity},
 		{"mssql conversion failed", mssqlError{8114}, http.StatusUnprocessableEntity},
 		{"mssql index entry too large", mssqlError{1946}, http.StatusUnprocessableEntity},
+		{"mssql text that is no date", mssqlError{241}, http.StatusUnprocessableEntity},
+		{"mssql date out of range", mssqlError{242}, http.StatusUnprocessableEntity},
+		{"mssql text that is no id", mssqlError{8169}, http.StatusUnprocessableEntity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

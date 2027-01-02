@@ -88,8 +88,8 @@ var translations = map[Code]map[string]string{
 		"fr": "Le défi MFA a expiré. Veuillez vous reconnecter.",
 	},
 	CodeMFANotConfigured: {
-		"en": "Multi-factor authentication is not configured for this account.",
-		"fr": "L'authentification multi-facteurs n'est pas configurée pour ce compte.",
+		"en": "This account has no authenticator app. If it has a passkey, finish signing in with the passkey.",
+		"fr": "Ce compte n'a pas d'application d'authentification. S'il possède une clé d'accès, terminez la connexion avec celle-ci.",
 	},
 	CodeMFAInvalidCode: {
 		"en": "The provided verification code is invalid.",
@@ -157,9 +157,21 @@ var translations = map[Code]map[string]string{
 		"en": "The account cannot be enabled or deleted until its erasure is complete.",
 		"fr": "Le compte ne peut être ni réactivé ni supprimé avant la fin de son effacement.",
 	},
+	CodeUserHeld: {
+		"en": "The account is under a legal hold and cannot be deleted until the hold is released.",
+		"fr": "Le compte fait l'objet d'une conservation légale et ne peut pas être supprimé avant la levée de celle-ci.",
+	},
+	CodeUserHoldsUnknown: {
+		"en": "The legal hold status could not be read, so the account was not deleted. Try again.",
+		"fr": "L'état de conservation légale n'a pas pu être lu, le compte n'a donc pas été supprimé. Réessayez.",
+	},
 	CodePasskeysNotRemoved: {
 		"en": "The passkeys could not be removed, so the password was not changed. Try again.",
 		"fr": "Les clés d'accès n'ont pas pu être supprimées, le mot de passe n'a donc pas été modifié. Réessayez.",
+	},
+	CodePasswordNotChangedPasskeysRemoved: {
+		"en": "The passkeys were removed, but the new password could not be saved. Try again.",
+		"fr": "Les clés d'accès ont été supprimées, mais le nouveau mot de passe n'a pas pu être enregistré. Réessayez.",
 	},
 
 	// Tenant features
@@ -277,9 +289,17 @@ var translations = map[Code]map[string]string{
 		"en": "The field {field} is set by the engine to the account that created the entry, so it cannot be written.",
 		"fr": "Le champ {field} est renseigné par le moteur avec le compte qui a créé l'entrée. Il ne peut donc pas être écrit.",
 	},
+	CodeValidationOrganizationNotWritable: {
+		"en": "The field {field} is set by the engine to the organization of the account that created the entry, so it cannot be written.",
+		"fr": "Le champ {field} est renseigné par le moteur avec la structure à laquelle appartient le compte qui a créé l'entrée. Il ne peut donc pas être écrit.",
+	},
 	CodeValidationStatusNotWritable: {
 		"en": "Only the site's staff can publish an entry or change its status, so the field {field} cannot be written.",
 		"fr": "Seule l'équipe du site peut publier une entrée ou changer son statut. Le champ {field} ne peut donc pas être écrit.",
+	},
+	CodeValidationStatusNotUpdatable: {
+		"en": "An update does not change an entry's status, so the field {field} must hold the status the entry has or be left out. Send PUT to the entry's /publish or /unpublish route to change it.",
+		"fr": "Une mise à jour ne change pas le statut d'une entrée. Le champ {field} doit donc contenir son statut actuel ou être omis. Pour le changer, envoyez un PUT à la route /publish ou /unpublish de l'entrée.",
 	},
 
 	// Schema Validation

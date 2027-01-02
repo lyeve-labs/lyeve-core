@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
+	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 	"github.com/lyeve-labs/lyeve-core/pkg/security"
 )
 
@@ -119,9 +121,7 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	// the database sees it, and answering 503 there would turn malformed input into
 	// a reported outage.
 	if hasControlChars(body.Email) {
-		if h.decoyCompare(w, r, body.Password) {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		}
+		respondPasswordRefusal(w, r, h.refuseUnproven(r.Context(), body.Password))
 		return
 	}
 
@@ -129,9 +129,7 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			// Enumeration prevention: unknown email -> decoy compare.
-			if h.decoyCompare(w, r, body.Password) {
-				respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-			}
+			respondPasswordRefusal(w, r, h.refuseUnproven(r.Context(), body.Password))
 			return
 		}
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
@@ -139,61 +137,13 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt.account, attempt.tenant = user.ID, user.TenantID
 
-	// Account lockout check (before password verification). The attempt is
-	// counted here, in the same step that reads the count, so concurrent wrong
-	// passwords cannot all read a count under the limit and all be checked.
-	// The public rate limiter bounds throughput, not attempts, so this count is
-	// what limits guessing on this endpoint.
-	lock, reserved, lerr := h.reservePasswordAttempt(r, user)
-	if lerr != nil {
-		slog.Warn("lockout check failed in Token, failing closed", "err", lerr, "user_id", user.ID)
-		if h.decoyCompare(w, r, body.Password) {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		}
+	// The public rate limiter bounds throughput, not attempts, so the count
+	// provePassword keeps is what limits guessing on this endpoint.
+	fp := collectFingerprint(r)
+	if err := h.provePassword(r.Context(), "token login", user, body.Password, fp, reqparse.RemoteIP(r)); err != nil {
+		respondPasswordRefusal(w, r, err)
 		return
 	}
-	if !reserved {
-		// Answer as the admin path does: 401 with the ordinary invalid
-		// credentials code, and a dummy compare so the timing matches. Only
-		// an account that exists can be locked, so a status of its own, a
-		// code of its own, or a fast answer all tell a caller the address is
-		// real. TestToken_EnumerationTiming_Unit measures exactly that.
-		slog.WarnContext(failedAttemptContext(r.Context(), user), "token login refused: account is locked out",
-			"user_id", user.ID,
-			"failures", lock.failures,
-			"max_attempts", lock.limit,
-			"window", h.LockoutWindow,
-			"note", h.lockoutScopeNote())
-		if h.decoyCompare(w, r, body.Password) {
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		}
-		return
-	}
-
-	if err := h.checkPassword(r.Context(), user.PasswordHash, body.Password); err != nil {
-		if errors.Is(err, errComparesBusy) {
-			// The password was not checked, so the attempt does not count.
-			h.releasePasswordAttempt(r.Context(), user.ID, lock)
-			respondComparesBusy(w, r)
-			return
-		}
-		attemptCtx := failedAttemptContext(r.Context(), user)
-		slog.InfoContext(attemptCtx, "token login failed: password did not verify",
-			"user_id", user.ID,
-			"credential_supplied", body.Password != "",
-			"hash_present", user.PasswordHash != "",
-			"algo", h.passwordHashAlgo)
-		// Record failed attempt when risk assessor is available.
-		if h.deviceRiskAssessor != nil {
-			fp := collectFingerprint(r)
-			if recErr := h.deviceRiskAssessor.RecordLogin(attemptCtx, user.ID, fp, false); recErr != nil {
-				slog.Warn("failed to record failed Token attempt", "err", recErr)
-			}
-		}
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeInvalidCredentials, nil)
-		return
-	}
-	h.releasePasswordAttempt(r.Context(), user.ID, lock)
 
 	if !h.respondIfPasswordSignInRefused(w, r, user) {
 		return
@@ -209,7 +159,7 @@ func (h *AuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	// A password alone never becomes a session for an account that holds a
 	// second factor. The caller gets the same challenge the console's sign-in
 	// answers, and completes it at the mfa-verify route.
-	if _, answered := h.respondIfSecondFactorRequired(w, r, user, collectFingerprint(r), actingRoles, actingTenant); answered {
+	if _, answered := h.respondIfSecondFactorRequired(w, r, user, fp, actingRoles, actingTenant); answered {
 		return
 	}
 
@@ -317,25 +267,14 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The new refresh token leaves only in the answer at the end. A failure
-	// on the way there answers 5xx, and the client keeps the token it sent, so
-	// that token becomes current again and its retry is not read as replay.
-	// A refusal leaves the rotation in place: the session it refused stays
-	// ended.
-	restore := func() {
-		if err := h.refreshTokenStore.Unrotate(engine.Detach(r.Context()), rotated, h.refreshTokenTTL); err != nil {
-			slog.Warn("restore refresh token after a failed refresh", "err", err)
-		}
-	}
+	restore := func() { h.restoreRefresh(r.Context(), rotated) }
 
 	// A sign-in on a tenant's mapped domain acts in that tenant, so a family of
 	// any other tenant presented there comes from an earlier login that signed
 	// the account's home tenant on the domain. It ends here rather than renew
 	// that session's cookie on a host it does not belong to.
 	if host := signInHostTenant(r.Context()); host != "" && rotated.TenantID != host {
-		if err := h.refreshTokenStore.RevokeFamily(r.Context(), rotated.FamilyID); err != nil {
-			slog.Warn("revoke refresh family presented on another tenant's domain", "err", err)
-		}
+		h.endFamily(r.Context(), rotated.FamilyID, "presented on another tenant's domain")
 		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
 		return
 	}
@@ -348,38 +287,15 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.users.GetByID(r.Context(), userID)
+	user, err := h.refreshedAccount(r.Context(), userID, rotated)
+	if errors.Is(err, errSessionEnded) {
+		// Generic, so the answer does not say whether the account exists.
+		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
+		return
+	}
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			// Don't leak user existence via USER_NOT_FOUND.
-			respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
-			return
-		}
 		restore()
 		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
-		return
-	}
-
-	// Account state enforcement
-	// Use generic Unauthorized to prevent state enumeration.
-	if user.Disabled {
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
-		return
-	}
-	if user.ExpiresAt != nil && time.Now().After(*user.ExpiresAt) {
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
-		return
-	}
-
-	// A family issued before the account's token_version moved (logout on any
-	// device, a disable, a password set) ends here. Signing with the live
-	// version would otherwise hand it a session the bump was meant to end,
-	// and logout revokes only the family it is shown.
-	if rotated.TokenVersion < user.TokenVersion {
-		if err := h.refreshTokenStore.RevokeFamily(r.Context(), rotated.FamilyID); err != nil {
-			slog.Warn("revoke refresh family issued under an older token version", "err", err)
-		}
-		respondErrCode(w, r, http.StatusUnauthorized, i18n.CodeUnauthorized, nil)
 		return
 	}
 
@@ -423,6 +339,60 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		"csrf_token":    csrfToken,
 		"expires_in":    h.expirySecs,
 	})
+}
+
+// restoreRefresh takes back a rotation whose answer never left. The new
+// refresh token leaves only in that answer. A failure on the way there answers
+// 5xx, and the client keeps the token it sent, so that token becomes current
+// again and its retry is not read as replay. A refusal leaves the rotation in
+// place: the session it refused stays ended.
+func (h *AuthHandler) restoreRefresh(ctx context.Context, rotated *auth.RotateResult) {
+	if err := h.refreshTokenStore.Unrotate(engine.Detach(ctx), rotated, h.refreshTokenTTL); err != nil {
+		slog.WarnContext(ctx, "restore refresh token after a failed refresh", "err", err)
+	}
+}
+
+// endFamily revokes a family whose session is over. The refusal that follows
+// stands without it, so a failure is logged.
+func (h *AuthHandler) endFamily(ctx context.Context, familyID, why string) {
+	if err := h.refreshTokenStore.RevokeFamily(ctx, familyID); err != nil {
+		slog.WarnContext(ctx, "revoke refresh family "+why, "err", err)
+	}
+}
+
+// errSessionEnded reports that a refresh family's account may hold no session
+// any more.
+var errSessionEnded = errors.New("the session has ended")
+
+// refreshedAccount reads the live account a rotated family belongs to. It
+// answers errSessionEnded for an account that is gone, disabled or expired,
+// and for a family issued before the account's token_version moved (logout on
+// any device, a disable, a password set). Signing with the live version would
+// otherwise hand that family a session the bump was meant to end, and logout
+// revokes only the family it is shown. Any other error is a store that could
+// not answer.
+func (h *AuthHandler) refreshedAccount(ctx context.Context, userID uuid.UUID, rotated *auth.RotateResult) (*domain.User, error) {
+	user, err := h.users.GetByID(ctx, userID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, errSessionEnded
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !accountActive(user) {
+		return nil, errSessionEnded
+	}
+	if rotated.TokenVersion < user.TokenVersion {
+		h.endFamily(ctx, rotated.FamilyID, "issued under an older token version")
+		return nil, errSessionEnded
+	}
+	return user, nil
+}
+
+// accountActive reports whether the account is neither disabled nor past its
+// expiry.
+func accountActive(u *domain.User) bool {
+	return !u.Disabled && (u.ExpiresAt == nil || !time.Now().After(*u.ExpiresAt))
 }
 
 // safeUser strips password_hash from the response.

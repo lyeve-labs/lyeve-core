@@ -160,9 +160,12 @@ func (t *LatencyTracker) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			// Deferred, so a response the handler cuts with a panic counts too.
+			defer func() {
+				dur := time.Since(start).Microseconds()
+				t.record(StandardMethod(r.Method), routePattern(r), uint64(dur))
+			}()
 			next.ServeHTTP(w, r)
-			dur := time.Since(start).Microseconds()
-			t.record(StandardMethod(r.Method), routePattern(r), uint64(dur))
 		})
 	}
 }

@@ -151,7 +151,7 @@ func (s *settingsSection) ApplyConfig(ctx context.Context, tx core.Querier, data
 	return core.ConfigApplied{
 		Changes: plan.Changes,
 		AfterCommit: func(ctx context.Context) {
-			applyStoredConfig(ctx, s.store, s.reloader)
+			applySave(ctx, s.store, s.reloader)
 		},
 	}, nil
 }

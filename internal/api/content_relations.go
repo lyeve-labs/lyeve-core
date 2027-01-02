@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/internal/jsonpool"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -17,11 +18,15 @@ import (
 // GET /api/v1/content/{schema}/{id}/relations/{field}
 //
 // The items belong to the field's target schema, so the caller needs read on
-// both, and the target's field mask applies to what is returned. The field
+// both, the target answers as its own list does when it is not served, and its
+// field mask applies to what is returned. The field
 // itself belongs to the source schema, so a field the source's mask hides
 // answers 403: the items say which records the hidden field links to.
 func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
+	if !h.runBeforeRequest(w, r, schemaName, "list") {
+		return
+	}
 	reach, ok := h.checkPermission(w, r, schemaName, "read")
 	if !ok {
 		return
@@ -62,6 +67,9 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid relation field")
 		return
 	}
+	if core.TableName(f.RelationTo) != core.TableName(schemaName) && !h.runBeforeRequest(w, r, f.RelationTo, "list") {
+		return
+	}
 	related, ok := h.checkPermission(w, r, f.RelationTo, "read")
 	if !ok {
 		return
@@ -91,6 +99,7 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, item := range items {
 		item.Data = mask(item.Data)
+		h.runAfterResponse(r, f.RelationTo, "list", item.Data)
 	}
 	respond(w, http.StatusOK, map[string]any{"data": items, "total": total})
 }
@@ -100,7 +109,7 @@ func (h *ContentHandler) ListRelations(w http.ResponseWriter, r *http.Request) {
 // Body: {"ids": ["uuid1", "uuid2"]}
 func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 	schemaName := chi.URLParam(r, "schema")
-	if !h.checkTransport(w, r, schemaName, "update") {
+	if !h.runBeforeRequest(w, r, schemaName, "update") {
 		return
 	}
 	reach, ok := h.checkPermission(w, r, schemaName, "update")
@@ -119,6 +128,12 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := jsonpool.DecodeJSON(r.Body, &body); err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	// The write replaces every link, so a body that names none by mistake
+	// would clear them all. An empty list is how a caller clears them.
+	if body.IDs == nil {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, "the request body must carry the related entries' ids in an ids list")
 		return
 	}
 
@@ -144,7 +159,7 @@ func (h *ContentHandler) SetRelations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	stored, ok := h.asWriter(w, r, uuid.Nil, []string{f.RelationTo})
+	stored, ok := h.asWriter(w, r, db.Writer{}, []string{f.RelationTo})
 	if !ok {
 		return
 	}

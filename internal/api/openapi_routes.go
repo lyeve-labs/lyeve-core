@@ -119,6 +119,7 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 	sort := openAPIParameter{Name: "sort", In: "query", Description: "The field to order by, written sort=field, or sort=-field for the reverse order: created_at, updated_at, or a number, integer, decimal, date or datetime field. Records with no value come last either way, and records with equal values follow their id. Any other field answers 400, and one a field mask hides from this caller answers 403. Without it the list is newest first and the cursor list follows the record id.", Schema: map[string]any{"type": "string"}}
 	err400 := map[string]any{"description": "A query parameter that cannot be read"}
 	err503Locale := map[string]any{"description": "The translations could not be read"}
+	err400Body := map[string]any{"description": "The body is not JSON, or it holds no data object"}
 	err422 := map[string]any{"description": "Validation failed"}
 	err409Race := map[string]any{"description": "Another write changed the record while this one was saved, twice in a row, so nothing was stored"}
 	err503Rules := map[string]any{"description": "The content rules could not be checked, so nothing was stored"}
@@ -136,10 +137,10 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"post": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Create a record", Security: bearer,
-			Description: "A many_to_many field in data writes its links with the record, in one transaction." + relationWrites,
+			Description: "The record's fields go in a data object, and a body without one is refused. A many_to_many field in data writes its links with the record, in one transaction." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
 			RequestBody: body,
-			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
+			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "400": err400Body, "401": err401, "422": err422, "503": err503Rules},
 		}, writers...),
 	}
 	paths[base+"/cursor"] = openAPIPath{
@@ -183,8 +184,14 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 			Tags: []string{tag}, Summary: "Create records in bulk", Security: bearer,
 			Description: "Each record is written as a single create writes it, its many_to_many links included, and the batch is stored whole or not at all." + relationWrites,
 			Parameters:  []openAPIParameter{schema},
-			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "array", "items": map[string]any{"type": "object"}}}}},
-			Responses:   map[string]any{"201": map[string]any{"description": "Created"}, "401": err401, "422": err422, "503": err503Rules},
+			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{
+				"type": "object", "required": []string{"items"},
+				"properties": map[string]any{"items": map[string]any{
+					"type": "array", "minItems": 1, "maxItems": bulkCreateMaxItems,
+					"items": map[string]any{"type": "object", "description": "The fields of one record"},
+				}},
+			}}}},
+			Responses: map[string]any{"201": map[string]any{"description": "Created"}, "400": map[string]any{"description": "The body is not JSON, or its items list is missing, empty, too long or holds something other than objects"}, "401": err401, "422": err422, "503": err503Rules},
 		}, writers...),
 	}
 	paths[base+"/{id}"] = openAPIPath{
@@ -195,9 +202,9 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Update a record", Security: bearer,
-			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links." + relationWrites,
+			Description: "Writes the fields data carries and leaves the others as stored. A many_to_many field in data replaces every link of that field, as the relations route does, in the record's transaction, and a many_to_many field data leaves out keeps its links. An update does not change _status: the status the record has is accepted, and any other answers 422. The publish and unpublish routes change it." + relationWrites,
 			Parameters:  []openAPIParameter{schema, id}, RequestBody: body,
-			Responses: map[string]any{"200": ok200, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
+			Responses: map[string]any{"200": ok200, "400": err400Body, "401": err401, "404": err404, "409": err409Race, "422": err422, "503": err503Rules},
 		}, writers...),
 		"delete": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Delete a record", Security: bearer,
@@ -213,9 +220,15 @@ func documentContentFamily(paths map[string]openAPIPath, collections []string) {
 		},
 		"put": requiringRoles(&openAPIOperation{
 			Tags: []string{tag}, Summary: "Replace the records a relation field points at", Security: bearer,
-			Parameters:  []openAPIParameter{schema, id, field},
-			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{"type": "object", "example": map[string]any{"ids": []string{"<uuid>", "<uuid>"}}}}}},
-			Responses:   map[string]any{"200": ok200, "401": err401, "404": err404},
+			Parameters: []openAPIParameter{schema, id, field},
+			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{"application/json": {Schema: map[string]any{
+				"type": "object", "required": []string{"ids"},
+				"properties": map[string]any{"ids": map[string]any{
+					"type": "array", "description": "The ids of every related record. An empty list clears the relation.",
+					"items": map[string]any{"type": "string", "format": "uuid"},
+				}},
+			}}}},
+			Responses: map[string]any{"204": map[string]any{"description": "Replaced"}, "400": map[string]any{"description": "The field is no many_to_many relation, or the body is not JSON or holds no list of ids"}, "401": err401, "404": err404, "422": map[string]any{"description": "An id names no record of the related content type, so nothing was stored"}, "503": map[string]any{"description": "The database could not be reached, so nothing was stored"}},
 		}, writers...),
 	}
 	paths[base+"/{id}/revisions"] = openAPIPath{
@@ -528,7 +541,7 @@ func documentAdminGaps(paths map[string]openAPIPath) {
 	set("/api/admin/users/{id}", "delete", requiringRoles(&openAPIOperation{
 		Tags: []string{"Admin / Users"}, Summary: "Delete a user", Security: both,
 		Parameters: []openAPIParameter{id},
-		Responses:  map[string]any{"204": map[string]any{"description": "Deleted"}, "401": err401, "403": err403, "404": err404, "409": map[string]any{"description": "The account's erasure is not complete, so it is kept"}},
+		Responses:  map[string]any{"204": map[string]any{"description": "Deleted"}, "401": err401, "403": err403, "404": err404, "409": map[string]any{"description": "The account is kept: a legal hold covers it, or its erasure is not complete"}, "503": map[string]any{"description": "The legal hold status or the account could not be read, or the delete failed, so nothing was deleted. Repeat the request"}},
 	}, super...))
 	set("/api/admin/plugins/status", "get", requiringRoles(&openAPIOperation{
 		Tags: []string{"Admin / Plugins"}, Summary: "Every plugin's phase, start time and last error", Description: pluginStatusDescription(), Security: both,
@@ -609,7 +622,7 @@ func pluginStatusDescription() string {
 	return "One row per compiled plugin. A plugin that describes itself carries a manifest: a label of at most " +
 		strconv.Itoa(core.ManifestLabelMax) + " characters, a description of at most " + strconv.Itoa(core.ManifestDescriptionMax) +
 		", a category (" + strings.Join(names, ", ") + ") and a maturity (" + string(core.MaturityStable) + " or " + string(core.MaturityBeta) +
-		"). A plugin that does not is listed by its name."
+		"). A plugin that does not is listed by its name. An admin without super_admin reads compiled and plugins only, and a row then has no requested, version or last_error."
 }
 
 // documentPluginRoutes writes the routes the active plugins declared, and

@@ -59,7 +59,9 @@ WHERE table_schema = DATABASE() AND table_name = $1 AND column_name = $2 AND ind
 			return
 		}
 		for _, name := range indexes {
-			_, err := q.Exec(ctx, "ALTER TABLE "+table+" DROP INDEX `"+name+"`")
+			// The querier would put the database's name in front of an index
+			// named sys_, which it takes for a table.
+			_, err := host.MigrationDB().ExecContext(ctx, "ALTER TABLE "+table+" DROP INDEX `"+name+"`")
 			var myErr *mysql.MySQLError
 			if errors.As(err, &myErr) && myErr.Number == mysqlIndexNeededByForeignKey {
 				continue

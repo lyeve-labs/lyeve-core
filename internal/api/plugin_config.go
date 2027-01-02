@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
@@ -126,7 +128,7 @@ func pluginConfigSaveHandler(store *db.PluginConfigStore, provider PluginSchemaP
 			httpx.StoreError(w, r, err, "failed to save plugin configuration")
 			return
 		}
-		applyStoredConfig(r.Context(), store, reloader)
+		applySave(r.Context(), store, reloader)
 
 		// Read back rather than echoing the request: what was submitted holds
 		// credentials in the clear, and the stored form is what the next reader
@@ -176,7 +178,7 @@ func pluginConfigResetHandler(store *db.PluginConfigStore, provider PluginSchema
 			httpx.StoreError(w, r, err, "failed to reset plugin configuration")
 			return
 		}
-		applyStoredConfig(r.Context(), store, reloader)
+		applySave(r.Context(), store, reloader)
 		auditConfigWrite(r, host, "plugin.config.reset", name, before, nil)
 		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, schemaDefaults(provider, name))
@@ -254,25 +256,64 @@ func schemaDefaults(provider PluginSchemaProvider, name string) map[string]any {
 	return out
 }
 
-// applyStoredConfig reinstalls the operator-set layer after a change so the
-// running engine serves the new values.
+// applyLimit bounds reading the stored settings back after a save.
+const applyLimit = 10 * time.Second
+
+// installMu and reloadMu each let one of their step run at a time. Two that
+// overlap, such as a save here and one another replica reports, could
+// otherwise finish in the wrong order and leave the older values in place. A
+// plugin can take a while to rebuild a client, so the values of a later save
+// do not wait for it.
+var installMu, reloadMu sync.Mutex
+
+// SaveListener is a PluginConfigReloader that hears of every save, before the
+// plugins reload. applied says whether this process installed the new values.
+type SaveListener interface {
+	SettingsSaved(ctx context.Context, applied bool)
+}
+
+// applySave applies a save that was just committed here.
 //
-// A failure is logged and not returned: the write succeeded, the value is
-// stored, and it applies on the next boot regardless. Reporting the save as
-// failed would invite an operator to submit it again.
-func applyStoredConfig(ctx context.Context, store *db.PluginConfigStore, reloader PluginConfigReloader) {
-	if _, err := config.RefreshAdminLayer(ctx, store); err != nil {
-		slog.ErrorContext(ctx, "configuration saved but not applied to the running engine, so it takes effect on restart",
-			"err", err)
-		return
+// It is detached from the request, so a browser that gave up on the response
+// does not leave the engine on the old values or cancel a plugin that is
+// rebuilding a client. A failure is logged and not returned: the write
+// succeeded and the value is stored. Reporting the save as failed would invite
+// an operator to submit it again.
+func applySave(ctx context.Context, store *db.PluginConfigStore, reloader PluginConfigReloader) {
+	ctx = engine.Detach(ctx)
+	err := InstallStoredConfig(ctx, store)
+	if l, ok := reloader.(SaveListener); ok {
+		l.SettingsSaved(ctx, err == nil)
 	}
+	if err == nil {
+		ReloadPlugins(ctx, reloader)
+	}
+}
+
+// InstallStoredConfig reinstalls the operator-set layer after a change so the
+// running engine serves the new values. It answers whether the stored values
+// could be read.
+func InstallStoredConfig(ctx context.Context, store *db.PluginConfigStore) error {
+	installMu.Lock()
+	defer installMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, applyLimit)
+	defer cancel()
+	_, err := config.RefreshAdminLayer(ctx, store)
+	if err != nil {
+		slog.ErrorContext(ctx, "stored configuration could not be read, so the running engine keeps the previous one", "err", err)
+	}
+	return err
+}
+
+// ReloadPlugins has the plugins rebuild what they derived from the installed
+// values. One that fails keeps what it had, which is logged.
+func ReloadPlugins(ctx context.Context, reloader PluginConfigReloader) {
+	reloadMu.Lock()
+	defer reloadMu.Unlock()
 	if reloader == nil {
 		return
 	}
-	// Detached from the request: a plugin rebuilding a client should not be
-	// canceled because the operator's browser gave up on the response, and the
-	// save has already been committed either way.
-	reloaded, errs := reloader.ReloadConfig(engine.Detach(ctx))
+	reloaded, errs := reloader.ReloadConfig(ctx)
 	for _, err := range errs {
 		slog.ErrorContext(ctx, "plugin kept its previous configuration after a reload failure", "err", err)
 	}

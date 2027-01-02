@@ -85,7 +85,10 @@ func (c *Claims) AuthClaims() *core.AuthClaims {
 	return ac
 }
 
-// SignChallenge creates a short-lived MFA challenge token (5 minutes).
+// challengeTTL is how long an MFA challenge token lives.
+const challengeTTL = 5 * time.Minute
+
+// SignChallenge creates a short-lived MFA challenge token (challengeTTL).
 // Uses EdDSA when active, falling back to HMAC-SHA256.
 // Each challenge token carries a unique jti, so the MFAVerify handler can
 // refuse a replayed one.
@@ -102,7 +105,7 @@ func SignChallenge(secret string, userID uuid.UUID, email string, roles []string
 			ID:        uuid.New().String(),
 			Subject:   userID.String(),
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(challengeTTL)),
 			Issuer:    security.JWTIssuer,
 			Audience:  jwt.ClaimStrings{security.JWTAudience},
 		},

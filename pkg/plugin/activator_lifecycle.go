@@ -156,9 +156,7 @@ func (a *Activator) ReloadPlugin(ctx context.Context, name string) ([]RouteDecl,
 	p := factory()
 	a.recordPhase(name, PhaseStarting)
 	a.logger.Info("hot-reload: starting plugin", "plugin", name)
-	caps := CapPolicy(name)
-	scoped := core.NewScopedHost(a.host, name, caps)
-	if err := safeStart(ctx, p, scoped); err != nil {
+	if err := a.startPlugin(ctx, name, p); err != nil {
 		a.logger.Error("plugin start during hot-reload failed", "plugin", name, "err", err)
 		a.recordFailure(name, err)
 		return nil, err
@@ -278,6 +276,41 @@ func safeStart(ctx context.Context, p core.Plugin, host core.Host) (err error) {
 		}
 	}()
 	return p.Start(ctx, host)
+}
+
+// safeReload runs a plugin's ReloadConfig with the same panic recovery as
+// safeStart.
+func safeReload(ctx context.Context, name string, p core.Reloadable) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			stack := debug.Stack()
+			err = fmt.Errorf("panic in ReloadConfig: %v\n%s", r, stack)
+			panicreport.Report(panicreport.Panic{Goroutine: "plugin/" + name + "/ReloadConfig", Value: r, Stack: stack})
+		}
+	}()
+	return p.ReloadConfig(ctx)
+}
+
+// startPlugin starts p on a host scoped to its grant. What it reads until
+// Start returns is counted as read at start. A plugin that implements
+// core.Reloadable is then asked to reload once, and what that reads counts as
+// read later, so the settings only its Start reads are known before the first
+// save. A reload that fails may have stopped before it read them all, so none
+// of the plugin's settings is reported as waiting for a restart then.
+func (a *Activator) startPlugin(ctx context.Context, name string, p core.Plugin) error {
+	scoped := core.NewScopedHost(a.host, name, CapPolicy(name))
+	started := scoped.TrackStart()
+	err := safeStart(ctx, p, scoped)
+	started(false)
+	r, reloads := p.(core.Reloadable)
+	if err != nil || !reloads {
+		return err
+	}
+	if rerr := safeReload(ctx, name, r); rerr != nil {
+		a.logger.Warn("plugin did not reload its configuration after its start", "plugin", name, "err", rerr)
+		started(true)
+	}
+	return nil
 }
 
 // safeStop runs a plugin's Stop with the same panic recovery as safeStart.
@@ -604,16 +637,51 @@ func (a *Activator) RegisterHoldChecker() bool {
 }
 
 // PluginSchema returns the JSON Schema for the named plugin's configuration.
-// Returns nil if the plugin is not active or does not implement
-// ConfigSchemaProvider. Safe to call from any goroutine. Takes a read lock.
+// Returns nil if the plugin is neither active nor failed, or does not
+// implement ConfigSchemaProvider. Safe to call from any goroutine. Takes a read
+// lock.
 func (a *Activator) PluginSchema(name string) map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	ap, ok := a.active[name]
-	if !ok || ap.plugin == nil {
+	return a.configSchema(name)
+}
+
+// PluginSchemas returns the configuration schema of each running or failed
+// plugin that declares one, in plugin name order. Safe to call from any
+// goroutine. Takes a read lock.
+func (a *Activator) PluginSchemas() []map[string]any {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	names := make([]string, 0, len(a.active))
+	for name := range a.active {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []map[string]any
+	for _, name := range names {
+		if schema := a.configSchema(name); schema != nil {
+			out = append(out, schema)
+		}
+	}
+	return out
+}
+
+// configSchema is the schema name declares, or nil. A failed start leaves no
+// instance behind, and a wrong setting is one way to fail, so the schema that
+// says which values are valid then comes from an instance that is never
+// started. The caller holds a.mu.
+func (a *Activator) configSchema(name string) map[string]any {
+	ap := a.active[name]
+	if ap == nil {
 		return nil
 	}
-	if csp, ok := ap.plugin.(ConfigSchemaProvider); ok {
+	p := ap.plugin
+	if p == nil && ap.phase == PhaseFailed {
+		if factory, ok := pluginFactory(name); ok {
+			p = factory()
+		}
+	}
+	if csp, ok := p.(ConfigSchemaProvider); ok {
 		return csp.ConfigSchema()
 	}
 	return nil
@@ -835,7 +903,7 @@ func (a *Activator) ReloadConfig(ctx context.Context) (reloaded int, errs []erro
 	// own, or call back into the host, and holding the activator's read lock
 	// across that is how a deadlock gets built.
 	for _, t := range targets {
-		if err := t.pl.ReloadConfig(ctx); err != nil {
+		if err := safeReload(ctx, t.name, t.pl); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", t.name, err))
 			continue
 		}

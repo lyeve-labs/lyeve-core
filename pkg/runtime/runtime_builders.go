@@ -10,6 +10,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/internal/provider"
+	"github.com/lyeve-labs/lyeve-core/internal/storage"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
@@ -201,6 +202,24 @@ func buildAPIExtraMW(ctx context.Context, cfg *config.Config, activator *plugin.
 	mw = chain.mountRest(mw)
 	mw = append(mw, api.WithMiddleware(latencyTracker.Middleware()))
 	return mw
+}
+
+// wireLocalStorage gives the host its storage on the local disk. A directory
+// that cannot be created leaves the host with none, so a plugin's check for a
+// missing backend sees it. NewLocal then returns a nil *Local, which stored in
+// the interface would not compare equal to nil.
+func wireLocalStorage(hostBase core.Host, cfg *config.Config, logger *slog.Logger) {
+	setter, ok := hostBase.(interface{ WithStorage(core.Storage) })
+	if !ok {
+		return
+	}
+	local, err := storage.NewLocal(cfg.StorageLocalPath, cfg.StorageBaseURL)
+	if err != nil {
+		logger.Error("no local storage, because its directory cannot be created: files cannot be stored or read until a storage plugin supplies a backend",
+			"path", cfg.StorageLocalPath, "err", err)
+		return
+	}
+	setter.WithStorage(local)
 }
 
 // resolveAndWireStorageProvider connects to the configured storage provider and

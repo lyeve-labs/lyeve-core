@@ -27,14 +27,15 @@ import (
 // hostSignIn holds one dialect's accounts for the sign-in tests below. Every
 // account's home is acme. member also belongs to globex, as an admin there.
 type hostSignIn struct {
-	users   *db.UserStore
-	handler *AuthHandler
-	secret  string
-	hash    string
-	acme    string
-	member  string
-	super   string
-	globex  string
+	users    *db.UserStore
+	handler  *AuthHandler
+	compares *compareLog
+	secret   string
+	hash     string
+	acme     string
+	member   string
+	super    string
+	globex   string
 }
 
 func newHostSignIn(t *testing.T, pool db.DB) *hostSignIn {
@@ -46,6 +47,7 @@ func newHostSignIn(t *testing.T, pool db.DB) *hostSignIn {
 	members := newFakeMemberships()
 	s := &hostSignIn{users: users, secret: "test-secret-at-least-32-bytes-long!!", hash: hash}
 	s.handler = NewAuthHandler(users, nil, pool, s.secret, 3600, false)
+	s.compares = logCompares(s.handler)
 	s.handler.WithMemberships(members)
 	s.handler.WithRiskBasedMFADisabled(true)
 
@@ -77,7 +79,7 @@ type signIn struct {
 	cookie bool
 	tenant string
 	roles  []string
-	cost   time.Duration
+	work   []string
 }
 
 // host names where a request arrives: a mapped domain, the instance host of
@@ -116,8 +118,8 @@ func (s *hostSignIn) send(t *testing.T, door string, h host, email, password, bo
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(h(req.Context()))
 	rec := httptest.NewRecorder()
-	cost := signInCost(t, func() { apimw.TenantHeader(true)(s.door(door)).ServeHTTP(rec, req) })
-	out := signIn{code: rec.Code, body: rec.Body.String(), header: rec.Header(), cookie: len(rec.Result().Cookies()) > 0, cost: cost}
+	work := s.compares.during(func() { apimw.TenantHeader(true)(s.door(door)).ServeHTTP(rec, req) })
+	out := signIn{code: rec.Code, body: rec.Body.String(), header: rec.Header(), cookie: len(rec.Result().Cookies()) > 0, work: work}
 	if rec.Code == http.StatusOK {
 		var resp map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -132,14 +134,13 @@ func (s *hostSignIn) send(t *testing.T, door string, h host, email, password, bo
 // On a tenant's mapped domain an account that is neither at home there, nor a
 // member, nor a super admin is an unknown address. With the right password or
 // a wrong one it gets the answer an unknown address gets, in status, body,
-// headers, cookies and timing, and no session.
+// headers, cookies and password compares, and no session.
 func TestPasswordSignIn_AnotherTenantsAccountOnADomainAnswersAsAnUnknownAddress(t *testing.T) {
 	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
 		s := newHostSignIn(t, pool)
 		for _, door := range signInDoorsNames {
 			foreign := s.account(t, "acme", []string{"editor"})
 			unknown := "host-" + uuid.NewString()[:8] + "@example.com"
-			var foreignTimes, unknownTimes []time.Duration
 			for i := 0; i <= s.handler.MaxFailedAttempts; i++ {
 				for _, password := range []string{providerTestPassword, "not-the-password"} {
 					want := s.send(t, door, globexDomain, unknown, password, "")
@@ -149,40 +150,88 @@ func TestPasswordSignIn_AnotherTenantsAccountOnADomainAnswersAsAnUnknownAddress(
 					assert.Equal(t, want.body, got.body, "%s: body", door)
 					assert.Equal(t, want.header, got.header, "%s: headers", door)
 					assert.False(t, got.cookie, "%s: a session cookie was set", door)
-					foreignTimes = append(foreignTimes, got.cost)
-					unknownTimes = append(unknownTimes, want.cost)
+					require.Equal(t, oneBcrypt, want.work, "%s: the unknown address", door)
+					assert.Equal(t, want.work, got.work, "%s: compares", door)
 				}
 			}
-			ratio := float64(median(foreignTimes)) / float64(median(unknownTimes))
-			assert.True(t, ratio >= 0.5 && ratio <= 2.0, "%s: timing ratio %.2f, unknown address %v", door, ratio, median(unknownTimes))
 		}
 	})
 }
 
 // tracingRiskAssessor records the device history attempts and the risk
-// assessments a sign-in asks for.
+// assessments a sign-in asks for, each with the tenant on its context.
 type tracingRiskAssessor struct {
 	*recordingRiskAssessor
-	assessed []uuid.UUID
+	assessed []deviceAttempt
 }
 
-func (a *tracingRiskAssessor) Assess(_ context.Context, userID uuid.UUID, _ security.DeviceFingerprint) (*security.RiskAssessment, error) {
+func (a *tracingRiskAssessor) Assess(ctx context.Context, userID uuid.UUID, _ security.DeviceFingerprint) (*security.RiskAssessment, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.assessed = append(a.assessed, userID)
+	a.assessed = append(a.assessed, deviceAttempt{tenant: core.TenantIDFromCtx(ctx), userID: userID})
 	return &security.RiskAssessment{}, nil
 }
 
-func (a *tracingRiskAssessor) assessedFor(userID uuid.UUID) int {
+// assessedFor is the tenant of each assessment made for the account.
+func (a *tracingRiskAssessor) assessedFor(userID uuid.UUID) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	n := 0
-	for _, id := range a.assessed {
-		if id == userID {
-			n++
+	var out []string
+	for _, at := range a.assessed {
+		if at.userID == userID {
+			out = append(out, at.tenant)
 		}
 	}
-	return n
+	return out
+}
+
+// A sign-in reads and writes the device history of the tenant its session acts
+// in, which is where a signed-in request keeps its trusted devices. A host that
+// names no tenant would otherwise score every sign-in against an empty history.
+// A failure goes under the account's own tenant, so the next sign-in there
+// counts it.
+func TestPasswordSignIn_DeviceHistoryFollowsTheActingTenant(t *testing.T) {
+	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
+		s := newHostSignIn(t, pool)
+		devices := &tracingRiskAssessor{recordingRiskAssessor: &recordingRiskAssessor{}}
+		s.handler.WithDeviceRiskAssessor(devices)
+		for _, at := range []struct {
+			name       string
+			host       host
+			address    string
+			bodyTenant string
+			acting     string
+			home       string
+		}{
+			{"an unmapped host", instanceHost, s.acme, "", "acme", "acme"},
+			{"an unmapped host, naming a second tenant", instanceHost, s.member, "globex", "globex", "acme"},
+			{"a host mapped to the default tenant", defaultTenantHost, s.acme, "", "acme", "acme"},
+			{"the tenant's own domain", globexDomain, s.globex, "", "globex", "globex"},
+		} {
+			u, err := s.users.GetByEmail(context.Background(), at.address)
+			require.NoError(t, err)
+			for _, door := range signInDoorsNames {
+				devices.reset()
+				s.send(t, door, at.host, at.address, "not-the-password", at.bodyTenant)
+				assert.Equal(t, []string{at.home}, devices.tenantsFor(u.ID), "%s at %s: the failure", door, at.name)
+
+				devices.reset()
+				got := s.send(t, door, at.host, at.address, providerTestPassword, at.bodyTenant)
+				require.Equal(t, http.StatusOK, got.code, "%s at %s", door, at.name)
+				require.Equal(t, at.acting, got.tenant, "%s at %s", door, at.name)
+				assert.Equal(t, []string{at.acting}, devices.assessedFor(u.ID), "%s at %s: the assessment", door, at.name)
+				if door == "login" {
+					assert.Equal(t, []string{at.acting}, devices.tenantsFor(u.ID), "%s at %s: the login", door, at.name)
+				}
+			}
+		}
+	})
+}
+
+func (a *tracingRiskAssessor) reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.assessed, a.attempts = nil, nil
 }
 
 // An unknown address leaves nothing behind, so neither may another tenant's
@@ -207,7 +256,7 @@ func TestPasswordSignIn_AnotherTenantsAccountOnADomainLeavesNoTrace(t *testing.T
 			require.NoError(t, err)
 			assert.Zero(t, count, "%s: failed attempts counted", door)
 			assert.Empty(t, devices.tenantsFor(u.ID), "%s: device history rows", door)
-			assert.Zero(t, devices.assessedFor(u.ID), "%s: risk assessments", door)
+			assert.Empty(t, devices.assessedFor(u.ID), "%s: risk assessments", door)
 			assert.Empty(t, logsFor(u.ID), "%s: log records naming the account", door)
 		}
 	})

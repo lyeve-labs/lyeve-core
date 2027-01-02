@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/bits"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // UserStore handles CRUD for sys_users.
@@ -74,14 +77,38 @@ func (s *UserStore) Create(ctx context.Context, email, passwordHash string, role
 	if err != nil {
 		return nil, fmt.Errorf("create user: encode roles: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO sys_users (id, email, password_hash, roles, tenant_id)
-		VALUES ($1, $2, $3, $4, $5)`,
-		id, email, passwordHash, rolesArg, tenantID,
-	); err != nil {
+	u, err := s.writeAccount(ctx, id, func(ctx context.Context) error {
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO sys_users (id, email, password_hash, roles, tenant_id)
+			VALUES ($1, $2, $3, $4, $5)`,
+			id, email, passwordHash, rolesArg, tenantID,
+		)
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("create user: %w", err)
 	}
-	return s.GetByID(ctx, id)
+	return u, nil
+}
+
+// writeAccount runs write and reads the account id back, both in one
+// transaction. A write whose read fails is taken back, so a caller told that
+// it failed can send it again. Inside a serialized write, that write's
+// rollback takes it back.
+func (s *UserStore) writeAccount(ctx context.Context, id uuid.UUID, write func(ctx context.Context) error) (*domain.User, error) {
+	var u *domain.User
+	err := WriteInTransaction(ctx, s.pool, func(ctx context.Context) error {
+		if err := write(ctx); err != nil {
+			return err
+		}
+		var err error
+		u, err = s.GetByID(ctx, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 // ErrSetupComplete is returned by CreateFirstAdmin when an account already
@@ -102,61 +129,46 @@ func (s *UserStore) CreateFirstAdmin(ctx context.Context, email, passwordHash, t
 	if err != nil {
 		return nil, fmt.Errorf("create first admin: %w", err)
 	}
-	engine := s.pool.Engine()
-	rolesArg, err := encodeStringArray(engine, []string{"super_admin"})
+	rolesArg, err := encodeStringArray(s.pool.Engine(), []string{"super_admin"})
 	if err != nil {
 		return nil, fmt.Errorf("create first admin: encode roles: %w", err)
 	}
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("create first admin: begin: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // deferred rollback. The commit result takes precedence
-
-	exec := func(q string, args ...any) (sql.Result, error) {
-		q, args = rewritePlaceholders(q, engine, args)
-		return tx.ExecContext(ctx, q, args...)
-	}
-
-	res, err := exec(`UPDATE sys_setup_lock SET claimed_at = $1 WHERE id = 1`, time.Now().UTC()) //nolint:raw-tx-placeholder // exec rewrites the placeholders for the pool's dialect
-	if err != nil {
-		return nil, fmt.Errorf("create first admin: lock: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		// The migration seeds the row. One missing means it was deleted by
-		// hand. Recreating it inside this transaction still serializes: a
-		// concurrent caller's insert collides on the primary key.
-		if _, err := exec(`INSERT INTO sys_setup_lock (id, claimed_at) VALUES (1, $1)`, time.Now().UTC()); err != nil {
-			return nil, fmt.Errorf("create first admin: lock: %w", err)
-		}
-	}
-
-	var count int64
-	// lyeve:cross-tenant sys_users the same install-wide question as Count, asked again under the setup lock
-	q, args := rewritePlaceholders(`SELECT COUNT(*) FROM sys_users`, engine, nil)
-	if err := tx.QueryRowContext(ctx, q, args...).Scan(&count); err != nil {
-		return nil, fmt.Errorf("create first admin: count: %w", err)
-	}
-	if count > 0 {
-		return nil, ErrSetupComplete
-	}
-
 	id := uuid.New()
-	if _, err := exec(`
-		INSERT INTO sys_users (id, email, password_hash, roles, tenant_id)
-		VALUES ($1, $2, $3, $4, $5)`,
-		id, email, passwordHash, rolesArg, tenantID,
-	); err != nil {
-		return nil, fmt.Errorf("create first admin: insert: %w", err)
-	}
-	if err := startCommit(ctx); err != nil {
+	u, err := s.writeAccount(ctx, id, func(ctx context.Context) error {
+		res, err := s.pool.Exec(ctx, `UPDATE sys_setup_lock SET claimed_at = $1 WHERE id = 1`, time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			// The migration seeds the row. One missing means it was deleted by
+			// hand. Recreating it inside this transaction still serializes: a
+			// concurrent caller's insert collides on the primary key.
+			if _, err := s.pool.Exec(ctx, `INSERT INTO sys_setup_lock (id, claimed_at) VALUES (1, $1)`, time.Now().UTC()); err != nil {
+				return fmt.Errorf("lock: %w", err)
+			}
+		}
+
+		count, err := s.Count(ctx)
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			return ErrSetupComplete
+		}
+
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO sys_users (id, email, password_hash, roles, tenant_id)
+			VALUES ($1, $2, $3, $4, $5)`,
+			id, email, passwordHash, rolesArg, tenantID,
+		); err != nil {
+			return fmt.Errorf("insert: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, fmt.Errorf("create first admin: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("create first admin: commit: %w", err)
-	}
-	return s.GetByID(ctx, id)
+	return u, nil
 }
 
 // GetByEmail fetches a user by email. Returns domain.ErrNotFound if missing.
@@ -307,11 +319,15 @@ func (s *UserStore) CreateTenantLocal(ctx context.Context, tenantID, address, pa
 		seenAt = &now
 	}
 	insertErr := savepoint(ctx, s.pool.Engine(), "create_tenant_local_user", func() error {
-		_, err := s.pool.Exec(ctx, `
-			INSERT INTO sys_users (id, email, password_hash, roles, tenant_id, provider_email, provider_seen_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			id, core.TenantLocalEmail(id), passwordHash, rolesArg, tenantID, address, seenAt,
-		)
+		var err error
+		u, err = s.writeAccount(ctx, id, func(ctx context.Context) error {
+			_, err := s.pool.Exec(ctx, `
+				INSERT INTO sys_users (id, email, password_hash, roles, tenant_id, provider_email, provider_seen_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+				id, core.TenantLocalEmail(id), passwordHash, rolesArg, tenantID, address, seenAt,
+			)
+			return err
+		})
 		return err
 	})
 	if insertErr != nil {
@@ -325,10 +341,6 @@ func (s *UserStore) CreateTenantLocal(ctx context.Context, tenantID, address, pa
 			return winner, false, nil
 		}
 		return nil, false, fmt.Errorf("create tenant-local user: %w: %w", domain.ErrConflict, insertErr)
-	}
-	u, err = s.GetByID(ctx, id)
-	if err != nil {
-		return nil, false, fmt.Errorf("create tenant-local user: %w", err)
 	}
 	return u, true, nil
 }
@@ -364,12 +376,13 @@ func scanUserList(engine string, rows *sql.Rows) ([]*domain.User, error) {
 }
 
 // ListMatching returns a page of the accounts whose address contains q and
-// that hold role, ordered by created_at ascending, then by id. An empty q or
-// role narrows nothing. Postgres stamps every row of one transaction with the
-// same created_at, and offset pages over tied rows can repeat some and skip
-// others, so the unique id breaks the tie. limit caps the result set. Offset
-// controls the starting position. Both are mandatory: callers must supply
-// explicit bounds.
+// that hold role, ordered by created_at ascending, then by id. The address is
+// the one SignInEmail answers, so the key a tenant-local account stores as its
+// email matches nothing. An empty q or role narrows nothing. Postgres stamps
+// every row of one transaction with the same created_at, and offset pages over
+// tied rows can repeat some and skip others, so the unique id breaks the tie.
+// limit caps the result set. Offset controls the starting position. Both are
+// mandatory: callers must supply explicit bounds.
 func (s *UserStore) ListMatching(ctx context.Context, q, role string, limit, offset int) ([]*domain.User, error) {
 	engine := s.pool.Engine()
 	args := []any{limit, offset}
@@ -380,7 +393,7 @@ func (s *UserStore) ListMatching(ctx context.Context, q, role string, limit, off
 		// through it too or a capital or a decomposed accent finds nothing.
 		args = append(args, core.ILikeValue(engine, core.NormalizeEmail(q)))
 		ph := fmt.Sprintf("$%d", len(args))
-		conds = append(conds, core.ILike(engine, "email", ph)+core.ILikeEscapeClause(engine))
+		conds = append(conds, core.ILike(engine, "COALESCE(provider_email, email)", ph)+core.ILikeEscapeClause(engine))
 	}
 	if role != "" {
 		args = append(args, role)
@@ -443,18 +456,24 @@ func (s *UserStore) changeRoles(ctx context.Context, id uuid.UUID, roles []strin
 		return nil, fmt.Errorf("update roles: encode roles: %w", err)
 	}
 	// lyeve:cross-tenant sys_users a super admin route edits any tenant's account, and EnsureExternalUser checks the account's tenant before it calls this
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE sys_users SET roles = $2, token_version = token_version + 1, updated_at = $3
-		WHERE id = $1`,
-		id, rolesArg, time.Now().UTC(),
-	)
+	u, err := s.writeAccount(ctx, id, func(ctx context.Context) error {
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE sys_users SET roles = $2, token_version = token_version + 1, updated_at = $3
+			WHERE id = $1`,
+			id, rolesArg, time.Now().UTC(),
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := tag.RowsAffected(); n == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("update roles: %w", err)
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		return nil, domain.ErrNotFound
-	}
-	return s.GetByID(ctx, id)
+	return u, nil
 }
 
 // ErrErasurePending refuses to enable or delete an account that an erasure
@@ -505,21 +524,27 @@ func (s *UserStore) SetAccountState(ctx context.Context, id uuid.UUID, disabled 
 	}
 
 	// lyeve:cross-tenant sys_users a super admin route disables or expires any tenant's account
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE sys_users SET `+strings.Join(sets, ", ")+where, args...)
+	u, err := s.writeAccount(ctx, id, func(ctx context.Context) error {
+		tag, err := s.pool.Exec(ctx,
+			`UPDATE sys_users SET `+strings.Join(sets, ", ")+where, args...)
+		if err != nil {
+			return err
+		}
+		if n, _ := tag.RowsAffected(); n == 0 {
+			if !enabling {
+				return domain.ErrNotFound
+			}
+			if _, err := s.GetByID(ctx, id); err != nil {
+				return err
+			}
+			return ErrErasurePending
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("set account state: %w", err)
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		if !enabling {
-			return nil, domain.ErrNotFound
-		}
-		if _, err := s.GetByID(ctx, id); err != nil {
-			return nil, err
-		}
-		return nil, ErrErasurePending
-	}
-	return s.GetByID(ctx, id)
+	return u, nil
 }
 
 // Delete removes a user by ID. An account whose erasure is pending is kept,
@@ -559,6 +584,58 @@ func (s *UserStore) GetTokenVersion(ctx context.Context, id uuid.UUID) (int, err
 	return v, nil
 }
 
+// GetTokenVersions returns the current token_version of each account in ids.
+// An account that does not exist is left out, and so is one the read did not
+// reach because SQL Server had a lock in the way. Without row versions a read
+// there waits for an open write, so one held account would keep the answer from
+// all the others. NOWAIT ends the read at the lock instead, and changes nothing
+// where row versions are on. Ask GetTokenVersion for an account left out.
+func (s *UserStore) GetTokenVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]int, error) {
+	versions := make(map[uuid.UUID]int, len(ids))
+	if len(ids) == 0 {
+		return versions, nil
+	}
+	// The list is filled up to a power of two with its last id, so the
+	// database sees a handful of statements rather than one for every length.
+	args := make([]any, 1<<bits.Len(uint(len(ids)-1)))
+	marks := make([]string, len(args))
+	for i := range args {
+		args[i], marks[i] = ids[min(i, len(ids)-1)], "$"+strconv.Itoa(i+1)
+	}
+	hint := ""
+	if s.pool.Engine() == "mssql" {
+		hint = " WITH (NOWAIT)"
+	}
+	// lyeve:cross-tenant sys_users by the account ids in the callers' own verified tokens
+	rows, err := s.pool.Query(ctx, `SELECT id, token_version FROM sys_users`+hint+` WHERE id IN (`+strings.Join(marks, ", ")+`)`, args...)
+	if isMSSQLLockTimeout(err) {
+		return versions, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get token versions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var v int
+		if err := rows.Scan(scanUUID(s.pool.Engine(), &id), &v); err != nil {
+			return nil, fmt.Errorf("get token versions: %w", err)
+		}
+		versions[id] = v
+	}
+	if err := rows.Err(); err != nil && !isMSSQLLockTimeout(err) {
+		return nil, fmt.Errorf("get token versions: %w", err)
+	}
+	return versions, nil
+}
+
+// isMSSQLLockTimeout reports whether SQL Server ended a statement because it
+// would not wait longer for a lock.
+func isMSSQLLockTimeout(err error) bool {
+	var msErr mssql.Error
+	return errors.As(err, &msErr) && msErr.Number == 1222
+}
+
 // SetPassword replaces a user's password hash and bumps token_version in the
 // same statement, so the sessions the old password opened end with it. It is
 // the only way an existing user's password changes. There is no self-service
@@ -569,20 +646,26 @@ func (s *UserStore) GetTokenVersion(ctx context.Context, id uuid.UUID) (int, err
 // that outlives the issuer's say over who they are and what they hold.
 func (s *UserStore) SetPassword(ctx context.Context, id uuid.UUID, passwordHash string) (*domain.User, error) {
 	// lyeve:cross-tenant sys_users a super admin route recovers any tenant's account
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE sys_users SET password_hash = $2, token_version = token_version + 1, updated_at = $3, sessions_revoked_at = $3 WHERE id = $1 AND password_hash <> $4`,
-		id, passwordHash, time.Now().UTC(), auth.ExternalIssuerMarker)
+	u, err := s.writeAccount(ctx, id, func(ctx context.Context) error {
+		tag, err := s.pool.Exec(ctx,
+			`UPDATE sys_users SET password_hash = $2, token_version = token_version + 1, updated_at = $3, sessions_revoked_at = $3 WHERE id = $1 AND password_hash <> $4`,
+			id, passwordHash, time.Now().UTC(), auth.ExternalIssuerMarker)
+		if err != nil {
+			return err
+		}
+		if n, _ := tag.RowsAffected(); n == 0 {
+			u, getErr := s.GetByID(ctx, id)
+			if getErr == nil && u.PasswordHash == auth.ExternalIssuerMarker {
+				return fmt.Errorf("account belongs to a trusted issuer: %w", domain.ErrConflict)
+			}
+			return domain.ErrNotFound
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("set password: %w", err)
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
-		u, getErr := s.GetByID(ctx, id)
-		if getErr == nil && u.PasswordHash == auth.ExternalIssuerMarker {
-			return nil, fmt.Errorf("set password: account belongs to a trusted issuer: %w", domain.ErrConflict)
-		}
-		return nil, domain.ErrNotFound
-	}
-	return s.GetByID(ctx, id)
+	return u, nil
 }
 
 // BumpTokenVersion increments token_version for a user, invalidating all
@@ -694,13 +777,20 @@ func (s *UserStore) createExternalUser(ctx context.Context, id uuid.UUID, provid
 		return nil, fmt.Errorf("ensure external user: encode roles: %w", err)
 	}
 	// The savepoint keeps a serialized write's transaction usable when the
-	// insert fails, so the read-back below can still run on Postgres.
+	// insert fails, so the read below can still run on Postgres.
+	inserted := false
+	var u *domain.User
 	if err := savepoint(ctx, s.pool.Engine(), "ensure_external_user", func() error {
-		_, err := s.pool.Exec(ctx, `
-			INSERT INTO sys_users (id, email, password_hash, roles, tenant_id, provider_email, provider_seen_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			id, core.TenantLocalEmail(id), passwordHash, rolesArg, tenantID, providerArg, time.Now().UTC(),
-		)
+		var err error
+		u, err = s.writeAccount(ctx, id, func(ctx context.Context) error {
+			_, err := s.pool.Exec(ctx, `
+				INSERT INTO sys_users (id, email, password_hash, roles, tenant_id, provider_email, provider_seen_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+				id, core.TenantLocalEmail(id), passwordHash, rolesArg, tenantID, providerArg, time.Now().UTC(),
+			)
+			inserted = err == nil
+			return err
+		})
 		return err
 	}); err != nil {
 		// A concurrent first request may have created the same id. Any other
@@ -709,11 +799,10 @@ func (s *UserStore) createExternalUser(ctx context.Context, id uuid.UUID, provid
 		if again, getErr := s.GetByID(ctx, id); getErr == nil {
 			return again, nil
 		}
+		if inserted {
+			return nil, fmt.Errorf("ensure external user: %w", err)
+		}
 		return nil, fmt.Errorf("ensure external user: %w: %w", domain.ErrConflict, err)
-	}
-	u, err := s.GetByID(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("ensure external user: %w", err)
 	}
 	return u, nil
 }

@@ -11,13 +11,12 @@ import (
 // limit both pass, and a count read under the lock cannot.
 //
 // fn runs inside one transaction on one connection, and the lock lasts until
-// that transaction commits or rolls back. Every query fn makes through
-// Querier with the context it is handed runs in that transaction, so a store
-// needs no change to take part. fn must not open a transaction of its own,
-// and a Begin inside it is refused. fn's error rolls everything back and is
-// returned as it is. A lock that cannot be had in time wraps
-// ErrServiceUnavailable, which httpx.StatusFor and httpx.StoreStatusFor both
-// answer as 503.
+// that transaction commits or rolls back. Every query fn makes through Querier
+// with the context it is handed runs in that transaction, so a store needs no
+// change to take part. fn must not open a transaction of its own, and a Begin
+// inside it is refused. fn's error rolls everything back and is returned as it
+// is. A lock that cannot be had in time wraps ErrServiceUnavailable, which
+// httpx.StatusFor and httpx.StoreStatusFor both answer as 503.
 //
 // Only Querier with the context fn is handed reaches the transaction. These
 // run outside the lock, on connections of their own, and see nothing fn has
@@ -32,6 +31,26 @@ import (
 // So the count a ceiling checks inside fn must read through
 // host.Querier(ctx), with that ctx. A count read any other way is the
 // unserialized count the lock exists to replace.
+//
+// A SerializeWrite inside fn, with the context fn is handed, takes a second
+// lock for the rest of the same transaction and runs its own fn there. A write
+// may ask again for a key it holds. The outer write decides both: its commit
+// makes both durable, its rollback undoes both, and the two locks end with it.
+// Nothing the inner fn wrote is rolled back alone, so the outer fn has to return
+// the inner one's error.
+//
+// Take several locks in one order everywhere, and the one most writes want
+// last, because a write that waits for its second lock holds the first. Two
+// writes that take the same two in opposite orders deadlock, and the database
+// refuses one of them, or both, with an error the mappers above answer as 503.
+//
+// Retry the outer write, and nothing inside it. A deadlock over rows or over a
+// second lock ends the whole write. The outer write then fails, with one
+// exception that fn has to cover: MySQL can report the deadlock of a locking
+// read (FOR UPDATE, FOR SHARE) while its rows are read. fn must return the error
+// of such a read, because after it MySQL commits each statement alone. A second
+// lock that is not granted in time leaves the inner fn unrun, and the outer fn
+// has to return that error too.
 //
 // key names what is serialized and the host adds nothing to it. Name it by
 // the owner and the scope, such as "flow.flows:" plus the tenant for a
@@ -107,7 +126,10 @@ func WithCommitHooks(ctx context.Context) (txCtx context.Context, run func(conte
 // as before.
 //
 // fn is handed the context the serialized write started with, which carries
-// no transaction, so it may query on connections of its own.
+// no transaction, so what it queries commits on its own. The write has let go
+// of its lock and its connection by then. Outside a request, or on a detached
+// context, give such a query a deadline, because the wait for a pooled
+// connection has no bound of its own there.
 func AfterCommit(ctx context.Context, fn func(context.Context)) {
 	hooks, _ := ctx.Value(afterCommitKey{}).(*commitHooks)
 	if hooks == nil {

@@ -2,7 +2,6 @@ package db_test
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -81,6 +80,8 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 		return tx.Commit()
 	}
 
+	const tenant = "acme"
+	tenancy := db.NewMSSQLDatabaseTenancy(core.TenantIDFromCtx, db.DatabaseNameOf(pool))
 	for c, pinned := range []bool{false, true} {
 		name := "pool"
 		if pinned {
@@ -94,12 +95,10 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 			refused := 0
 			for i := range canceledTxRounds {
 				wctx, cancel := context.WithCancel(ctx)
-				var conn *sql.Conn
+				var lc *db.LazyTenantConn
 				if pinned {
-					var err error
-					conn, err = pool.Conn(ctx)
-					require.NoError(t, err)
-					wctx = db.WithTenantConn(wctx, conn)
+					lc = db.NewLazyTenantConn(pool.SQLDB(), tenancy)
+					wctx = db.WithLazyTenantConn(core.WithTenantID(wctx, tenant), lc)
 				}
 				tx, err := pool.Begin(wctx)
 				require.NoError(t, err)
@@ -108,15 +107,15 @@ func TestBegin_WriteAfterACanceledTransactionLandsOnSQLServer(t *testing.T) {
 				cancel()
 				_ = tx.Rollback()
 
-				if conn != nil {
+				if lc != nil {
 					// A write the request makes after its context ended,
 					// on context.WithoutCancel, still runs on its own
 					// connection.
 					followUp := -offset - 1 - i
-					err := insert(db.WithTenantConn(ctx, conn), followUp)
+					err := insert(context.WithoutCancel(wctx), followUp)
 					// The pool has one connection, so the row is read after
 					// the request gives it back.
-					_ = conn.Close()
+					lc.Release(tenant)
 					// It may be refused while the rollback is pending,
 					// and must never report success and vanish.
 					switch {

@@ -45,7 +45,8 @@ func TestContentStore_EveryWriteMovesUpdatedAtOnMSSQL(t *testing.T) {
 			next, err = store.Update(ctx, "clock_probe", last.ID, map[string]any{"title": "b"}, last.UpdatedAt)
 			require.NoError(t, err)
 		} else {
-			require.NoError(t, store.SetStatus(ctx, "clock_probe", last.ID, core.ContentStatusPublished))
+			_, err = store.SetStatus(ctx, "clock_probe", last.ID, core.ContentStatusPublished)
+			require.NoError(t, err)
 			next, err = store.GetByID(ctx, "clock_probe", last.ID)
 			require.NoError(t, err)
 		}

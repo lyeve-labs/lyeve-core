@@ -69,6 +69,8 @@ func fillBound(b *compareBound) {
 type keepScope struct{}
 
 func (keepScope) Apply(context.Context, *sql.Conn) error { return nil }
+func (keepScope) Tenant(context.Context) string          { return "" }
+
 func (keepScope) Reset(context.Context, *sql.Conn) error { return nil }
 
 // refusingLockout answers every attempt as one past the limit.

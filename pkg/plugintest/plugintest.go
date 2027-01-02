@@ -102,6 +102,23 @@ func WithStepUpChecker(c core.StepUpChecker) HostOption {
 	}
 }
 
+// WithMemberSessions registers s as the engine's member sign-in. When not
+// set, MemberSessions answers as an engine that has not wired it yet: an
+// outage, never a session.
+func WithMemberSessions(s core.MemberSessions) HostOption {
+	return func(h *testHost) {
+		h.members = s
+	}
+}
+
+// WithOrganizationSource registers s as what stores organizations. When not
+// set, OrganizationSource answers nil, as an engine with no such plugin does.
+func WithOrganizationSource(s core.OrganizationSource) HostOption {
+	return func(h *testHost) {
+		h.organizations = s
+	}
+}
+
 // WithPasskeyRevoker registers r as the engine's passkey removal, the way
 // the plugin that stores passkeys supplies it on the engine host. When not
 // set, RevokePasskeys answers as an engine that cannot reach that plugin: an
@@ -176,9 +193,12 @@ type testHost struct {
 	caps    *core.CapabilitySet
 	perms   core.PermissionChecker
 	stepUp  core.StepUpChecker
+	members core.MemberSessions
 	mail    core.EmailSender
 
 	passkeys core.PasskeyRevoker
+
+	organizations core.OrganizationSource
 
 	// configSections is the registry a plugin's Start registers its
 	// configuration section in, as it does on the engine host.
@@ -218,9 +238,11 @@ func (h *testHost) PermissionChecker() core.PermissionChecker {
 }
 
 var (
-	_ core.StepUpChecker       = (*testHost)(nil)
-	_ core.EmailSenderProvider = (*testHost)(nil)
-	_ core.PasskeyRevoker      = (*testHost)(nil)
+	_ core.StepUpChecker              = (*testHost)(nil)
+	_ core.MemberSessionsProvider     = (*testHost)(nil)
+	_ core.OrganizationSourceProvider = (*testHost)(nil)
+	_ core.EmailSenderProvider        = (*testHost)(nil)
+	_ core.PasskeyRevoker             = (*testHost)(nil)
 )
 
 // RevokePasskeys answers through the revoker WithPasskeyRevoker registered.
@@ -238,6 +260,17 @@ func (h *testHost) CheckStepUp(r *http.Request, factor, answer string) error {
 	}
 	return h.stepUp.CheckStepUp(r, factor, answer)
 }
+
+// MemberSessions answers what WithMemberSessions registered.
+func (h *testHost) MemberSessions() (core.MemberSessions, error) {
+	if h.members == nil {
+		return nil, fmt.Errorf("member sessions are not wired: %w", core.ErrServiceUnavailable)
+	}
+	return h.members, nil
+}
+
+// OrganizationSource returns what WithOrganizationSource registered, or nil.
+func (h *testHost) OrganizationSource() core.OrganizationSource { return h.organizations }
 
 // EmailSender returns the sender WithEmailSender registered, or nil.
 func (h *testHost) EmailSender() core.EmailSender { return h.mail }
@@ -900,8 +933,9 @@ func trimSpace(s string) string {
 	return s[start:end]
 }
 
-// Postgres spins up a postgres:16-alpine container, runs core migrations,
-// and returns a core.Host. The container is terminated on test cleanup.
+// Postgres returns a core.Host on a fresh PostgreSQL database with the core
+// migrations applied. The database is dropped when the test ends. Its server
+// stays up for the tests that follow.
 func Postgres(t *testing.T) core.Host {
 	t.Helper()
 	SkipDialect(t, "postgres")
@@ -926,8 +960,9 @@ func PostgresWithOptions(t *testing.T, opts ...HostOption) core.Host {
 	return NewHost(t, testdb.Postgres(t), opts...)
 }
 
-// MySQL spins up a mysql:8 container, runs core migrations, and returns a
-// core.Host. The container is terminated on test cleanup.
+// MySQL returns a core.Host on a fresh MySQL database with the core migrations
+// applied. The database is dropped when the test ends. Its server stays up for
+// the tests that follow.
 func MySQL(t *testing.T) core.Host {
 	t.Helper()
 	SkipDialect(t, "mysql")
@@ -947,8 +982,9 @@ func MySQLWithOptions(t *testing.T, opts ...HostOption) core.Host {
 	return NewHost(t, testdb.MySQL(t), opts...)
 }
 
-// MSSQL spins up an Azure SQL Edge container, runs core migrations, and
-// returns a core.Host. The container is terminated on test cleanup.
+// MSSQL returns a core.Host on a fresh SQL Server database with the core
+// migrations applied. The database is dropped when the test ends. Its server
+// stays up for the tests that follow.
 func MSSQL(t *testing.T) core.Host {
 	t.Helper()
 	SkipDialect(t, "mssql")

@@ -97,14 +97,14 @@ func (h *AuthHandler) hostAdmitsAccount(ctx context.Context, user *domain.User) 
 	}
 }
 
-// failedAttemptContext is the context a failed password sign-in logs and
-// records under. A tenant reads its own log stream, and the fallback lookup
-// above reaches an account of any tenant, so a line naming that account under
-// the request's tenant tells the domain's tenant the address holds an account
-// somewhere on the install. An address that holds none writes nothing. Where
-// the account's tenant differs from the one the request resolved, the attempt
-// is stamped with the account's tenant, which is also where its own admins
-// look. A request that resolved no tenant keeps its context.
+// failedAttemptContext is the context a failed password sign-in logs under. A
+// tenant reads its own log stream, and the fallback lookup above reaches an
+// account of any tenant, so a line naming that account under the request's
+// tenant tells the domain's tenant the address holds an account somewhere on
+// the install. An address that holds none writes nothing. Where the account's
+// tenant differs from the one the request resolved, the line is stamped with
+// the account's tenant, which is also where its own admins look. A request that
+// resolved no tenant keeps its context.
 func failedAttemptContext(ctx context.Context, user *domain.User) context.Context {
 	return accountContext(ctx, user.TenantID)
 }
@@ -117,6 +117,19 @@ func accountContext(ctx context.Context, tenant string) context.Context {
 		return core.WithTenantID(ctx, tenant)
 	}
 	return ctx
+}
+
+// deviceHistoryContext is the context a sign-in reads and writes the account's
+// device history under. The history is kept per tenant, and a signed-in request
+// finds its trusted devices in the tenant its session acts in, so a sign-in
+// uses that one whatever its host resolved, which can be no tenant at all. A
+// failed sign-in has no session and uses the account's own tenant. An account
+// that names no tenant keeps the request's.
+func deviceHistoryContext(ctx context.Context, tenant string) context.Context {
+	if tenant == "" {
+		return ctx
+	}
+	return core.WithTenantID(ctx, tenant)
 }
 
 // respondIfPasswordSignInRefused answers a password sign-in for an account

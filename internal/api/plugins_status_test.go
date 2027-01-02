@@ -48,7 +48,7 @@ func TestPluginsStatus_CarriesTheManifestOnBothRouters(t *testing.T) {
 		},
 	}}
 
-	admin, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+	admin, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 		WithLifetime(testLifetime(t)), WithPluginStatus(status))
 	require.NoError(t, err)
 	stateless := NewStatelessRouter(testConfig(), NewStatelessMode(nil),
@@ -67,6 +67,12 @@ func TestPluginsStatus_CarriesTheManifestOnBothRouters(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c.h.ServeHTTP(rec, c.req)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "the report is the install's state now")
+
+			anonymous := httptest.NewRecorder()
+			c.h.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/api/admin/plugins/status", nil))
+			assert.Equal(t, http.StatusUnauthorized, anonymous.Code, "a caller without credentials")
 
 			var body struct {
 				Plugins []map[string]json.RawMessage `json:"plugins"`
@@ -109,7 +115,7 @@ func TestPluginsStatus_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
 			{Name: "search", Compiled: true, Entitled: true, Requested: true, Active: true, Phase: plugin.PhaseRunning, Version: "2.0.1"},
 		},
 	}}
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(),
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(),
 		WithLifetime(testLifetime(t)), WithPluginStatus(status))
 	require.NoError(t, err)
 
@@ -136,7 +142,7 @@ func TestPluginsStatus_TenantAdminViewLeavesOutInstallFacts(t *testing.T) {
 		for _, row := range rows {
 			assert.NotContains(t, row, "version")
 			assert.NotContains(t, row, "last_error")
-			assert.JSONEq(t, `false`, string(row["requested"]))
+			assert.NotContains(t, row, "requested", "false would say a running plugin was not requested")
 			assert.JSONEq(t, `true`, string(row["entitled"]), "the row says whether the plugin is enabled")
 		}
 		assert.JSONEq(t, `"failed"`, string(rows[0]["phase"]))

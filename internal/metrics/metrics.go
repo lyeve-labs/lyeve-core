@@ -203,7 +203,8 @@ func Handler() http.Handler {
 // Recording helpers
 
 // RecordRequest updates the Prometheus metrics for a completed request.
-// Called by the structured-logger middleware after ServeHTTP returns.
+// Called by the structured-logger middleware once the handler has returned or
+// panicked.
 func RecordRequest(r *http.Request, status int, durationSec float64) {
 	mu.RLock()
 	total := RequestsTotal

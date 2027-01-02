@@ -43,8 +43,8 @@ func TestContentTenantIsolation_SharedSchemaNameIsolatedRows(t *testing.T) {
 			pool := d.pool(t)
 			ctx := context.Background()
 
-			slugA := fmt.Sprintf("ct_a_%d", time.Now().UnixNano()%100000)
-			slugB := fmt.Sprintf("ct_b_%d", time.Now().UnixNano()%100000)
+			slugA := testdb.Tenant("ct_a")
+			slugB := testdb.Tenant("ct_b")
 			for _, s := range []string{slugA, slugB} {
 				createTenant(t, ctx, pool, s)
 			}
@@ -53,10 +53,10 @@ func TestContentTenantIsolation_SharedSchemaNameIsolatedRows(t *testing.T) {
 				dropTenant(t, pool, slugB)
 			})
 
-			baseA, connA := acquireTenant(t, ctx, pool, slugA)
-			defer connA.Close()
-			baseB, connB := acquireTenant(t, ctx, pool, slugB)
-			defer connB.Close()
+			baseA, releaseA := acquireTenant(t, ctx, pool, slugA)
+			defer releaseA()
+			baseB, releaseB := acquireTenant(t, ctx, pool, slugB)
+			defer releaseB()
 			ctxA := tenant.WithID(baseA, slugA)
 			ctxB := tenant.WithID(baseB, slugB)
 
@@ -199,10 +199,10 @@ func TestContentTenantIsolation_SharedSchemaNameIsolatedRows(t *testing.T) {
 				if err != nil {
 					t.Fatalf("insert draft A: %v", err)
 				}
-				if err := store.SetStatus(ctxB, "drafts", draftA.ID, "draft"); !errors.Is(err, domain.ErrNotFound) {
+				if _, err := store.SetStatus(ctxB, "drafts", draftA.ID, "draft"); !errors.Is(err, domain.ErrNotFound) {
 					t.Fatalf("cross-tenant set status: want ErrNotFound, got %v", err)
 				}
-				if err := store.SetStatus(ctxA, "drafts", draftA.ID, "draft"); err != nil {
+				if _, err := store.SetStatus(ctxA, "drafts", draftA.ID, "draft"); err != nil {
 					t.Fatalf("own set status: %v", err)
 				}
 			}
@@ -235,8 +235,8 @@ func TestContentTenantIsolation_PivotRowsScopedToTenant(t *testing.T) {
 			pool := d.pool(t)
 			ctx := context.Background()
 
-			slugA := fmt.Sprintf("ctp_a_%d", time.Now().UnixNano()%100000)
-			slugB := fmt.Sprintf("ctp_b_%d", time.Now().UnixNano()%100000)
+			slugA := testdb.Tenant("ctp_a")
+			slugB := testdb.Tenant("ctp_b")
 			for _, s := range []string{slugA, slugB} {
 				createTenant(t, ctx, pool, s)
 			}
@@ -245,10 +245,10 @@ func TestContentTenantIsolation_PivotRowsScopedToTenant(t *testing.T) {
 				dropTenant(t, pool, slugB)
 			})
 
-			baseA, connA := acquireTenant(t, ctx, pool, slugA)
-			defer connA.Close()
-			baseB, connB := acquireTenant(t, ctx, pool, slugB)
-			defer connB.Close()
+			baseA, releaseA := acquireTenant(t, ctx, pool, slugA)
+			defer releaseA()
+			baseB, releaseB := acquireTenant(t, ctx, pool, slugB)
+			defer releaseB()
 			ctxA := tenant.WithID(baseA, slugA)
 			ctxB := tenant.WithID(baseB, slugB)
 

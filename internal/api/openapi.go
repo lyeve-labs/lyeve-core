@@ -442,7 +442,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 	// Admin API: GDPR DSAR
 	notASubject422 := map[string]any{"description": "The identifier is not an email address, an account id or an IP address"}
 	paths["/api/admin/gdpr/export"] = openAPIPath{
-		"post": requiringRoles(&openAPIOperation{Tags: []string{"Admin / GDPR"}, Summary: "Export all data for a data subject (Art.15/20 portable bundle)", Security: bothAuth, RequestBody: jsonBody(map[string]any{"identifier": "user@example.com"}), Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": err403, "422": notASubject422,
+		"post": requiringRoles(&openAPIOperation{Tags: []string{"Admin / GDPR"}, Summary: "Export all data for a data subject (Art.15/20 portable bundle)", Description: "Reads the request's tenant, or every tenant with all_tenants, which alone finds rows the subject left in a tenant they only visited or are a member of no longer. incomplete is true and errors says why when a part could not be read: a tenant the subject has an account in or is a member of was not asked, their memberships could not be read, rows were left out because they cannot be told apart from another account's data, or a plugin that is not running left rows.", Security: bothAuth, RequestBody: jsonBody(map[string]any{"identifier": "user@example.com"}), Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": err403, "422": notASubject422,
 			"503": map[string]any{"description": "The subject's addresses could not be read, so nothing was exported. Repeat the request"},
 		}}, super...),
 	}
@@ -452,18 +452,20 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 		"type":     "object",
 		"required": []string{"identifier", "total_rows", "complete"},
 		"properties": map[string]any{
-			"identifier": map[string]any{"type": "string"},
-			"total_rows": map[string]any{"type": "integer", "description": "Rows erased or anonymized"},
-			"complete":   map[string]any{"type": "boolean", "description": "True only when every part erased and no legal hold kept any"},
-			"failed":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The owners that failed or did not run"},
-			"errors":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What is unfinished, that the account was not erased, and that repeating the request finishes it"},
-			"holds":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Legal holds that kept data"},
+			"identifier":  map[string]any{"type": "string"},
+			"total_rows":  map[string]any{"type": "integer", "description": "Rows erased or anonymized"},
+			"complete":    map[string]any{"type": "boolean", "description": "True only when every part erased, no legal hold kept any and no row was kept because another account shares an address"},
+			"failed":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The owners that failed or did not run"},
+			"errors":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What is unfinished, that the account was not erased, and when repeating the request finishes it"},
+			"awaits_hold": map[string]any{"type": "boolean", "description": "True when no part failed and the erasure waits for a legal hold on another account to end"},
+			"warnings":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What a person has to check by hand, such as rows whose owner could not be read, or rows an earlier request may have kept. One alone does not make complete false"},
+			"holds":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Legal holds on the subject that stopped the erasure, so nothing was erased"},
 		},
 	}}}
 	paths["/api/admin/gdpr/erase"] = openAPIPath{
 		"post": requiringRoles(&openAPIOperation{Tags: []string{"Admin / GDPR"}, Summary: "Erase or anonymize a data subject's data (Art.17 right to erasure)", Security: bothAuth, RequestBody: jsonBody(map[string]any{"identifier": "user@example.com"}), Responses: map[string]any{
-			"200": openAPIResponse{Description: "Erased. complete is false when a legal hold kept data", Content: eraseBody},
-			"207": openAPIResponse{Description: "Partly erased: either the account was not erased, failed names the owners left, and repeating the request finishes it, or some rows were kept because they cannot be told apart from another account's data", Content: eraseBody},
+			"200": openAPIResponse{Description: "Erased. complete is false when a legal hold on the subject stopped the erasure, and nothing was erased then", Content: eraseBody},
+			"207": openAPIResponse{Description: "Partly erased. Either the account was not erased: failed names the owners left, and repeating the request finishes it, once the hold has ended when a legal hold on another account keeps rows. Or some rows were kept because they cannot be told apart from another account's data", Content: eraseBody},
 			"400": err400, "401": err401, "403": err403, "422": notASubject422,
 			"503": map[string]any{"description": "Legal hold status is unavailable or the subject could not be signed out, so nothing was erased. Repeat the request"},
 		}}, super...),

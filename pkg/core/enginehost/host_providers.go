@@ -108,6 +108,23 @@ func (h *engineHost) RevokePasskeys(ctx context.Context, userID uuid.UUID) (int,
 	return r.RevokePasskeys(ctx, userID)
 }
 
+// WithOrganizationSources wires the source of the organization role. The
+// runtime passes the activator, which answers from the running plugin that
+// stores organizations. Called once at boot, before any plugin starts.
+func (h *engineHost) WithOrganizationSources(src core.OrganizationSourceProvider) {
+	h.organizations = src
+}
+
+// OrganizationSource implements core.OrganizationSourceProvider. It asks the
+// source on every call and returns nil when nothing is wired or no running
+// plugin holds the role.
+func (h *engineHost) OrganizationSource() core.OrganizationSource {
+	if h.organizations == nil {
+		return nil
+	}
+	return h.organizations.OrganizationSource()
+}
+
 // EmailSender implements EmailSenderProvider. Returns the registered email
 // sender, or nil when no plugin has registered one.
 func (h *engineHost) EmailSender() core.EmailSender { return h.emailSender }
@@ -371,6 +388,11 @@ func (h *engineHost) Schema() core.SchemaEngine {
 // is known and non-empty, and an empty string and false when the key is
 // unknown or its value is empty.
 func (h *engineHost) Secret(key string) (val string, found bool) {
+	return h.secret(key, pluginEnv)
+}
+
+// secret is Secret with the read of a key core has no field for.
+func (h *engineHost) secret(key string, read func(string) string) (val string, found bool) {
 	if h.cfg == nil {
 		return "", false
 	}
@@ -395,7 +417,7 @@ func (h *engineHost) Secret(key string) (val string, found bool) {
 		// A plugin's own credential, which core has no field for. See
 		// plugin_config.go. Config redacts these by name, so this is the only
 		// channel that can serve them.
-		val = pluginEnv(key)
+		val = read(key)
 	}
 	if val == "" {
 		return "", false
@@ -420,6 +442,24 @@ func (h *engineHost) Secrets(key string) (vals []string, found bool) {
 		return nil, false
 	}
 	return vals, true
+}
+
+var _ core.TokenVerifier = (*engineHost)(nil)
+
+// VerifyToken implements core.TokenVerifier with the parser and the rotation
+// list the engine's own routes verify a request's token with.
+func (h *engineHost) VerifyToken(token string) (*core.AuthClaims, error) {
+	secrets, _ := h.Secrets("jwt_secrets")
+	if len(secrets) == 0 {
+		if s, ok := h.Secret("jwt_secret"); ok {
+			secrets = []string{s}
+		}
+	}
+	claims, err := auth.ParseMulti(secrets, token)
+	if err != nil {
+		return nil, err
+	}
+	return claims.AuthClaims(), nil
 }
 
 // SignSessionToken implements SessionTokenSigner. Signs using the host's

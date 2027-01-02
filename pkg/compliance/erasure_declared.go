@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
@@ -43,9 +44,18 @@ type SubjectEraseFunc func(ctx context.Context, host core.Host, identifier strin
 // SubjectAddresses). It is read only where the set's tables are whole. Final
 // runs the set with the account eraser, once every other eraser has
 // succeeded, so the rows Addresses reads are still there on every run until
-// then. Holders, set beside Addresses, names the accounts of a tenant the
-// set's tables hold an address for, so an address one account holds there
-// reaches no other account's rows (see ResolveSubjectAddresses).
+// then. A Final set that declares Addresses runs after the Final sets that do
+// not, which may need those addresses on a repeated run. Holders, set beside
+// Addresses, names the accounts of a tenant the set's tables hold an address
+// for, so an address one account holds there reaches no other account's rows
+// (see ResolveSubjectAddresses).
+//
+// Names, when set, returns what else a legal hold can call the subject, such
+// as the id of a directory record, so a hold on one of those stops the
+// erasure. It is read only where the set's tables are whole, so a set that
+// runs Unkeyed names nothing. A set with Names belongs in the final phase:
+// erased before it, the set could not name the subject on a repeated run, and
+// a hold placed in between would be passed over.
 type SubjectErasure struct {
 	Tables    []string
 	Columns   []string
@@ -53,6 +63,7 @@ type SubjectErasure struct {
 	Unkeyed   SubjectEraseFunc
 	Addresses SubjectAddressFunc
 	Holders   SubjectHolderFunc
+	Names     SubjectNameFunc
 	Final     bool
 }
 
@@ -67,6 +78,7 @@ type DeclaredEraser struct {
 	unkeyed   SubjectEraseFunc
 	addresses SubjectAddressFunc
 	holders   SubjectHolderFunc
+	names     SubjectNameFunc
 	final     bool
 }
 
@@ -82,7 +94,7 @@ func NewDeclaredEraser(name string, host core.Host, se SubjectErasure) *Declared
 	if len(set.Tables()) == 0 {
 		return nil
 	}
-	return &DeclaredEraser{name: name, host: host, set: set, erase: se.Erase, unkeyed: se.Unkeyed, addresses: se.Addresses, holders: se.Holders, final: se.Final}
+	return &DeclaredEraser{name: name, host: host, set: set, erase: se.Erase, unkeyed: se.Unkeyed, addresses: se.Addresses, holders: se.Holders, names: se.Names, final: se.Final}
 }
 
 // EraserName names the plugin that declared the eraser.
@@ -132,18 +144,46 @@ func (e *DeclaredEraser) AddressHolders(ctx context.Context, tenant, address str
 	return e.holders(ctx, e.host, tenant, address)
 }
 
+// heldNames returns the further names the set's tables hold for the subject,
+// and none where the tables are not whole.
+func (e *DeclaredEraser) heldNames(ctx context.Context, identifier string) ([]string, error) {
+	if e.names == nil {
+		return nil, nil
+	}
+	state, err := e.check(ctx)
+	if err != nil || state != core.TableSetReady {
+		return nil, err
+	}
+	return e.names(ctx, e.host, identifier)
+}
+
 // check reads which of the set's tables and columns are present.
 func (e *DeclaredEraser) check(ctx context.Context) (core.TableSetState, error) {
 	// On SQL Server the catalog read takes shared locks that a schema change
 	// running at the same time can deadlock with, and the server may choose
-	// the read as the victim. It runs on the pool, outside any transaction,
-	// and changes nothing, so it is read again.
+	// the read as the victim. It changes nothing, so it is read again. A hold
+	// check can run inside its caller's transaction, which the deadlock has
+	// ended. There only the caller can start over, so the conflict it retries
+	// on comes back, and not what the server says of a transaction that is gone.
 	var state core.TableSetState
-	err := sqlx.RetryOnTxConflict(ctx, e.name+" erasure catalog read", func() error {
+	var first error
+	read := func() error {
 		var err error
 		state, err = e.set.Check(ctx, e.host.Querier(ctx), e.host.Dialect())
+		if first == nil {
+			first = err
+		}
 		return err
-	})
+	}
+	var err error
+	if core.InTransaction(ctx) {
+		err = read()
+	} else {
+		err = sqlx.RetryOnTxConflict(ctx, e.name+" erasure catalog read", read)
+		if err != nil && !sqlx.IsRetryableTxError(err) && sqlx.IsRetryableTxError(first) {
+			err = errors.Join(first, err)
+		}
+	}
 	if err != nil {
 		return state, fmt.Errorf("%s erasure: %w", e.name, err)
 	}

@@ -154,8 +154,8 @@ func TestPluginEnvDuration_ReadsAPluginDurationKey(t *testing.T) {
 	t.Setenv("EXAMPLE_LOCK_TTL", "45s")
 	t.Setenv("EXAMPLE_DATA_TTL", "72h")
 
-	assert.Equal(t, 45*time.Second, pluginEnvDuration("example_lock_ttl"))
-	assert.Equal(t, 72*time.Hour, pluginEnvDuration("example_data_ttl"))
+	assert.Equal(t, 45*time.Second, parsePluginDuration(pluginEnv("example_lock_ttl")))
+	assert.Equal(t, 72*time.Hour, parsePluginDuration(pluginEnv("example_data_ttl")))
 }
 
 func TestPluginEnvDuration_UnsetIsZero(t *testing.T) {
@@ -163,8 +163,8 @@ func TestPluginEnvDuration_UnsetIsZero(t *testing.T) {
 	t.Setenv("EXAMPLE_LOCK_TTL", "")
 	t.Setenv("EXAMPLE_DATA_TTL", "")
 
-	assert.Zero(t, pluginEnvDuration("example_lock_ttl"))
-	assert.Zero(t, pluginEnvDuration("example_data_ttl"))
+	assert.Zero(t, parsePluginDuration(pluginEnv("example_lock_ttl")))
+	assert.Zero(t, parsePluginDuration(pluginEnv("example_data_ttl")))
 }
 
 // A key with no field of its own resolves from the environment after the

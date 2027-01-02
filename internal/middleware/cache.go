@@ -181,6 +181,10 @@ func (ew *etagWriter) WriteHeader(statusCode int) {
 	if ew.written {
 		return
 	}
+	if informational(statusCode) {
+		ew.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
 	ew.statusCode = statusCode
 	// Delay WriteHeader until the body is captured and ETag computed.
 	// Non-2xx flushes immediately without ETag.
@@ -526,6 +530,10 @@ type conditionalWriter struct {
 // responses so the body is not buffered.
 func (cw *conditionalWriter) WriteHeader(statusCode int) {
 	if cw.written {
+		return
+	}
+	if informational(statusCode) {
+		cw.ResponseWriter.WriteHeader(statusCode)
 		return
 	}
 	cw.statusCode = statusCode

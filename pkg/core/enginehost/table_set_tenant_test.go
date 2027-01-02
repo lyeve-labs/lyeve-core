@@ -47,10 +47,9 @@ func TestTableSetCheck_TenantConnReadsEngineTablesInTheEngineDatabase(t *testing
 				require.NoError(t, err)
 				t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP TABLE `+table) })
 			}
-			slug := "resolved" + suffix
+			slug := testdb.Tenant("resolved")
 			tenantDB := sqlx.TenantSchemaName(slug)
-			_, err := pool.Exec(ctx, `CREATE DATABASE `+quote(tenantDB))
-			require.NoError(t, err)
+			require.NoError(t, testdb.CreateDatabase(ctx, pool, tenantDB))
 			t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP DATABASE `+quote(tenantDB)) })
 
 			tctx, cleanup, err := h.AcquireTenantConn(ctx, slug)

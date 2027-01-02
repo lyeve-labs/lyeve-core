@@ -61,7 +61,7 @@ func PermissionCheckerOf(v any) PermissionChecker {
 // It answers for the whole type, so a caller whose rules narrow the type to
 // some of its rows is refused: a transport that asks only this would serve
 // the rest of them too. A checker with no RowScoper cannot say which rows,
-// so it is refused a type whose rows have owners, and a definition that
+// so it is refused a type whose rows are private, and a definition that
 // cannot be read is an error. A transport that holds each row to the caller's
 // reach asks AuthorizeContentRows instead.
 func AuthorizeContent(ctx context.Context, checker PermissionChecker, claims *AuthClaims, schema, action string) error {
@@ -89,8 +89,8 @@ func reachesWholeType(ctx context.Context, checker PermissionChecker, claims *Au
 		scope, err := scoper.RowScope(ctx, claims, schema, action)
 		return scope.All, err
 	}
-	owned, err := typeKeepsOwner(ctx, schema)
-	return !owned, err
+	private, err := typeKeepsPrivateRows(ctx, schema)
+	return !private, err
 }
 
 // authorizeContentType decides the action on the type alone.

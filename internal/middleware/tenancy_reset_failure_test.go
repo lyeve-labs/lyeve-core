@@ -6,12 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
@@ -29,6 +27,8 @@ type failingResetTenancy struct {
 func (f failingResetTenancy) Apply(ctx context.Context, conn *sql.Conn) error {
 	return f.inner.Apply(ctx, conn)
 }
+
+func (f failingResetTenancy) Tenant(ctx context.Context) string { return f.inner.Tenant(ctx) }
 
 func (f failingResetTenancy) Reset(context.Context, *sql.Conn) error {
 	return errors.New("reset failed")
@@ -53,7 +53,7 @@ func TestTenancyConn_FailedResetDoesNotReturnTheConnectionToThePool(t *testing.T
 	pool := testdb.Postgres(t)
 	ctx := context.Background()
 
-	slug := fmt.Sprintf("mw_reset_%d", time.Now().UnixNano()%100000)
+	slug := testdb.Tenant("mw_reset")
 	schema := "tenant_" + slug
 
 	if _, err := pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+schema); err != nil {

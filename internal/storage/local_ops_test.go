@@ -80,6 +80,26 @@ func TestLocal_Get_Overwrite(t *testing.T) {
 	}
 }
 
+// A root directory that is gone, such as a volume that is not mounted, does not
+// make its files missing.
+func TestLocal_Get_MissingRootIsNotNotFound(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "volume")
+	l, err := NewLocal(root, "")
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	_, _, err = l.Get(context.Background(), "exports/a.csv")
+	if err == nil {
+		t.Fatal("expected an error while the root is missing, got nil")
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a missing root must not read as a missing object: %v", err)
+	}
+}
+
 func TestLocal_Get_NotFound(t *testing.T) {
 	l, _ := NewLocal(t.TempDir(), "")
 	_, _, err := l.Get(context.Background(), "does/not/exist.txt")
@@ -88,6 +108,9 @@ func TestLocal_Get_NotFound(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "key not found") {
 		t.Errorf("expected 'key not found', got: %v", err)
+	}
+	if !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a missing object must wrap core.ErrNotFound, got: %v", err)
 	}
 }
 
@@ -298,5 +321,44 @@ func TestNewLocal_MkdirError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "mkdir") {
 		t.Errorf("expected 'mkdir' error, got: %v", err)
+	}
+}
+
+// A key the disk can never hold is the caller's to fix, so the error says so
+// rather than reading as a disk that is down. The path stays out of it.
+func TestLocal_KeyTheDiskCannotHoldIsAValidationError(t *testing.T) {
+	root := t.TempDir()
+	l, err := NewLocal(root, "")
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	ctx := context.Background()
+	long := strings.Repeat("a", 256)
+	for name, key := range map[string]string{
+		"null byte":          "docs/a\x00.txt",
+		"null byte folder":   "do\x00cs/a.txt",
+		"name of 256 bytes":  "docs/" + long,
+		"folder of the same": long + "/a.txt",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, putErr := l.Put(ctx, key, "text/plain", strings.NewReader("x"))
+			_, _, getErr := l.Get(ctx, key)
+			for op, err := range map[string]error{"Put": putErr, "Get": getErr} {
+				if !errors.Is(err, core.ErrValidation) {
+					t.Errorf("%s error = %v, want one that wraps core.ErrValidation", op, err)
+				} else if strings.Contains(err.Error(), root) {
+					t.Errorf("%s error names the path: %v", op, err)
+				}
+			}
+		})
+	}
+	if err := l.Delete(ctx, "docs/"+long); err != nil {
+		t.Errorf("a name the disk cannot hold was never stored, so it is already deleted: %v", err)
+	}
+	if err := l.Delete(ctx, "docs/a\x00.txt"); !errors.Is(err, core.ErrValidation) {
+		t.Errorf("Delete of a null byte = %v, want one that wraps core.ErrValidation", err)
+	}
+	if _, err := l.Put(ctx, "docs/"+long[:255], "text/plain", strings.NewReader("x")); err != nil {
+		t.Errorf("a name of 255 bytes fits and was refused: %v", err)
 	}
 }

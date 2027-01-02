@@ -28,6 +28,13 @@ var (
 	pluginMemberRoutes = []string{
 		"POST /api/v1/gdpr/erase",
 		"POST /api/v1/gdpr/erase/step-up/email",
+		"GET /api/v1/builder/sites/{site}/members/me",
+		"POST /api/v1/builder/sites/{site}/members/me/password",
+		"GET /api/v1/mfa/member/status",
+		"POST /api/v1/mfa/member/totp/setup",
+		"POST /api/v1/mfa/member/totp/verify",
+		"POST /api/v1/mfa/member/totp/disable",
+		"POST /api/v1/mfa/member/backup-codes/regenerate",
 	}
 )
 

@@ -15,8 +15,9 @@ import (
 
 // FailoverDB wraps a primary db.DB with replica fallback. When the primary
 // becomes unhealthy (Ping fails), reads (QueryRow, Query) transparently
-// route to the next healthy replica. Writes (Exec, Begin) always go to
-// the primary: the caller gets an error if the primary is dead.
+// route to the next healthy replica. Writes (Exec, Begin) and whatever can
+// carry one (Conn, SQLDB) always go to the primary: the caller gets an error
+// if the primary is dead.
 //
 // A background goroutine polls the primary until it recovers, then
 // switches reads back automatically.
@@ -220,9 +221,14 @@ func (f *FailoverDB) CircuitOpen() bool {
 	return f.circuitOpen
 }
 
-// Conn returns a dedicated connection from the active pool for reads.
+// Conn returns a dedicated connection of the primary, and refuses while the
+// circuit breaker is open. A write transaction runs on such a connection, and
+// nothing here can tell what its holder will send.
 func (f *FailoverDB) Conn(ctx context.Context) (*sql.Conn, error) {
-	return f.activeForReads().Conn(ctx)
+	if err := f.admitWrite(); err != nil {
+		return nil, err
+	}
+	return f.activePrimary().Conn(ctx)
 }
 
 // Ping verifies connectivity through the currently active pool.
@@ -257,9 +263,10 @@ func (f *FailoverDB) Engine() string {
 	return f.primary.Engine()
 }
 
-// SQLDB returns the underlying *sql.DB from the active pool.
+// SQLDB returns the primary's underlying *sql.DB. Its holder can write through
+// it, and can keep it past a change of the pool that serves reads.
 func (f *FailoverDB) SQLDB() *sql.DB {
-	return f.activeForReads().SQLDB()
+	return f.activePrimary().SQLDB()
 }
 
 // DatabaseName forwards the primary's own database name, the same pool Engine

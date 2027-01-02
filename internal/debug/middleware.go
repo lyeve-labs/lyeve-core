@@ -31,9 +31,10 @@ type AdminGate func(r *http.Request) bool
 // Position: after JWT auth + requireAuth, ideally on admin-only routes.
 // For a caller the gate refuses, the header is silently ignored (no error).
 func Handler(enabled bool, adminGate AdminGate) func(http.Handler) http.Handler {
+	reports := Reports(enabled, adminGate)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !enabled || r.Header.Get("X-Debug") != "true" || !adminGate(r) {
+			if !reports(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -68,6 +69,15 @@ func Handler(enabled bool, adminGate AdminGate) func(http.Handler) http.Handler 
 			w.WriteHeader(http.StatusOK)
 			w.Write(data)
 		})
+	}
+}
+
+// Reports answers whether Handler, mounted with the same arguments, would
+// replace the answer to a request with a report. A middleware outside Handler
+// asks it before it keeps a copy of that answer.
+func Reports(enabled bool, adminGate AdminGate) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return enabled && r.Header.Get("X-Debug") == "true" && adminGate(r)
 	}
 }
 

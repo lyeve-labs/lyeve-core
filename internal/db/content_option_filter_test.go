@@ -167,15 +167,7 @@ func assertSeeksState(t *testing.T, ctx context.Context, pool db.DB, name string
 	t.Helper()
 	switch pool.Engine() {
 	case "mssql":
-		row, err := pool.QueryRow(ctx, `SELECT TOP 1 CAST(qp.query_plan AS NVARCHAR(MAX))
-			FROM sys.dm_exec_query_stats qs
-			CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
-			CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) qp
-			WHERE CHARINDEX($1, st.text) > 0 ORDER BY qs.last_execution_time DESC`, rec.text[:strings.Index(rec.text, "$")])
-		require.NoError(t, err)
-		var plan string
-		require.NoError(t, row.Scan(&plan))
-		seeks := strings.Join(regexp.MustCompile(`(?s)<SeekPredicates>.*?</SeekPredicates>`).FindAllString(plan, -1), "\n")
+		seeks := strings.Join(regexp.MustCompile(`(?s)<SeekPredicates>.*?</SeekPredicates>`).FindAllString(mssqlRunPlan(t, ctx, pool, rec), -1), "\n")
 		assert.Contains(t, seeks, `Column="state"`, "%s does not seek the state", name)
 	case "mysql":
 		row, err := pool.QueryRow(ctx, "EXPLAIN FORMAT=TREE "+rec.text, rec.args...)

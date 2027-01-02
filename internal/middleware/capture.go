@@ -45,6 +45,9 @@ const (
 // balloons memory even when the upstream MaxBodySize middleware is
 // disabled: a defense-in-depth guard.
 //
+// A response the handler cuts with a panic is captured with what it sent, and
+// marked Truncated too.
+//
 // The sink's Capture method is called on the goroutine that services the
 // request: it should be fast (insert a row, append to a buffer, etc.).
 // Long-running work should be dispatched to a background goroutine by
@@ -54,12 +57,13 @@ func RequestCapture(sink observability.CaptureSink) func(http.Handler) http.Hand
 }
 
 // RequestCaptureWithholding is RequestCapture with one more reason to keep a
-// request's bodies out of the capture: withholds reports whether the route
-// the request is addressed to declared them sensitive. The engine's own
+// request's bodies out of the capture: withholds reports whether the caller
+// wants them kept out, as the routers do for a route that declared them
+// sensitive and for a request that matches no route. The engine's own
 // credential roots are withheld whatever it answers, and a nil withholds
 // leaves them as the only test.
 func RequestCaptureWithholding(sink observability.CaptureSink, withholds func(*http.Request) bool) func(http.Handler) http.Handler {
-	return RequestCaptureWithPolicy(sink, withholds, nil)
+	return RequestCaptureWithPolicy(sink, withholds, nil, nil)
 }
 
 // captureReadFailed answers a request whose body could not be read whole.
@@ -89,7 +93,13 @@ func captureReadFailed(w http.ResponseWriter, r *http.Request, read int, err err
 // The bodies are still read before the handler runs, because the policy
 // cannot be asked until the tenant is resolved below this middleware. A
 // request the policy declines is never cloned or handed to the sink.
-func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*http.Request) bool, policy core.CapturePolicy) func(http.Handler) http.Handler {
+//
+// crossTenant reports whether a request that ran in tenant was about another
+// one. Every admin of a tenant reads its captures, URL included, so such a
+// request is stored under no tenant, which only a super admin reads. The
+// policy is still asked with the tenant the request ran in. Nil files every
+// request under its tenant.
+func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*http.Request) bool, policy core.CapturePolicy, crossTenant func(r *http.Request, tenant string) bool) func(http.Handler) http.Handler {
 	if sink == nil {
 		return func(next http.Handler) http.Handler { return next }
 	}
@@ -131,43 +141,61 @@ func RequestCaptureWithPolicy(sink observability.CaptureSink, withholds func(*ht
 				ResponseWriter: w,
 				body:           &captureBuffer{},
 			}
+			// Deferred, because a handler cuts its response with
+			// panic(http.ErrAbortHandler) and never returns here. The panic
+			// passes on.
+			returned := false
+			defer func() {
+				if !returned && !crw.wroteHdr {
+					// Nothing was sent, so it counts as a fault. The recoverer
+					// further out answers one with a 500.
+					crw.statusCode = http.StatusInternalServerError
+				}
+				dur := time.Since(start)
+
+				tenantID := captureTenantID(r)
+				ttl := core.DefaultCaptureTTL
+				if policy != nil {
+					keep, capture := policy.CaptureFor(tenantID, r.Method, r.URL.Path)
+					if !capture {
+						return
+					}
+					if keep > 0 {
+						ttl = keep
+					}
+				}
+
+				filedUnder := tenantID
+				if tenantID != "" && crossTenant != nil && crossTenant(r, tenantID) {
+					filedUnder = ""
+				}
+
+				respBody := crw.body.Bytes()
+				respTruncated := crw.body.Truncated()
+				withheld := EngineCredentialPath(r.URL.Path) || (withholds != nil && withholds(r))
+				if withheld {
+					reqBody, respBody = nil, nil
+				}
+
+				_ = sink.Capture(observability.CaptureEntry{ // err suppressed: capture sink is best-effort
+					Timestamp:       start,
+					Method:          r.Method,
+					URL:             r.URL.String(),
+					RequestHeaders:  redactHeaders(cloneHeaders(r.Header)),
+					RequestBody:     reqBody,
+					StatusCode:      crw.statusCode,
+					ResponseHeaders: redactHeaders(cloneHeaders(crw.Header())),
+					ResponseBody:    respBody,
+					Duration:        dur,
+					TTL:             ttl,
+					TenantID:        filedUnder,
+					RequestTenantID: tenantID,
+					Truncated:       reqTruncated || respTruncated || !returned,
+					BodiesWithheld:  withheld,
+				})
+			}()
 			next.ServeHTTP(crw, r)
-			dur := time.Since(start)
-
-			tenantID := captureTenantID(r)
-			ttl := core.DefaultCaptureTTL
-			if policy != nil {
-				keep, capture := policy.CaptureFor(tenantID, r.Method, r.URL.Path)
-				if !capture {
-					return
-				}
-				if keep > 0 {
-					ttl = keep
-				}
-			}
-
-			respBody := crw.body.Bytes()
-			respTruncated := crw.body.Truncated()
-			withheld := captureWithholdsBodies(r.URL.Path) || (withholds != nil && withholds(r))
-			if withheld {
-				reqBody, respBody = nil, nil
-			}
-
-			_ = sink.Capture(observability.CaptureEntry{ // err suppressed: capture sink is best-effort
-				Timestamp:       start,
-				Method:          r.Method,
-				URL:             r.URL.String(),
-				RequestHeaders:  redactHeaders(cloneHeaders(r.Header)),
-				RequestBody:     reqBody,
-				StatusCode:      crw.statusCode,
-				ResponseHeaders: redactHeaders(cloneHeaders(crw.Header())),
-				ResponseBody:    respBody,
-				Duration:        dur,
-				TTL:             ttl,
-				TenantID:        tenantID,
-				Truncated:       reqTruncated || respTruncated,
-				BodiesWithheld:  withheld,
-			})
+			returned = true
 		})
 	}
 }
@@ -185,7 +213,7 @@ type captureResponseWriter struct {
 
 // WriteHeader records the status code then delegates to the real writer.
 func (c *captureResponseWriter) WriteHeader(code int) {
-	if !c.wroteHdr {
+	if !c.wroteHdr && !informational(code) {
 		c.statusCode = code
 		c.wroteHdr = true
 	}
@@ -209,6 +237,9 @@ func (c *captureResponseWriter) Unwrap() http.ResponseWriter {
 // Flush delegates to the underlying Flusher if supported.
 func (c *captureResponseWriter) Flush() {
 	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		if !c.wroteHdr { // a flush sends the header
+			c.statusCode, c.wroteHdr = http.StatusOK, true
+		}
 		f.Flush()
 	}
 }
@@ -288,7 +319,11 @@ func (c *captureResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, http.ErrNotSupported
 	}
-	return h.Hijack()
+	conn, brw, err := h.Hijack()
+	if err == nil && !c.wroteHdr {
+		c.statusCode, c.wroteHdr = http.StatusSwitchingProtocols, true
+	}
+	return conn, brw, err
 }
 
 // credentialRoots are the first path segments under /api/admin and /api/v1
@@ -297,18 +332,23 @@ func (c *captureResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // code that confirms issuing it, and the engine configuration with its
 // secrets. A sink redacts by field name, and a name it does not know is
 // stored in the clear for any tenant admin to read, so these bodies never
-// reach it. A route the engine does not serve says so in its own
-// declaration, which RequestCaptureWithholding reads.
+// reach it. The gdpr routes are here because a super admin working in one
+// tenant exports a person from another, and the idempotency slot would store
+// the answer under the tenant they work in. A route the engine does not serve
+// says so in its own declaration, which RequestCaptureWithholding reads.
 var credentialRoots = map[string]bool{
 	"auth":         true,
 	"setup":        true,
 	"config":       true,
 	"admin-tokens": true,
+	"gdpr":         true,
 }
 
-// captureWithholdsBodies reports whether a request's bodies are kept out of
-// the capture. The method, URL, headers and status are still recorded.
-func captureWithholdsBodies(path string) bool {
+// EngineCredentialPath reports whether path is under one of the engine's own
+// routes whose bodies carry a credential or a person's data. Request capture
+// keeps those bodies out of its entry, and the idempotency slot is told not
+// to store them.
+func EngineCredentialPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/admin/")
 	if !ok {
 		rest, ok = strings.CutPrefix(path, "/api/v1/")

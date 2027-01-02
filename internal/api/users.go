@@ -18,6 +18,7 @@ import (
 	"github.com/lyeve-labs/lyeve-core/internal/logging"
 	"github.com/lyeve-labs/lyeve-core/pkg/compliance"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
 	"github.com/lyeve-labs/lyeve-core/pkg/reqparse"
 )
@@ -355,6 +356,9 @@ func (h *UsersHandler) UpdateState(w http.ResponseWriter, r *http.Request) {
 // outlast the new password. The account's passkeys are removed first unless
 // the body sends remove_passkeys false, and the password changes only once
 // the removal succeeded, so a removal failure leaves the password unchanged.
+// The two cannot share a transaction, because the plugin that owns the passkeys
+// opens its own. When the password write fails after the removal, the answer
+// says that the passkeys are gone.
 // A session the change has not ended yet can register a passkey between the
 // removal and the write, so the passkeys are removed again once the write has
 // ended every session.
@@ -405,7 +409,12 @@ func (h *UsersHandler) SetPassword(w http.ResponseWriter, r *http.Request) {
 			respondIssuerAccount(w, r)
 			return
 		}
-		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeDatabaseError)
+		code := i18n.CodeDatabaseError
+		if removed > 0 {
+			code = i18n.CodePasswordNotChangedPasskeysRemoved
+			engine.AcquireScopeFrom(r.Context()).KeepAnswer()
+		}
+		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, code)
 		return
 	}
 	// The hash and the token version moved together above, so the change is
@@ -495,7 +504,8 @@ func respondIssuerAccount(w http.ResponseWriter, r *http.Request) {
 	httpx.ErrorReq(w, r, http.StatusConflict, "this account signs in through a trusted issuer and has no password")
 }
 
-// Delete removes a user.
+// Delete removes a user. An account under a legal hold is kept, as an erasure
+// keeps it.
 // DELETE /api/admin/users/{id}
 // Auth: super_admin.
 func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -521,6 +531,18 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respondStoreErrCode(w, r, httpx.StoreStatusFor(err), err, i18n.CodeDatabaseError)
+		return
+	}
+	// A hold can name the person by an address, and the account's record is
+	// what ties the address to what they wrote. With the record gone, the
+	// next prune would find no hold and delete what the hold keeps.
+	holds, err := compliance.CheckDeleteHolds(r.Context(), id.String())
+	if err != nil {
+		respondStoreErrCode(w, r, http.StatusServiceUnavailable, err, i18n.CodeUserHoldsUnknown)
+		return
+	}
+	if len(holds) > 0 {
+		respondErrCode(w, r, http.StatusConflict, i18n.CodeUserHeld, nil)
 		return
 	}
 	if err := h.users.Delete(r.Context(), id); err != nil {

@@ -34,7 +34,7 @@ func retryBackoff(attempt int) time.Duration {
 // type rather than message text:
 //
 //   - PostgreSQL (pgx): pgconn.PgError with Code 40001 or 40P01
-//   - MySQL: mysql.MySQLError with Number 1213 or 1205
+//   - MySQL: mysql.MySQLError with Number 1213, 1205 or 3058
 //   - MSSQL: mssql.Error with Number 1205
 //
 // All three engines treat these as the caller's to rerun, and say so: MySQL
@@ -48,9 +48,10 @@ func IsRetryableTxError(err error) bool {
 		return true
 	}
 
-	// MySQL: 1213 = deadlock found, 1205 = lock wait timeout exceeded
+	// MySQL: 1213 = deadlock found, 1205 = lock wait timeout exceeded,
+	// 3058 = deadlock between sessions that wait for GET_LOCK
 	var myErr *mysql.MySQLError
-	if errors.As(err, &myErr) && (myErr.Number == 1213 || myErr.Number == 1205) {
+	if errors.As(err, &myErr) && (myErr.Number == 1213 || myErr.Number == 1205 || myErr.Number == 3058) {
 		return true
 	}
 

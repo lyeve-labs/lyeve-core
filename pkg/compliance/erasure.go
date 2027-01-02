@@ -136,13 +136,18 @@ func (r *SubjectEraserRegistry) Register(e SubjectEraser) {
 
 // Erasers returns a snapshot copy of registered erasers, in the order the
 // fan-out must call them: everything else first, then the erasures declared
-// Final, then the account erasers.
+// Final, those that declare Addresses after the others, then the account
+// erasers.
 //
 // See AccountEraser. An eraser that rewrites the address the others resolve
 // through has to go last or it takes the key away from them. Registration
 // order would put it first, because the engine registers before the plugin
 // activator runs. A Final erasure goes just before it, because the account
 // eraser resolves nothing once it has run.
+//
+// A Final erasure that declares Addresses erases the rows the next run reads
+// those addresses from. The other Final ones may need them, so it follows
+// them, and it is held back when one of them fails.
 //
 // The rest keep the order they registered in, so this changes nothing for a
 // registry with no account eraser and no Final erasure in it.
@@ -151,19 +156,23 @@ func (r *SubjectEraserRegistry) Erasers() []SubjectEraser {
 	defer r.mu.Unlock()
 
 	out := make([]SubjectEraser, 0, len(r.erasers))
-	var final, last []SubjectEraser
+	var final, keepers, last []SubjectEraser
 	for _, e := range r.erasers {
 		if _, isAccount := e.(AccountEraser); isAccount {
 			last = append(last, e)
 			continue
 		}
 		if d, ok := e.(*DeclaredEraser); ok && d.final {
-			final = append(final, e)
+			if d.addresses != nil {
+				keepers = append(keepers, e)
+			} else {
+				final = append(final, e)
+			}
 			continue
 		}
 		out = append(out, e)
 	}
-	return append(append(out, final...), last...)
+	return slices.Concat(out, final, keepers, last)
 }
 
 // Len returns the number of registered erasers.
@@ -202,11 +211,24 @@ func SubjectErasers() []SubjectEraser {
 // Rows under them stay, because they cannot be told apart from the other
 // account's data, so a run with any is unfinished although every eraser
 // succeeded.
+//
+// AwaitingHold counts those no eraser reached only because a legal hold covers
+// another account that holds them, of any tenant. A run with any is
+// unfinished, and Failed names the erasers it put off. It returns
+// ErrErasureAwaitsHold when nothing else stopped it.
+//
+// Warnings are what the erasers reported through WarnErasure. One alone does
+// not make the run unfinished. A shared address does, because the run then
+// knows it kept rows under this subject's address, while a warning is about
+// rows it cannot tell the owner of, or about what an earlier run may have kept.
 type ErasureResult struct {
-	Rows   int64
-	Holds  []HoldRef
-	Failed []string
-	Shared int
+	Rows         int64
+	Holds        []HoldRef
+	Failed       []string
+	Shared       int
+	AwaitingHold int
+
+	Warnings []string
 }
 
 // RunSubjectErasure fans out the given identifier to all registered erasers
@@ -219,12 +241,14 @@ func RunSubjectErasure(ctx context.Context, identifier string) (int64, error) {
 }
 
 // RunSubjectErasureWithHolds consults the registered legal-hold checker and
-// then fans the identifier out to all registered erasers. The subject is
-// signed out first, and the subject's addresses are then resolved for every
-// eraser to read (see SubjectAddresses). Each eraser is called independently,
+// then fans the identifier out to all registered erasers. A run that cannot
+// read the subject's addresses stops there. Otherwise the subject is signed
+// out, and the addresses are then resolved for every eraser to read (see
+// SubjectAddresses). Each eraser is called independently,
 // and a failure in one stops none of the others except the account eraser
 // and the erasures declared Final, which run only once every other eraser has
-// succeeded (see SessionEnder). Errors are
+// succeeded (see SessionEnder) and no row waits for a hold on somebody else
+// (see ErrErasureAwaitsHold). Errors are
 // logged and the first non-nil error is returned alongside the total rows
 // affected, and the result names every eraser that failed or never ran.
 //
@@ -253,6 +277,14 @@ func RunSubjectErasureWithHolds(ctx context.Context, identifier string) (Erasure
 // Every erasure path asks through it, so a plugin's own erasure route answers
 // a failed check as the engine's does.
 //
+// A hold and a request can name one person differently, one by account id and
+// the other by an address. So the checker is asked for every name subjectNames
+// finds, and a hold on any account the erasure would clear, in any tenant,
+// stops the whole run. Names that cannot be read leave the answer unknown, as
+// a checker that fails does.
+//
+// Under proceed a check that failed in part still reports the holds it found.
+//
 // No registered checker means no hold can exist: the erasure proceeds. That
 // is the only case where an absent answer is a safe answer, and it is why
 // this does not collapse into one fail-open or fail-closed policy.
@@ -261,20 +293,37 @@ func CheckSubjectHolds(ctx context.Context, identifier string) ([]HoldRef, error
 	if checker == nil {
 		return nil, nil
 	}
-	holds, err := checker.SubjectHolds(ctx, identifier)
-	if err == nil {
+	names, failed := subjectNames(ctx, identifier, SubjectErasers())
+	if failed != nil {
+		names = []string{identifier}
+	}
+	var holds []HoldRef
+	for _, name := range names {
+		found, err := checker.SubjectHolds(ctx, name)
+		if err != nil {
+			failed = err
+			continue
+		}
+		for _, h := range found {
+			if !slices.Contains(holds, h) {
+				holds = append(holds, h)
+			}
+		}
+	}
+	if failed == nil {
 		return holds, nil
 	}
 	if proceedOnHoldCheckFailure() {
-		slog.WarnContext(ctx, "legal hold check failed; erasing anyway because LYEVE_GDPR_HOLD_CHECK=proceed",
+		slog.WarnContext(ctx, "legal hold check failed; going by the holds it did find because LYEVE_GDPR_HOLD_CHECK=proceed",
 			"subject_ref", subjectRef(identifier),
-			"err", err,
+			"holds", len(holds),
+			"err", failed,
 		)
-		return nil, nil
+		return holds, nil
 	}
 	slog.ErrorContext(ctx, "legal hold check failed; refusing erasure rather than risk destroying held evidence",
 		"subject_ref", subjectRef(identifier),
-		"err", err,
+		"err", failed,
 	)
 	return nil, ErrHoldCheckUnavailable
 }
@@ -433,11 +482,31 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		return res, err
 	}
 	ref := subjectRef(identifier)
+	warnings := &erasureWarnings{}
+	ctx = context.WithValue(ctx, erasureWarningsKey{}, warnings)
+	unresolved := func(err error) error {
+		slog.Error("subject_addresses_unresolved",
+			"subject_ref", ref,
+			"err", err,
+		)
+		for _, e := range erasers {
+			fail(e)
+		}
+		return fmt.Errorf("%w: %w", ErrSubjectAddressesUnresolved, err)
+	}
+
+	// The addresses are read once before the sign-out as well, only to learn
+	// that they can be. A run that has to stop because they cannot, such as
+	// one that no legal hold check answers, then leaves the account unlocked.
+	if err := checkSubjectAddresses(ctx, identifier, erasers); err != nil {
+		return res, unresolved(err)
+	}
 
 	// The subject is signed out and locked before anything is erased, so a
 	// run that stops partway leaves an account nobody can sign in to. When
 	// the sign-out fails nothing runs: an erasure that went ahead would leave
 	// the subject signed in, writing rows behind the erasers that had run.
+	locked := false
 	for _, eraser := range erasers {
 		ender, ok := eraser.(SessionEnder)
 		if !ok {
@@ -454,24 +523,23 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 			}
 			return res, fmt.Errorf("%w: %w", ErrSubjectNotSignedOut, err)
 		}
+		locked = true
 	}
 
-	// The subject's addresses are read once, now, from the rows as they
-	// stand, and every eraser matches against the same set. A set that
+	// The set every eraser matches against is read now, from the rows as they
+	// stand once the subject can no longer change an address. A set that
 	// cannot be read is not guessed at: every eraser would miss what it left
 	// out, and the account eraser would then take the key to it away.
 	ctx, err := ResolveSubjectAddresses(ctx, identifier, erasers)
 	if err != nil {
-		slog.Error("subject_addresses_unresolved",
-			"subject_ref", ref,
-			"err", err,
-		)
-		for _, e := range erasers {
-			fail(e)
+		err = unresolved(err)
+		if locked {
+			err = fmt.Errorf("%w: %w", ErrSubjectLocked, err)
 		}
-		return res, fmt.Errorf("%w: %w", ErrSubjectAddressesUnresolved, err)
+		return res, err
 	}
 	res.Shared = sharedSubjectAddresses(ctx)
+	res.AwaitingHold = subjectAddressesAwaitingHold(ctx)
 
 	var total int64
 	var firstErr error
@@ -493,17 +561,20 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 				fail(e)
 			}
 			res.Rows = total
+			res.Warnings = warnings.all()
 			return res, err
 		}
 		_, isAccount := eraser.(AccountEraser)
 		declared, _ := eraser.(*DeclaredEraser)
-		if (isAccount || declared != nil && declared.final) && othersFailed {
+		if (isAccount || declared != nil && declared.final) && (othersFailed || res.AwaitingHold > 0) {
 			// The account keeps the address the failed owners resolve the
 			// subject by, and the next run erases it. A Final erasure keeps
-			// the rows the next run reads the subject's addresses from.
+			// the rows the next run reads the subject's addresses from. Rows
+			// that wait for a hold to end need both for the same reason.
 			slog.Warn("subject_erasure_account_deferred",
 				"eraser", EraserName(eraser),
 				"subject_ref", ref,
+				"awaits_hold", res.AwaitingHold > 0,
 			)
 			fail(eraser)
 			continue
@@ -543,6 +614,10 @@ func runSubjectErasureOn(ctx context.Context, reg *SubjectEraserRegistry, identi
 		}
 	}
 	res.Rows = total
+	res.Warnings = warnings.all()
+	if firstErr == nil && res.AwaitingHold > 0 {
+		firstErr = ErrErasureAwaitsHold
+	}
 	return res, firstErr
 }
 

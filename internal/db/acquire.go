@@ -101,10 +101,19 @@ func requestScope(ctx context.Context) *engine.AcquireScope {
 	return scope
 }
 
-// acquireConn takes a connection from pool. Inside a request it waits at most
-// the bound of the request's scope, and outside one as long as ctx allows.
-// The bound applies to the wait alone: the connection it returns carries no
-// deadline.
+// acquireConn takes a connection from pool on the terms of AwaitPool.
+func acquireConn(ctx context.Context, pool *sql.DB) (*sql.Conn, error) {
+	return AwaitPool(ctx, pool, pool.Conn)
+}
+
+// AwaitPool runs wait, which waits for a connection of pool, on the terms of
+// the request ctx belongs to. Inside a request it waits at most the bound of
+// the request's scope, and outside one as long as ctx allows. The bound
+// applies to the wait alone: what wait returns carries no deadline.
+//
+// Reads that requests share go through here too. Each request then waits for
+// the shared read as it would for a connection of its own, so it is refused
+// at its own bound and the shedder sees every request that queues.
 //
 // The refusal is read from the bound's own cause rather than from the error,
 // because a pool with room dials a new connection under the same context, and
@@ -118,13 +127,14 @@ func requestScope(ctx context.Context) *engine.AcquireScope {
 // shedder's short bound applies to it alone: a dial keeps the request's own
 // bound. Pending dials count as in use, so a database that stalls every dial
 // fills the pool and the acquires behind them are queued ones.
-func acquireConn(ctx context.Context, pool *sql.DB) (*sql.Conn, error) {
+func AwaitPool[T any](ctx context.Context, pool interface{ Stats() sql.DBStats }, wait func(context.Context) (T, error)) (T, error) {
 	scope := requestScope(ctx)
 	if scope == nil {
-		return pool.Conn(ctx)
+		return wait(ctx)
 	}
+	var none T
 	if scope.Refused() {
-		return nil, fmt.Errorf("%w: refused earlier in this request", core.ErrDatabaseBusy)
+		return none, fmt.Errorf("%w: refused earlier in this request", core.ErrDatabaseBusy)
 	}
 	st := pool.Stats()
 	queued := st.MaxOpenConnections > 0 && st.InUse >= st.MaxOpenConnections
@@ -133,24 +143,26 @@ func acquireConn(ctx context.Context, pool *sql.DB) (*sql.Conn, error) {
 		bound = scope.Bound()
 		waitWaiting.Add(1)
 	}
+	// The clock starts before the deadline is set, so a wait the bound ended
+	// never measures shorter than the bound.
+	start := time.Now()
 	actx, cancel := context.WithTimeoutCause(ctx, bound, errAcquireBound)
 	defer cancel()
-	start := time.Now()
-	conn, err := pool.Conn(actx)
+	got, err := wait(actx)
 	if queued {
 		waitWaiting.Add(-1)
 		recordWait(time.Since(start))
 	}
 	if err == nil {
-		return conn, nil
+		return got, nil
 	}
 	if ctx.Err() == nil && errors.Is(context.Cause(actx), errAcquireBound) {
 		if scope.MarkRefused() {
 			countRefusal(bound)
 		}
-		return nil, fmt.Errorf("%w: no connection within %s", core.ErrDatabaseBusy, bound)
+		return none, fmt.Errorf("%w: no connection within %s", core.ErrDatabaseBusy, bound)
 	}
-	return nil, err
+	return none, err
 }
 
 // countRefusal counts a refused request and warns at most once per

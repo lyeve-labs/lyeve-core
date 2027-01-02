@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -189,11 +190,15 @@ func splitXFF(fwd string) []string {
 //   - The first IP NOT in trustedCIDRs is the real client -> return it.
 //   - If ALL IPs are in trustedCIDRs (no real client found) -> return RemoteAddr.
 //   - When XFF header is absent -> return RemoteAddr always.
+//
+// A link-local address is returned without its zone, as in fe80::1 for
+// fe80::1%eth0, because no CIDR range can name one.
 func ClientIPTrusted(r *http.Request, trustedCIDRs []*net.IPNet) string {
 	remoteIP, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		remoteIP = r.RemoteAddr
 	}
+	remoteIP = withoutZone(remoteIP)
 
 	fwd := r.Header.Get("X-Forwarded-For")
 	if fwd == "" {
@@ -217,7 +222,7 @@ func ClientIPTrusted(r *http.Request, trustedCIDRs []*net.IPNet) string {
 
 	// Walk right-to-left (rightmost = immediate peer).
 	for i := len(parts) - 1; i >= 0; i-- {
-		ip := strings.TrimSpace(parts[i])
+		ip := withoutZone(strings.TrimSpace(parts[i]))
 		if ip == "" {
 			continue
 		}
@@ -333,6 +338,16 @@ func ParseCIDRs(raw []string) ([]*net.IPNet, error) {
 		cidrs = append(cidrs, cidr)
 	}
 	return cidrs, nil
+}
+
+// withoutZone is an IPv6 address without the zone it was reached on, and any
+// other text as it is.
+func withoutZone(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Zone() == "" {
+		return ip
+	}
+	return addr.WithZone("").String()
 }
 
 // ipInAny reports whether ip parses and falls inside one of the given ranges.

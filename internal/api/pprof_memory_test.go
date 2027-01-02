@@ -13,7 +13,7 @@ import (
 // pprof routes, not only on the profiler plugin's. The other profiles stay
 // served, and with the refusal off the memory profiles are served again.
 func TestAdminRouter_PprofMemoryProfilesHonorTheExportRefusal(t *testing.T) {
-	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryRowFactory: newTokenVersionRow}, testConfig(), WithLifetime(testLifetime(t)))
+	router, err := NewAdminRouter(&fakeDB{engine: "postgres", queryFactory: newTokenVersionRows}, testConfig(), WithLifetime(testLifetime(t)))
 	require.NoError(t, err)
 	session := bearerWithRoles(t, "super_admin")
 	get := func(path string) int {

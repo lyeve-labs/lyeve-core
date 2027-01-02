@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +23,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/internal/domain"
@@ -456,83 +457,36 @@ func TestLogin_EnumerationResistance_Unit(t *testing.T) {
 	}
 }
 
-// Unknown-email and known-email+wrong-password paths must be
-// indistinguishable in timing (both run bcrypt). Runs each path many
-// times, computes the median CPU time, and asserts the difference is within
-// tolerance. CPU time holds on a busy host, where wall-clock time stretches.
-func TestLogin_EnumerationTiming_Unit(t *testing.T) {
+// An unknown address answers a password attempt as a known one does, with the
+// same error and after the same password compare, or the time to answer names
+// the addresses that hold an account.
+func TestPasswordSignIn_UnknownAddressCostsAKnownOnesCompare(t *testing.T) {
 	t.Parallel()
 
-	hash, _ := auth.HashPassword("bcrypt", "correct-horse-battery-staple")
+	hash, err := auth.HashPassword("bcrypt", "correct-horse-battery-staple")
+	require.NoError(t, err)
+	h := NewAuthHandler(&fakeUserStore{byEmail: map[string]*domain.User{
+		"known@test.com": {ID: uuid.New(), Email: "known@test.com", PasswordHash: hash},
+	}}, nil, nil, "secret", 3600, false)
+	compares := logCompares(h)
 
-	knownUser := &fakeUserStore{
-		byEmail: map[string]*domain.User{
-			"known@test.com": {ID: uuid.New(), Email: "known@test.com", PasswordHash: hash},
-		},
-	}
-	hKnown := NewAuthHandler(knownUser, nil, nil, "secret", 3600, false)
-	hKnown.WithLockoutChecker(&fakeLockoutChecker{failCount: 0}) // disable lockout for timing test
-
-	unknownUser := &fakeUserStore{
-		byEmail: map[string]*domain.User{},
-	}
-	hUnknown := NewAuthHandler(unknownUser, nil, nil, "secret", 3600, false)
-
-	const iterations = 20
-	measure := func(h *AuthHandler, email string) []time.Duration {
-		durs := make([]time.Duration, iterations)
-		for i := 0; i < iterations; i++ {
-			body := makeLoginBody(email, "wrong-password")
-			req := httptest.NewRequest(http.MethodPost, "/api/admin/auth/login", strings.NewReader(body))
+	for door, serve := range map[string]http.HandlerFunc{"login": h.Login, "token": h.Token} {
+		attempt := func(email string) (work []string, message any) {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(makeLoginBody(email, "wrong-password")))
 			req.Header.Set("Content-Type", "application/json")
 			rr := httptest.NewRecorder()
-
-			durs[i] = signInCost(t, func() { h.Login(rr, req) })
-
-			if rr.Code != http.StatusUnauthorized {
-				t.Errorf("%s status = %d, want %d", email, rr.Code, http.StatusUnauthorized)
-			}
+			work = compares.during(func() { serve(rr, req) })
+			require.Equal(t, http.StatusUnauthorized, rr.Code, "%s as %q", door, email)
+			return work, decodeAuthResponse(t, rr)["error"]
 		}
-		return durs
-	}
-
-	knownDurs := measure(hKnown, "known@test.com")
-	unknownDurs := measure(hUnknown, "noone@test.com")
-
-	sort.Slice(knownDurs, func(i, j int) bool { return knownDurs[i] < knownDurs[j] })
-	sort.Slice(unknownDurs, func(i, j int) bool { return unknownDurs[i] < unknownDurs[j] })
-
-	// Use medians to filter out cold-cache outliers.
-	medianKnown := knownDurs[iterations/2]
-	medianUnknown := unknownDurs[iterations/2]
-
-	// Both paths run bcrypt; expected times are comparable. Allow unknown
-	// to be somewhat slower (dummy hash compare is a cheap constant fetch +
-	// bcrypt call, not a real DB lookup). No order-of-magnitude difference
-	// that would let an attacker distinguish via wall-clock timing.
-	ratio := float64(medianUnknown) / float64(medianKnown)
-	if ratio < 0.1 || ratio > 10.0 {
-		t.Errorf("timing ratio unknown/known = %.2f, want [0.1, 10.0]; median known=%v, median unknown=%v",
-			ratio, medianKnown, medianUnknown)
-	}
-
-	knownReq := makeLoginBody("known@test.com", "wrong-password")
-	knownRR := httptest.NewRequest(http.MethodPost, "/api/admin/auth/login", strings.NewReader(knownReq))
-	knownRR.Header.Set("Content-Type", "application/json")
-	knownRespRR := httptest.NewRecorder()
-	hKnown.Login(knownRespRR, knownRR)
-
-	unknownReq := makeLoginBody("noone@test.com", "wrong-password")
-	unknownRR := httptest.NewRequest(http.MethodPost, "/api/admin/auth/login", strings.NewReader(unknownReq))
-	unknownRR.Header.Set("Content-Type", "application/json")
-	unknownRespRR := httptest.NewRecorder()
-	hUnknown.Login(unknownRespRR, unknownRR)
-
-	knownResp := decodeAuthResponse(t, knownRespRR)
-	unknownResp := decodeAuthResponse(t, unknownRespRR)
-
-	if knownResp["error"] != unknownResp["error"] {
-		t.Errorf("error messages differ: known=%q, unknown=%q", knownResp["error"], unknownResp["error"])
+		work, message := attempt("known@test.com")
+		require.Equal(t, oneBcrypt, work, "%s: a known address", door)
+		// The last holds a control character, which no stored address can.
+		for _, unknown := range []string{"noone@test.com", "no\x00one@test.com"} {
+			gotWork, gotMessage := attempt(unknown)
+			assert.Equal(t, work, gotWork, "%s as %q: compares", door, unknown)
+			assert.Equal(t, message, gotMessage, "%s as %q: error", door, unknown)
+		}
 	}
 }
 
@@ -1434,87 +1388,6 @@ func TestJWTAuth_RejectsNoTypeClaim(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want %d (token without typ claim must not authenticate)",
 			rr.Code, http.StatusUnauthorized)
-	}
-}
-
-// TOKEN: Enumeration-timing mitigation
-
-// Unknown-email and known-email+wrong-password paths in the Token handler
-// must be indistinguishable in timing (both run a bcrypt compare),
-// preventing user-enumeration oracles.
-// Not parallel: this is a wall-clock measurement, and a loaded suite skews it.
-//
-// The band is wide on purpose. What this can see is whether the unknown-email
-// path runs a bcrypt compare at all: skipping it answers in microseconds
-// against roughly 60ms, a difference of three orders of magnitude. A cost
-// factor that drifts, which shows up as a clean 2x, is not something a wall
-// clock can separate from scheduler noise, so it is pinned exactly in
-// internal/auth by TestDummyBcryptHash_CostMatchesTheCostRealHashesUse.
-func TestToken_EnumerationTiming_Unit(t *testing.T) {
-	hash, _ := auth.HashPassword("bcrypt", "correct-horse-battery-staple")
-
-	knownUser := &fakeUserStore{
-		byEmail: map[string]*domain.User{
-			"known@test.com": {ID: uuid.New(), Email: "known@test.com", PasswordHash: hash},
-		},
-	}
-	hKnown := NewAuthHandler(knownUser, nil, nil, "secret", 3600, false)
-
-	unknownUser := &fakeUserStore{
-		byEmail: map[string]*domain.User{},
-	}
-	hUnknown := NewAuthHandler(unknownUser, nil, nil, "secret", 3600, false)
-
-	const iterations = 20
-	measure := func(h *AuthHandler, email string) []time.Duration {
-		durs := make([]time.Duration, iterations)
-		for i := 0; i < iterations; i++ {
-			body := fmt.Sprintf(`{"email":"%s","password":"wrong-password"}`, email)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/token", strings.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			durs[i] = signInCost(t, func() { h.Token(rr, req) })
-
-			if rr.Code != http.StatusUnauthorized {
-				t.Errorf("%s status = %d, want %d", email, rr.Code, http.StatusUnauthorized)
-			}
-		}
-		return durs
-	}
-
-	knownDurs := measure(hKnown, "known@test.com")
-	unknownDurs := measure(hUnknown, "noone@test.com")
-
-	sort.Slice(knownDurs, func(i, j int) bool { return knownDurs[i] < knownDurs[j] })
-	sort.Slice(unknownDurs, func(i, j int) bool { return unknownDurs[i] < unknownDurs[j] })
-
-	medianKnown := knownDurs[iterations/2]
-	medianUnknown := unknownDurs[iterations/2]
-
-	ratio := float64(medianUnknown) / float64(medianKnown)
-	if ratio < 0.5 || ratio > 2.0 {
-		t.Errorf("timing ratio unknown/known = %.2f, want [0.5, 2.0]; median known=%v, median unknown=%v",
-			ratio, medianKnown, medianUnknown)
-	}
-
-	knownReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/token",
-		strings.NewReader(`{"email":"known@test.com","password":"wrong-password"}`))
-	knownReq.Header.Set("Content-Type", "application/json")
-	knownRR := httptest.NewRecorder()
-	hKnown.Token(knownRR, knownReq)
-
-	unknownReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/token",
-		strings.NewReader(`{"email":"noone@test.com","password":"wrong-password"}`))
-	unknownReq.Header.Set("Content-Type", "application/json")
-	unknownRR := httptest.NewRecorder()
-	hUnknown.Token(unknownRR, unknownReq)
-
-	knownResp := decodeAuthResponse(t, knownRR)
-	unknownResp := decodeAuthResponse(t, unknownRR)
-
-	if knownResp["error"] != unknownResp["error"] {
-		t.Errorf("error messages differ: known=%q, unknown=%q", knownResp["error"], unknownResp["error"])
 	}
 }
 

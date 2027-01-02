@@ -26,6 +26,11 @@ type Schema struct {
 	// caller below admin then reaches only the rows a RowScoper answers.
 	WithOwner bool `json:"with_owner,omitempty"`
 
+	// WithOrganization keeps the organization of the account that created each
+	// row in ContentOrgKey, a nullable column of the dialect's UUID type,
+	// indexed after tenant_id. It is allowed only beside WithOwner.
+	WithOrganization bool `json:"with_organization,omitempty"`
+
 	// Transports says which transports serve this schema and whether they may
 	// write through it. Absent, or an absent key inside it, is read-write, so
 	// a definition that never mentions transports is served read-write
@@ -56,6 +61,11 @@ type Schema struct {
 	// was written for. Absent means the current one. It generates no DDL.
 	FormatVersion int `json:"format_version,omitempty"`
 }
+
+// KeepsPrivateRows reports whether each row of the type belongs to someone: an
+// account, an organization or both. Rules that cannot say which rows a caller
+// reaches open none of such a type, and public delivery never serves it.
+func (s *Schema) KeepsPrivateRows() bool { return s.WithOwner || s.WithOrganization }
 
 // SchemaIndex is an index a Schema declares over two or more of its fields,
 // in the order they are given.
@@ -279,15 +289,17 @@ func FKColumn(fieldName, override string) string {
 //     <source>_id key. A system column never counts, so a type named tenant
 //     does not read tenant_id.
 //
-// Two belongs_to toward source and no relation_fk_name give no key, since a
-// guess would serve one relation's entries under the other.
+// A belongs_to points toward source when its target has the table of source,
+// whatever case it spells the name in. Two of them and no relation_fk_name
+// give no key, since a guess would serve one relation's entries under the
+// other.
 func InverseKey(source string, f SchemaField, target *Schema) (string, bool) {
 	if target == nil {
 		return "", false
 	}
 	var back []string
 	for _, tf := range target.Fields {
-		if tf.FieldType == "relation" && (tf.RelationType == RelBelongsTo || tf.RelationType == "") && tf.RelationTo == source {
+		if tf.FieldType == "relation" && (tf.RelationType == RelBelongsTo || tf.RelationType == "") && TableName(tf.RelationTo) == TableName(source) {
 			back = append(back, storedColumn(tf))
 		}
 	}

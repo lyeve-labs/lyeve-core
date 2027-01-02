@@ -32,21 +32,20 @@ func TestLazyTenantConnFromCtx_NoTenant(t *testing.T) {
 }
 
 func TestTenantConn_NoTenantScope(t *testing.T) {
-	conn, err := tenantConn(context.Background())
+	conn, _, err := tenantConn(context.Background())
 	if conn != nil || err != nil {
 		t.Errorf("tenantConn() = (%v, %v), want (nil, nil)", conn, err)
 	}
 }
 
 func TestTenantConn_EagerAlreadySet(t *testing.T) {
-	// When TenantConn(ctx) already has a conn, tenantConn returns it without
-	// touching LazyTenantConn. We test with a nil conn to verify the fast path.
-	ctx := WithTenantConn(context.Background(), nil)
-	// A nil *sql.Conn stored in context is still "set" - TenantConn returns nil.
-	// tenantConn should still hit TenantConn first and get nil.
-	conn, err := tenantConn(ctx)
-	if conn != nil || err != nil {
-		t.Errorf("tenantConn(with nil conn) = (%v, %v), want (nil, nil)", conn, err)
+	// A pin that already holds a conn answers with it and acquires nothing.
+	// The pool is nil, so an acquire would panic.
+	held := new(sql.Conn)
+	ctx, _ := HoldTenantConn(context.Background(), nil, &noopTenancy{}, "acme", held)
+	conn, _, err := tenantConn(ctx)
+	if conn != held || err != nil {
+		t.Errorf("tenantConn(with a held conn) = (%p, %v), want (%p, nil)", conn, err, held)
 	}
 }
 
@@ -55,4 +54,5 @@ func TestTenantConn_EagerAlreadySet(t *testing.T) {
 type noopTenancy struct{}
 
 func (n *noopTenancy) Apply(_ context.Context, _ *sql.Conn) error { return nil }
+func (n *noopTenancy) Tenant(context.Context) string              { return "" }
 func (n *noopTenancy) Reset(_ context.Context, _ *sql.Conn) error { return nil }

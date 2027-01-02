@@ -285,6 +285,8 @@ type recordingTenancy struct{ reset chan struct{} }
 
 func (recordingTenancy) Apply(context.Context, *sql.Conn) error { return nil }
 
+func (recordingTenancy) Tenant(context.Context) string { return "" }
+
 func (r recordingTenancy) Reset(context.Context, *sql.Conn) error {
 	select {
 	case r.reset <- struct{}{}:
@@ -324,11 +326,12 @@ func TestTenancyConn_TenantComesOnlyFromAClaim(t *testing.T) {
 }
 
 func TestTenantConn_RoundTrip(t *testing.T) {
-	// WithTenantConn and TenantConn are the plumbing that carries the
-	// per-request connection.
-	ctx := db.WithTenantConn(context.Background(), nil)
-	if db.TenantConn(ctx) != nil {
-		t.Error("TenantConn(WithTenantConn(nil)) should return nil")
+	// HoldTenantConn and TenantConn are the plumbing that carries a tenant's
+	// connection.
+	conn := new(sql.Conn)
+	ctx, _ := db.HoldTenantConn(context.Background(), nil, db.NewPostgresSchemaTenancy(core.TenantIDFromCtx), "acme", conn)
+	if got := db.TenantConn(ctx); got != conn {
+		t.Errorf("TenantConn = %p, want the held conn %p", got, conn)
 	}
 
 	// Verify unrelated context values don't interfere.

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/lyeve-labs/lyeve-core/internal/auth"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/httpx"
@@ -61,9 +63,13 @@ func memberRouteKeys(sets []plugin.PluginRoutes) (map[string]bool, error) {
 // jwtAuth puts a session's, so the tenant, the token version and the CSRF
 // check treat the two alike.
 //
+// A token whose account has since been granted a staff role in any tenant is
+// refused too. The memberships are read on each request, because a grant is
+// written outside the engine and leaves the token version where it was.
+//
 // Only the Authorization header is read. The site's server holds the token,
 // so one in a session cookie is no credential.
-func memberAuth(secrets []string, takes func(*http.Request) bool, types core.MemberTypeSource) func(http.Handler) http.Handler {
+func memberAuth(secrets []string, takes func(*http.Request) bool, types core.MemberTypeSource, members core.MembershipReader) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token := bearerToken(r)
@@ -76,6 +82,20 @@ func memberAuth(secrets []string, takes func(*http.Request) bool, types core.Mem
 				httpx.ErrorReq(w, r, http.StatusUnauthorized, msgMemberTokenRefused)
 				return
 			}
+			userID, err := uuid.Parse(claims.UserID)
+			if err != nil {
+				httpx.ErrorReq(w, r, http.StatusUnauthorized, msgMemberTokenRefused)
+				return
+			}
+			staff, err := holdsStaffMembership(r.Context(), members, userID)
+			if err != nil {
+				httpx.StoreError(w, r, err, "session check unavailable")
+				return
+			}
+			if staff {
+				httpx.ErrorReq(w, r, http.StatusUnauthorized, "session invalidated")
+				return
+			}
 			ctx := context.WithValue(r.Context(), auth.ClaimsKey, claims)
 			ctx = context.WithValue(ctx, core.ClaimsKey, claims.AuthClaims())
 			next.ServeHTTP(w, r.WithContext(core.WithMemberTypes(ctx, types)))
@@ -85,7 +105,7 @@ func memberAuth(secrets []string, takes func(*http.Request) bool, types core.Mem
 
 // refuseMemberTokens is memberAuth for a router that serves members nothing.
 func refuseMemberTokens(next http.Handler) http.Handler {
-	return memberAuth(nil, func(*http.Request) bool { return false }, nil)(next)
+	return memberAuth(nil, func(*http.Request) bool { return false }, nil, nil)(next)
 }
 
 // isMember reports whether the caller is a person signed in to a built site.

@@ -1034,7 +1034,7 @@ func TestContentStore_DialectAwareTimestamps(t *testing.T) {
 			// 3. SetStatus: verify updated_at advances again (PG only, because MySQL
 			// rejects TEXT _status column default).
 			if d.name == "postgres" {
-				if err := store.SetStatus(ctx, sc.Name, created.ID, "published"); err != nil {
+				if _, err := store.SetStatus(ctx, sc.Name, created.ID, "published"); err != nil {
 					t.Fatalf("%s: SetStatus: %v", d.name, err)
 				}
 

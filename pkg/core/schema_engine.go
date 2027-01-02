@@ -66,6 +66,39 @@ type SchemaCreator interface {
 // is a conflict too, and a caller acts on the two differently.
 var ErrSchemaExists = fmt.Errorf("the tenant already holds a content type of that name: %w", ErrConflict)
 
+// SchemaRenames is implemented by a schema engine that can say which of the
+// calling tenant's types were once named origin. A caller finds it by
+// asserting it on the engine Schema returns. It is a read, so a plugin
+// without CapSchema finds it too.
+//
+// Code that knows a type by a fixed name, such as an erasure that reads the
+// comments a person left, misses its rows once the tenant renames the type.
+// Only the engine that ran the rename knows where they went.
+type SchemaRenames interface {
+	// RenamedFrom lists the types of the tenant on ctx that were named origin
+	// before and have another name or table now, and those the tenant deleted
+	// under another name. A type that is still there is listed a second time,
+	// with no table, when all that is kept under its name is its own (see
+	// RenamedType). A type renamed back to origin is not listed, unless it
+	// brought along what is kept from another type. Origin is then listed with
+	// its own table, also once the type is deleted. The tenant can have given a
+	// deleted name to another type since, so a caller looks the name up before
+	// it takes a live entry there for the deleted type's. A ctx with no tenant
+	// is an error, never every tenant.
+	RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error)
+}
+
+// RenamedType is one type SchemaRenames answers. A caller reads rows from
+// Table and never derives it from Name, because a rename that stopped partway
+// leaves the old name on a table that has already moved. An empty Table stands
+// for the copies a plugin keeps under Name from a type that was named origin and
+// is deleted. A name that one answer lists with its table alone can hold copies
+// kept from another deleted type, so nothing tells whose a kept copy there is.
+type RenamedType struct {
+	Name  string // the type's name now, or the name it was deleted under
+	Table string // its table now, or empty for the copies kept from deleted types
+}
+
 // SchemaValidationError is a single schema validation failure returned by
 // SchemaEngine.ValidateContent.
 type SchemaValidationError struct {

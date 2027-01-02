@@ -42,11 +42,11 @@ type memberRig struct {
 	router http.Handler
 }
 
-func newMemberRig(t *testing.T, fx schemaContentFixture, rules ownerRules, types core.MemberTypeSource) memberRig {
+func newMemberRig(t *testing.T, fx schemaContentFixture, rules ownerRules, types core.MemberTypeSource, opts ...RouterOption) memberRig {
 	t.Helper()
-	router, err := NewAPIRouter(fx.pool, testConfig(), nil, WithLifetime(testLifetime(t)),
+	router, err := NewAPIRouter(fx.pool, testConfig(), nil, append(opts, WithLifetime(testLifetime(t)),
 		WithSchemaSource(fx.eng.SchemaSource()), WithContentRules(fx.rules), WithContentValueShaper(fx.rules),
-		WithPermissionChecker(fakeProvider{rules}), WithMemberTypes(types))
+		WithPermissionChecker(fakeProvider{rules}), WithMemberTypes(types))...)
 	require.NoError(t, err)
 	return memberRig{t: t, fx: fx, router: router}
 }
@@ -228,7 +228,7 @@ func TestContent_MemberNeverPublishes(t *testing.T) {
 			refused(rg.call(member, http.MethodPost, "own_notes", body), body)
 		}
 		assert.Len(t, fx.list(t, fx.ctx, "own_notes", "?filters[_status]=published"), before, "a refused create stored nothing")
-		assert.Equal(t, http.StatusUnprocessableEntity, rg.call(member, http.MethodPost, "own_notes", `{}`).Code, "a body with no data")
+		assert.Equal(t, http.StatusBadRequest, rg.call(member, http.MethodPost, "own_notes", `{}`).Code, "a body with no data")
 
 		id := createdID(t, rg.call(member, http.MethodPost, "own_notes", `{"data":{"title":"m"}}`))
 		own := "own_notes/" + id
@@ -266,7 +266,8 @@ func TestContent_MemberNeverPublishes(t *testing.T) {
 			id := createdID(t, rg.call(staff, http.MethodPost, "own_notes", body))
 			assert.Equal(t, want, stored(id), "a staff create of %s", body)
 			rr := rg.call(staff, http.MethodPut, "own_notes/"+id, `{"data":{"title":"t","_status":"archived"}}`)
-			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), "VALIDATION_STATUS_NOT_UPDATABLE")
 			assert.Equal(t, want, stored(id), "a staff update leaves the status alone")
 		}
 	})

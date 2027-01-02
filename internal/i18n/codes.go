@@ -60,9 +60,18 @@ const (
 	// CodeUserErasurePending refuses to enable or delete an account whose
 	// erasure has not finished.
 	CodeUserErasurePending Code = "USER_ERASURE_PENDING"
+	// CodeUserHeld refuses to delete an account a legal hold covers.
+	CodeUserHeld Code = "USER_HELD"
+	// CodeUserHoldsUnknown refuses to delete an account while nobody can say
+	// whether a legal hold covers it.
+	CodeUserHoldsUnknown Code = "USER_HOLDS_UNKNOWN"
 	// CodePasskeysNotRemoved refuses to set a password whose reset was to
 	// remove the account's passkeys and could not.
 	CodePasskeysNotRemoved Code = "PASSKEYS_NOT_REMOVED"
+	// CodePasswordNotChangedPasskeysRemoved says a new password could not be
+	// stored after the account's passkeys were removed. The same request sent
+	// again completes the change.
+	CodePasswordNotChangedPasskeysRemoved Code = "PASSWORD_NOT_CHANGED_PASSKEYS_REMOVED"
 
 	// Tenant features
 	CodeTenantFeatureWithheld Code = "TENANT_FEATURE_WITHHELD"
@@ -120,9 +129,15 @@ const (
 	// CodeValidationOwnerNotWritable refuses an owner in an entry's body. The
 	// engine records the account that created the entry.
 	CodeValidationOwnerNotWritable Code = "VALIDATION_OWNER_NOT_WRITABLE"
+	// CodeValidationOrganizationNotWritable refuses an organization in an
+	// entry's body. The engine records the one its creator was in.
+	CodeValidationOrganizationNotWritable Code = "VALIDATION_ORGANIZATION_NOT_WRITABLE"
 	// CodeValidationStatusNotWritable refuses a publication status in the body
 	// of a person signed in to a built site. Only staff publish.
 	CodeValidationStatusNotWritable Code = "VALIDATION_STATUS_NOT_WRITABLE"
+	// CodeValidationStatusNotUpdatable refuses an update whose body asks for
+	// another publication status. The publish and unpublish routes change it.
+	CodeValidationStatusNotUpdatable Code = "VALIDATION_STATUS_NOT_UPDATABLE"
 
 	// Schema Validation
 	CodeSchemaValidationEmail        Code = "SCHEMA_VALIDATION_EMAIL"

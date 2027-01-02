@@ -106,6 +106,13 @@ type LicenseHost interface {
 // tables, so a plugin that owns an editorial store can mirror its writes into
 // the tables the public read routes and GraphQL serve. The id is the source
 // record's id, so the mirrored row and the source record stay aligned.
+//
+// A write can open a transaction of its own on ctx's tenant connection. Make
+// none while a transaction the plugin began on that connection is open: MySQL
+// and SQL Server refuse the second one, and on PostgreSQL its end also ends
+// the plugin's. A write inside a serialized write joins its transaction,
+// except a delete on SQL Server of a type without soft delete, which is
+// refused there.
 type ContentWriter interface {
 	// UpsertContent writes a content row under an explicit id, updating an
 	// existing row or inserting a missing one. A soft-deleted row under the
@@ -154,8 +161,8 @@ type ContentUpdater interface {
 // is ErrValidation, because it would compare nothing.
 //
 // The caller holds no lock. The host runs the before_update subscribers inside
-// the call, and one that takes a serialized write lock of its own is refused
-// under a caller's SerializeWrite.
+// the call, and under a caller's SerializeWrite one that takes a write lock of
+// its own takes it in the caller's transaction and holds it until that ends.
 //
 // It is an interface of its own, so a host or a fake that implements
 // ContentUpdater keeps compiling and keeps satisfying it.

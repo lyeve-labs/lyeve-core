@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,7 +88,8 @@ func TestCheckStepUp_Password(t *testing.T) {
 
 // A plugin checks a current authenticator code the way the token routes do:
 // a wrong code is counted, an accepted code is not accepted again in its
-// window, and an account with no authenticator cannot give one.
+// window and is counted when it comes again, and an account with no
+// authenticator cannot give one.
 func TestCheckStepUp_Code(t *testing.T) {
 	key, err := totp.Generate(totp.GenerateOpts{Issuer: "LyEve", AccountName: "owner@example.com"})
 	require.NoError(t, err)
@@ -100,17 +102,28 @@ func TestCheckStepUp_Code(t *testing.T) {
 	u, _ := rg.user("user")
 
 	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, " "), core.ErrStepUpRequired)
-	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, "000000"), core.ErrStepUpRefused)
+	wrong := checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, "000000")
+	assert.ErrorIs(t, wrong, core.ErrStepUpRefused)
+	assert.NotErrorIs(t, wrong, core.ErrStepUpReplayed)
 	code, err := totp.GenerateCode(key.Secret(), time.Now())
 	require.NoError(t, err)
 	assert.NoError(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code))
-	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code), core.ErrStepUpRefused, "a replayed code")
+	replayed := checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code)
+	assert.ErrorIs(t, replayed, core.ErrStepUpReplayed)
+	assert.ErrorIs(t, replayed, core.ErrStepUpRefused, "a caller that knows only a refusal still reads one")
+	// The wrong code and the used one spent two of the five attempts.
+	for i := range 3 {
+		assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code), core.ErrStepUpReplayed, "used code %d", i)
+	}
+	assert.ErrorIs(t, checker.CheckStepUp(stepUpRequest(u), core.StepUpCode, code), core.ErrStepUpLocked, "a used code is counted")
 
 	for name, store := range map[string]security.MFAStore{"none enrolled": &fakeMFAStore{}, "passkey only": &passkeyOnlyStore{}} {
 		host := &stepUpHost{}
 		rg := newTokenRig(t, WithScalingHost(host), WithMFAStore(store))
 		u, _ := rg.user("user")
-		assert.ErrorIs(t, host.wired(t).CheckStepUp(stepUpRequest(u), core.StepUpCode, "123456"), core.ErrStepUpUnavailable, name)
+		err := host.wired(t).CheckStepUp(stepUpRequest(u), core.StepUpCode, "123456")
+		assert.ErrorIs(t, err, core.ErrStepUpUnavailable, name)
+		assert.Equal(t, name == "passkey only", errors.Is(err, core.ErrStepUpPasskeyOnly), name)
 	}
 }
 
@@ -234,4 +247,16 @@ func TestCheckStepUp_TenantOverrideThroughTheRouter(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, post("wrong").Code, "attempt %d", i)
 	}
 	assert.Equal(t, http.StatusTooManyRequests, post(tokenTestPassword).Code, "the super admin's own lockout")
+}
+
+// The plugin that asked answers 503 without the cause, so the read logs it.
+func TestCheckStepUp_AFailedAccountReadIsLogged(t *testing.T) {
+	h := &AuthHandler{users: lostAccounts{err: errors.New(storeFailureDriverText)}}
+	req := stepUpRequest(&domain.User{ID: uuid.New(), Roles: []string{"user"}})
+	req = req.WithContext(withRequestID(req.Context(), "rid-step-up"))
+
+	buf := storeFailureLog(t)
+	_, err := h.stepUpAccount(req)
+	require.ErrorIs(t, err, core.ErrServiceUnavailable)
+	assertOneStoreFailureLine(t, buf, "rid-step-up")
 }

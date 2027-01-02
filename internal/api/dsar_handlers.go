@@ -225,15 +225,29 @@ func (h *DSARHandler) Export(w http.ResponseWriter, r *http.Request) {
 // names each eraser that failed or never ran, and the account is among them:
 // the erasure signs the subject out and locks the account first, and
 // anonymizes it only once every other eraser has succeeded. Repeating the
-// request runs every eraser again and finishes the erasure. Complete is also
-// false when another account holds one of the subject's addresses: rows under
-// it are kept, because they cannot be told apart from that account's data.
+// request runs every eraser again and finishes the erasure. When a legal hold
+// covers another account that holds one of the subject's addresses, rows under
+// it are kept and the account is left the same way, and the repeat finishes
+// once that hold has ended. AwaitsHold says that this is all the erasure waits
+// for. It stays false when an eraser failed too, because that one has a cause
+// to fix and a repeat to run now. Complete is also false when another account
+// of the same tenant holds one of the addresses: rows under it are kept,
+// because they cannot be told apart from that account's data.
+//
+// Warnings says what an eraser left for a person to check, such as rows whose
+// owner it could not read, or that an earlier request may have kept some: the
+// account is erased already, a run before this one did not finish, or no
+// account holds the address. One alone does not make Complete false, because
+// the erasure cannot tell whose rows those are, or whether that request left
+// any.
 type EraseResponse struct {
 	Identifier string   `json:"identifier"`
 	TotalRows  int64    `json:"total_rows"`
 	Complete   bool     `json:"complete"`
 	Failed     []string `json:"failed,omitempty"`
 	Errors     []string `json:"errors"`
+	Warnings   []string `json:"warnings,omitempty"`
+	AwaitsHold bool     `json:"awaits_hold,omitempty"`
 	// Holds names the active legal holds that stopped the erasure. Non-empty
 	// means nothing was erased: a zero row count on its own reads as "there
 	// was nothing to erase", which is the opposite of what happened.
@@ -283,6 +297,12 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	var refusal string
 	switch {
+	case errors.Is(err, compliance.ErrSubjectLocked):
+		// Asked first, because the error beside it can be the hold check's or
+		// the address read's, and both of those answers say that nothing was
+		// attempted.
+		status = http.StatusServiceUnavailable
+		refusal = "nothing was erased, but any account of the subject is now signed out and locked; repeat the request to finish the erasure"
 	case errors.Is(err, compliance.ErrHoldCheckUnavailable):
 		// A hold check that cannot answer is not a failed erasure, it is an
 		// unanswerable one. Refusing keeps held evidence intact and tells the
@@ -312,6 +332,7 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		"rows", result.Rows,
 		"failed", result.Failed,
 		"shared", result.Shared,
+		"warnings", len(result.Warnings),
 	)
 	if refusal != "" {
 		httpx.ErrorReq(w, r, status, refusal)
@@ -323,6 +344,7 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		TotalRows:  result.Rows,
 		Complete:   complete,
 		Holds:      result.Holds,
+		Warnings:   result.Warnings,
 	}
 	if err != nil {
 		// A partial erasure must not read as a finished one, to a caller
@@ -334,8 +356,20 @@ func (h *DSARHandler) Erase(w http.ResponseWriter, r *http.Request) {
 		resp.Errors = []string{
 			"not finished: " + strings.Join(result.Failed, ", "),
 			"the account was not erased: it is signed out and locked until every other part has erased",
-			"repeat the request to finish the erasure",
 		}
+		switch {
+		case errors.Is(err, compliance.ErrErasureAwaitsHold):
+			resp.AwaitsHold = true
+		case result.AwaitingHold > 0:
+			resp.Errors = append(resp.Errors, "repeat the request now to erase the part that failed")
+		default:
+			resp.Errors = append(resp.Errors, "repeat the request to finish the erasure")
+		}
+	}
+	if result.AwaitingHold > 0 {
+		// No address and no account is named here either.
+		resp.Errors = append(resp.Errors,
+			"some rows were kept because a legal hold covers another account's data; repeat the request once that hold has ended to finish the erasure")
 	}
 	if result.Shared > 0 {
 		// The answer names no address and no account, as the log names none:

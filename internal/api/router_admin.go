@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/lyeve-labs/lyeve-core/internal/config"
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/debug"
@@ -38,12 +36,11 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	// Built-in middleware (rate limiter, response time, etc.). The caller's
 	// address is resolved ahead of it, so the per-address limiter and the IP
 	// allowlist see the client rather than the proxy in front of the engine.
-	applyBuiltinMiddleware(r, cfg, withBodyLimits(pluginBodyOverrides(o.declaredRouteSets()), engineBodyLimits),
+	applyBuiltinMiddleware(r, cfg, withBodyLimits(pluginBodyOverrides(o.declaredRouteSets(), cfg.MaxBodyBytes), engineBodyLimits),
 		apimw.CSPNonce(), apimw.SecurityHeaders(cfg.SecureCookie),
 		apimw.StripUntrustedProxyHeaders(o.trustedProxies),
 		apimw.ClientAddress(o.trustedProxies, cfg.ConsoleKeys()...))
-	r.Use(middleware.Recoverer)
-	r.Use(reportPanics)
+	r.Use(recoverPanics)
 	r.Use(apimw.AllowedHosts(cfg.AllowedHosts))
 	r.Use(apimw.HTTPSRedirect(cfg.SecureCookie))
 	// Content-Type enforcement: rejects mutation requests (POST/PUT/PATCH)
@@ -76,6 +73,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		r.Use(mw)
 	}
 	r.Use(refuseMemberTokens)
+	r.Use(carryOrganizations(o.organizations))
 	r.Use(jwtAuth(cfg.JWTSecrets, cfg.SecureCookie))
 	// Admin tokens. Read right after the session, so a token request carries
 	// its owner's claims before any key, tenant or plugin middleware looks.
@@ -122,8 +120,9 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	}
 	// Request capture: records full request/response for debugging when a
 	// CaptureSink is wired. Positioned after CORS so redirects aren't captured.
-	// The bodies of a route that declared them sensitive stay out of it.
-	r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, sensitiveRoutes(finder, o.declaredRouteSets()), o.capturePolicy))
+	// The bodies of a route that declared them sensitive stay out of it, and so
+	// do those of a request that matches no route or gets a debug report.
+	r.Use(apimw.RequestCaptureWithPolicy(o.requestCapture, orDebugReport(cfg.DebugTracer, captureWithholds(finder, o.declaredRouteSets())), o.capturePolicy, crossTenantCall(cfg.MultiTenant, o.tenantSlugs, finder, o.declaredRouteSets())))
 	// Tenant isolation, ahead of the plugin middleware in o.extra.
 	//
 	// Every tenant-aware plugin middleware reads the tenant with
@@ -151,7 +150,8 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	}
 	// A session the engine has ended reaches the plugin middleware with no
 	// caller, and gets its claims back before the routes judge it.
-	hideEnded, restoreEnded := hideEndedSession(tokenVersionGetter(db.NewUserStore(pool)))
+	sessionVersion := tokenVersionGetter(newSessionVersions(db.NewUserStore(pool), pool))
+	hideEnded, restoreEnded := hideEndedSession(sessionVersion)
 	r.Use(hideEnded)
 	// Caller-supplied extra middleware.
 	for _, mw := range o.extra {
@@ -162,13 +162,13 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 	// extra middleware and before the routes, the position that interface
 	// documents.
 	if o.idempotency != nil {
-		r.Use(o.idempotency)
+		r.Use(markSensitive(o.idempotency, orDebugReport(cfg.DebugTracer, sensitiveRoutes(finder, o.declaredRouteSets()))))
 	}
 	r.Use(restoreEnded)
 
 	secureCook := cfg.SecureCookie
 	userStore := db.NewUserStore(pool)
-	sessionCurrent := tokenVersionCheck(tokenVersionGetter(userStore))
+	sessionCurrent := tokenVersionCheck(sessionVersion)
 	// The registry the console reads. It is whatever engine a plugin
 	// registered, and nothing when none has, in which case the schema routes
 	// are simply absent.
@@ -221,6 +221,14 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		SetTenantRolesReader(core.TenantRolesReader)
 	}); ok {
 		reg.SetTenantRolesReader(authHandler)
+	}
+	// A plugin that serves a built site's member routes signs people in
+	// through this handler, so both doors share the lockouts, the second
+	// factor and the refresh tokens.
+	if reg, ok := o.scalingHost.(interface {
+		SetMemberSessions(core.MemberSessions)
+	}); ok {
+		reg.SetMemberSessions(&memberSessions{h: authHandler, accounts: userStore})
 	}
 	// The document describes what this router mounts, so it is built from the
 	// same values the mounts are.
@@ -354,7 +362,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		// Authentication still applies. Mirrors the API router.
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Get("/health", healthHandlerFn(pool))
 			r.Get("/ready", readyHandlerFn(pool, schemaCount(adminSchemas), adminSchemaPresent))
 		})
@@ -362,7 +370,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 		// Authenticated routes
 		r.Group(func(r chi.Router) {
 			r.Use(requireAuth)
-			r.Use(tokenVersionCheck(tokenVersionGetter(userStore)))
+			r.Use(tokenVersionCheck(sessionVersion))
 			r.Use(apimw.CSRFCheck)
 			r.Use(withEngineBodyLimits(apimw.ContentLengthLimit(cfg.MaxJSONBodyBytes)))
 			// API key scope enforcement: gates X-API-Key requests by their
@@ -463,7 +471,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// Plugin configuration JSON Schema for auto-generated admin forms.
 			// Returns 404 when the plugin is not active or has no config schema.
 			r.With(requireRole("admin", "super_admin")).Get("/plugins/{name}/schema", pluginSchemaHandler(o.pluginSchema))
-			r.With(requireRole("super_admin")).Get("/config", configProvenanceHandler())
+			r.With(requireRole("super_admin")).Get("/config", configProvenanceHandler(o.pluginSchema))
 			// Every route an API key can be scoped to, for the key form. An
 			// admin manages keys too, and the OpenAPI spec already lists these
 			// routes to one.
@@ -472,7 +480,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 			// protections are enforcing, which are compiled and off, and
 			// what turns each one on.
 			r.With(requireRole("super_admin")).Get("/security/controls", securityControlsHandler(o.securityControls))
-			r.With(requireRole("super_admin")).Put("/config", configSaveHandler(pluginConfigStore, o.pluginReloader, o.scalingHost))
+			r.With(requireRole("super_admin")).Put("/config", configSaveHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
 			r.With(requireRole("admin", "super_admin")).Get("/plugins/{name}/config", pluginConfigHandler(pluginConfigStore))
 			r.With(requireRole("super_admin")).Put("/plugins/{name}/config", pluginConfigSaveHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
 			r.With(requireRole("super_admin")).Post("/plugins/{name}/config/reset", pluginConfigResetHandler(pluginConfigStore, o.pluginSchema, o.pluginReloader, o.scalingHost))
@@ -544,9 +552,7 @@ func NewAdminRouter(pool db.DB, cfg *config.Config, opts ...RouterOption) (http.
 				var input struct {
 					GOGC *int `json:"gogc"`
 				}
-				dec := json.NewDecoder(r.Body)
-				dec.DisallowUnknownFields()
-				if err := dec.Decode(&input); err != nil {
+				if _, err := httpx.DecodeJSON(r, &input); err != nil {
 					respond(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 					return
 				}

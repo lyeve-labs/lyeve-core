@@ -146,6 +146,12 @@ type TenantAccountStore interface {
 	// TenantLocalEmail. When a concurrent first sign-in inserted the same
 	// tenant and address first, the insert fails on the unique index and the
 	// winner is returned with created false. Any other failure is an error.
+	//
+	// The insert opens a transaction of its own on ctx's tenant connection
+	// unless ctx carries a serialized write, which it joins. Do not call it
+	// while a transaction the plugin began on that connection is open: MySQL
+	// and SQL Server refuse the second one, and on PostgreSQL its end also
+	// ends the plugin's.
 	CreateTenantAccount(ctx context.Context, in NewTenantAccount) (acct *TenantAccount, created bool, err error)
 	// StampProviderSeen sets provider_seen_at to now on the account id in
 	// tenantID. A door calls it at every successful sign-in through its

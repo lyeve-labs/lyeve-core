@@ -4,10 +4,7 @@ package db_test
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
@@ -40,8 +37,8 @@ func TestTenantIsolation_CrossTenantReads(t *testing.T) {
 			ctx := context.Background()
 
 			// Slugs with underscores exercise the safeSlugRe boundary.
-			slugA := fmt.Sprintf("tz_a_%d", time.Now().UnixNano()%10000)
-			slugB := fmt.Sprintf("tz_b_%d", time.Now().UnixNano()%10000)
+			slugA := testdb.Tenant("tz_a")
+			slugB := testdb.Tenant("tz_b")
 
 			for _, s := range []string{slugA, slugB} {
 				createTenant(t, ctx, pool, s)
@@ -51,10 +48,10 @@ func TestTenantIsolation_CrossTenantReads(t *testing.T) {
 				dropTenant(t, pool, slugB)
 			})
 
-			ctxA, connA := acquireTenant(t, ctx, pool, slugA)
-			defer connA.Close()
-			ctxB, connB := acquireTenant(t, ctx, pool, slugB)
-			defer connB.Close()
+			ctxA, releaseA := acquireTenant(t, ctx, pool, slugA)
+			defer releaseA()
+			ctxB, releaseB := acquireTenant(t, ctx, pool, slugB)
+			defer releaseB()
 
 			_, err := pool.Exec(ctxA, "INSERT INTO items (label) VALUES ($1)", "alpha")
 			if err != nil {
@@ -72,11 +69,11 @@ func TestTenantIsolation_CrossTenantReads(t *testing.T) {
 			assertSees(t, pool, ctxB, "alpha", false)
 
 			// Empty tenant: a newly created tenant with no rows.
-			slugEmpty := fmt.Sprintf("tz_e_%d", time.Now().UnixNano()%10000)
+			slugEmpty := testdb.Tenant("tz_e")
 			createTenant(t, ctx, pool, slugEmpty)
 			t.Cleanup(func() { dropTenant(t, pool, slugEmpty) })
-			ctxE, connE := acquireTenant(t, ctx, pool, slugEmpty)
-			defer connE.Close()
+			ctxE, releaseE := acquireTenant(t, ctx, pool, slugEmpty)
+			defer releaseE()
 			assertSees(t, pool, ctxE, "alpha", false)
 
 			// Deleted tenant: drop tenant B, verify A is unaffected.
@@ -115,7 +112,7 @@ func createTenant(t *testing.T, ctx context.Context, pool db.DB, slug string) {
 		}
 	case "mssql":
 		dbName := "tenant_" + slug
-		_, err := pool.Exec(ctx, "CREATE DATABASE ["+dbName+"]")
+		err := testdb.CreateDatabase(ctx, pool, dbName)
 		if err != nil {
 			t.Fatalf("create db %s: %v", dbName, err)
 		}
@@ -143,33 +140,29 @@ func dropTenant(t *testing.T, pool db.DB, slug string) {
 	}
 }
 
-func acquireTenant(t *testing.T, ctx context.Context, pool db.DB, slug string) (context.Context, *sql.Conn) {
+// acquireTenant returns a context that holds a connection scoped to slug, and
+// the func that ends it.
+func acquireTenant(t *testing.T, ctx context.Context, pool db.DB, slug string) (context.Context, func()) {
 	t.Helper()
+	tenant := func(context.Context) string { return slug }
+	var tenancy db.Tenancy
+	switch pool.Engine() {
+	case "postgres":
+		tenancy = db.NewPostgresSchemaTenancy(tenant)
+	case "mysql":
+		tenancy = db.NewMySQLDatabaseTenancy(tenant, db.DatabaseNameOf(pool))
+	case "mssql":
+		tenancy = db.NewMSSQLDatabaseTenancy(tenant, db.DatabaseNameOf(pool))
+	}
 	conn, err := pool.Conn(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn: %v", err)
 	}
-	switch pool.Engine() {
-	case "postgres":
-		tc := db.NewPostgresSchemaTenancy(func(context.Context) string { return slug })
-		if err := tc.Apply(ctx, conn); err != nil {
-			conn.Close()
-			t.Fatalf("pg apply: %v", err)
-		}
-	case "mysql":
-		tc := db.NewMySQLDatabaseTenancy(func(context.Context) string { return slug }, "lyeve_test")
-		if err := tc.Apply(ctx, conn); err != nil {
-			conn.Close()
-			t.Fatalf("mysql apply: %v", err)
-		}
-	case "mssql":
-		tc := db.NewMSSQLDatabaseTenancy(func(context.Context) string { return slug }, "master")
-		if err := tc.Apply(ctx, conn); err != nil {
-			conn.Close()
-			t.Fatalf("mssql apply: %v", err)
-		}
+	if err := tenancy.Apply(ctx, conn); err != nil {
+		conn.Close()
+		t.Fatalf("%s apply: %v", pool.Engine(), err)
 	}
-	return db.WithTenantConn(ctx, conn), conn
+	return db.HoldTenantConn(ctx, pool.SQLDB(), tenancy, slug, conn)
 }
 
 func assertSees(t *testing.T, pool db.DB, ctx context.Context, label string, want bool) {

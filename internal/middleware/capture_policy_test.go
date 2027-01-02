@@ -37,7 +37,7 @@ var _ core.CapturePolicy = (*recordingPolicy)(nil)
 func servePolicy(t *testing.T, policy core.CapturePolicy, tenant, method, target string) *testSink {
 	t.Helper()
 	sink := &testSink{}
-	h := middleware.RequestCaptureWithPolicy(sink, nil, policy)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := middleware.RequestCaptureWithPolicy(sink, nil, policy, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if slot := core.TenantSlotFrom(r.Context()); slot != nil {
 			slot.Set(tenant)
 		}
@@ -94,12 +94,41 @@ func TestRequestCaptureWithPolicy_RetentionComesFromThePolicy(t *testing.T) {
 	}
 }
 
+// A request about another tenant is filed under none, and the sink still
+// learns which tenant the policy answered for.
+func TestRequestCaptureWithPolicy_NamesTheTenantTheRequestRanIn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		crossTenant bool
+		filedUnder  string
+	}{
+		{"about its own tenant", false, "acme"},
+		{"about another tenant", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &testSink{}
+			about := func(*http.Request, string) bool { return tc.crossTenant }
+			h := middleware.RequestCaptureWithPolicy(sink, nil, keepAll{}, about)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				core.TenantSlotFrom(r.Context()).Set("acme")
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+			ctx, _ := core.WithTenantSlot(req.Context())
+			h.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+
+			entry := sink.Last()
+			require.NotNil(t, entry)
+			assert.Equal(t, tc.filedUnder, entry.TenantID)
+			assert.Equal(t, "acme", entry.RequestTenantID)
+		})
+	}
+}
+
 // A policy decides what is kept, never what is withheld: a credential body
 // stays out of a capture the policy asked to keep for a month.
 func TestRequestCaptureWithPolicy_CannotReleaseWithheldBodies(t *testing.T) {
 	sink := &testSink{}
 	policy := &recordingPolicy{capture: true, ttl: 30 * 24 * time.Hour}
-	h := middleware.RequestCaptureWithPolicy(sink, nil, policy)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := middleware.RequestCaptureWithPolicy(sink, nil, policy, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"token":"shown-once"}`))
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/admin/auth/login", nil))
@@ -116,7 +145,7 @@ func TestRequestCaptureWithPolicy_NilPolicyAddsNoAllocation(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	sink := &countingSink{}
 	measure := func(policy core.CapturePolicy) float64 {
-		h := middleware.RequestCaptureWithPolicy(sink, nil, policy)(next)
+		h := middleware.RequestCaptureWithPolicy(sink, nil, policy, nil)(next)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/posts", nil)
 		w := httptest.NewRecorder()
 		return testing.AllocsPerRun(200, func() { h.ServeHTTP(w, req) })

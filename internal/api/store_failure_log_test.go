@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -139,4 +140,94 @@ func TestContentHandler_ListRevisions_StoreFailureLogsOnceWithItsRequestID(t *te
 			rr.Body.String())
 		assertOneStoreFailureLine(t, buf, "rid-revisions")
 	})
+}
+
+// A route that names its own tenant reads it before the tenant is resolved,
+// so a failed read there is answered ahead of every handler.
+func TestRouteTenantsFirst_StoreFailureLogsOnceWithItsRequestID(t *testing.T) {
+	sub := chi.NewRouter()
+	sub.Get("/hooks/{id}", func(http.ResponseWriter, *http.Request) {})
+	root := chi.NewRouter()
+	root.Mount("/api/public", routeTenantsFirst(sub, "/api/public", map[string]func(*http.Request) (string, error){
+		"GET /api/public/hooks/{id}": func(*http.Request) (string, error) {
+			return "", errors.New(storeFailureDriverText)
+		},
+	})(sub))
+
+	buf := storeFailureLog(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/public/hooks/7", nil)
+	req = req.WithContext(withRequestID(core.WithTenantID(req.Context(), "acme"), "rid-route-tenant"))
+	rec := httptest.NewRecorder()
+	root.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"error":"The request could not be served, try again shortly.","code":"service_unavailable","request_id":"rid-route-tenant"}`, rec.Body.String())
+	assertOneStoreFailureLine(t, buf, "rid-route-tenant")
+}
+
+// Every content route answers a failed store call through storeError.
+func TestStoreError_LogsOnceWithItsRequestID(t *testing.T) {
+	answer := func(err error) (*httptest.ResponseRecorder, *bytes.Buffer) {
+		buf := storeFailureLog(t)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/content/notes", nil)
+		r = r.WithContext(withRequestID(core.WithTenantID(r.Context(), "acme"), "rid-content"))
+		rr := httptest.NewRecorder()
+		storeError(rr, r, err, "failed to create content")
+		return rr, buf
+	}
+
+	rr, buf := answer(errors.New(storeFailureDriverText))
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code)
+	assert.JSONEq(t, `{"error":"failed to create content","code":"service_unavailable","request_id":"rid-content"}`, rr.Body.String())
+	assertOneStoreFailureLine(t, buf, "rid-content")
+
+	rr, buf = answer(domain.ErrConflict)
+	require.Equal(t, http.StatusConflict, rr.Code)
+	assert.Empty(t, linesFor(t, buf, "rid-content"), "a 4xx is the caller's outcome")
+}
+
+// unsavedRevisions is a revision store that cannot keep the row a write
+// replaces.
+type unsavedRevisions struct{ memRevisions }
+
+func (*unsavedRevisions) SaveRecordRevision(context.Context, string, uuid.UUID, map[string]any, *uuid.UUID) error {
+	return errors.New(storeFailureDriverText)
+}
+
+// A content request asks plugins for a row's history, its language and its
+// rules, and each keeps tables of its own.
+func TestContentHandler_PluginFailuresAreFiledUnderNoTenant(t *testing.T) {
+	failed := errors.New(storeFailureDriverText)
+	item := func() *domain.Content {
+		return &domain.Content{ID: uuid.New(), SchemaName: "notes", Data: map[string]any{"title": "First"}}
+	}
+	for name, run := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"snapshot": func(_ http.ResponseWriter, r *http.Request) {
+			h := &ContentHandler{revisions: &revisionProvider{s: &unsavedRevisions{}}}
+			h.snapshot(r, "notes", uuid.New(), nil)
+		},
+		"localizer": func(w http.ResponseWriter, r *http.Request) {
+			(&ContentHandler{}).localize(w, r, &recordingLocalizer{fail: failed}, "fr", item())
+		},
+		"page localizer": func(w http.ResponseWriter, r *http.Request) {
+			loc := &batchLocalizer{recordingLocalizer: recordingLocalizer{fail: failed}}
+			(&ContentHandler{}).localizeAll(w, r, loc, "fr", "notes", []*domain.Content{item()})
+		},
+		"delivery localizer": func(w http.ResponseWriter, r *http.Request) {
+			(&ContentHandler{}).deliveryLocalize(w, r, &deliveryLocalizer{fail: failed}, "fr", &core.Schema{Name: "notes"}, nil, []*domain.Content{item()})
+		},
+		"rules": func(w http.ResponseWriter, r *http.Request) { rulesUnavailable(w, r, failed) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := storeFailureLog(t)
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/content/notes", nil)
+			r = r.WithContext(withRequestID(core.WithTenantID(r.Context(), "acme"), "rid-plugin"))
+			run(httptest.NewRecorder(), r)
+			lines := linesFor(t, buf, "rid-plugin")
+			require.Len(t, lines, 1)
+			assert.Contains(t, lines[0]["err"], storeFailureDriverText)
+			assert.Equal(t, "acme", lines[0]["tenant"])
+			assert.NotContains(t, lines[0], "tenant_id")
+		})
+	}
 }

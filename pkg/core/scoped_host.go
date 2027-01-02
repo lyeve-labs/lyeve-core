@@ -34,6 +34,9 @@ type ScopedHost struct {
 	caps  Capability
 	name  string
 
+	// settings answers Config and Secret when TrackStart installed it.
+	settings StartSettings
+
 	mu     sync.Mutex
 	warned map[string]bool
 }
@@ -44,6 +47,36 @@ type ScopedHost struct {
 // for a plugin that declared nothing.
 func NewScopedHost(inner Host, name string, caps Capability) *ScopedHost {
 	return &ScopedHost{inner: inner, name: name, caps: caps}
+}
+
+// StartSettings is the configuration and the credentials a host answers one
+// plugin with.
+type StartSettings interface {
+	Config() Config
+	Secret(key string) (string, bool)
+}
+
+// StartTracker is implemented by a host that tells the settings a plugin reads
+// while it starts from the ones it reads later. The configuration page says of
+// the first that a save applies at the next restart.
+type StartTracker interface {
+	// TrackStart returns the settings one plugin reads for its whole life, and
+	// a function to call when its Start has returned. reloads says that a save
+	// may reach every setting read so far, and a caller that learns it later
+	// calls the function again.
+	TrackStart() (settings StartSettings, started func(reloads bool))
+}
+
+// TrackStart has the inner host count what the plugin reads as read at start
+// until the returned function is called. Call it before Start. On a host that
+// does not tell the two apart it changes nothing.
+func (h *ScopedHost) TrackStart() (started func(reloads bool)) {
+	t, ok := h.inner.(StartTracker)
+	if !ok {
+		return func(bool) {}
+	}
+	h.settings, started = t.TrackStart()
+	return started
 }
 
 func (h *ScopedHost) has(need Capability) bool {
@@ -250,6 +283,8 @@ func capName(c Capability) string {
 		return "CapTenantRoles"
 	case CapPasskeyRevoke:
 		return "CapPasskeyRevoke"
+	case CapMemberSession:
+		return "CapMemberSession"
 	default:
 		return fmt.Sprintf("Capability(%d)", uint32(c))
 	}
@@ -302,10 +337,15 @@ func (h *ScopedHost) MigrationDB() *sql.DB {
 // With CapSchema it is the host's engine itself, nil while no plugin has
 // registered one, which every caller tests for. Without it the plugin always
 // gets the refusing engine, which answers ErrNoSchemaEngine to a read while
-// there is none.
+// there is none. The refusing engine is a SchemaRenames when the host's engine
+// is one at the time of the call.
 func (h *ScopedHost) Schema() SchemaEngine {
 	if !h.has(CapSchema) {
-		return &scopedSchemaEngine{host: h.inner}
+		scoped := scopedSchemaEngine{host: h.inner}
+		if _, ok := h.inner.Schema().(SchemaRenames); ok {
+			return &scopedSchemaRenames{scoped}
+		}
+		return &scoped
 	}
 	return h.inner.Schema()
 }
@@ -476,7 +516,12 @@ var (
 // Config returns the host configuration. Without CapConfigSecret,
 // secret keys return empty strings. All other keys pass through.
 func (h *ScopedHost) Config() Config {
-	inner := h.inner.Config()
+	var inner Config
+	if h.settings != nil {
+		inner = h.settings.Config()
+	} else {
+		inner = h.inner.Config()
+	}
 	if h.has(CapConfigSecret) {
 		return inner
 	}
@@ -662,6 +707,35 @@ func (h *ScopedHost) CheckStepUp(r *http.Request, factor, answer string) error {
 		return c.CheckStepUp(r, factor, answer)
 	}
 	return fmt.Errorf("step-up checks are not available on this host: %w", ErrServiceUnavailable)
+}
+
+// MemberSessions forwards to inner if it implements MemberSessionsProvider.
+// Denied without CapMemberSession, because it signs in any member of the
+// tenant and sets their passwords.
+func (h *ScopedHost) MemberSessions() (MemberSessions, error) {
+	if !h.has(CapMemberSession) {
+		h.warnDenied("MemberSessions", "", CapMemberSession)
+		return nil, ErrCapDenied
+	}
+	if p, ok := h.inner.(MemberSessionsProvider); ok {
+		return p.MemberSessions()
+	}
+	return nil, fmt.Errorf("member sessions are not available on this host: %w", ErrServiceUnavailable)
+}
+
+// OrganizationSource forwards to inner if it implements
+// OrganizationSourceProvider. Nil without CapMemberSession, because Join gives
+// an account the rows of an organization. Nil too, with no log line, when no
+// plugin stores organizations.
+func (h *ScopedHost) OrganizationSource() OrganizationSource {
+	if !h.has(CapMemberSession) {
+		h.warnDenied("OrganizationSource", "", CapMemberSession)
+		return nil
+	}
+	if p, ok := h.inner.(OrganizationSourceProvider); ok {
+		return p.OrganizationSource()
+	}
+	return nil
 }
 
 // RevokePasskeys forwards to inner if it implements PasskeyRevoker. Denied
@@ -1144,6 +1218,8 @@ var (
 	_ SchemaEngineRegistrar            = (*ScopedHost)(nil)
 	_ EmailSenderRegistrar             = (*ScopedHost)(nil)
 	_ StepUpChecker                    = (*ScopedHost)(nil)
+	_ MemberSessionsProvider           = (*ScopedHost)(nil)
+	_ OrganizationSourceProvider       = (*ScopedHost)(nil)
 	_ StorageSetter                    = (*ScopedHost)(nil)
 	_ UserProvisionerSetter            = (*ScopedHost)(nil)
 	_ MetricsGathererProvider          = (*ScopedHost)(nil)
@@ -1153,6 +1229,7 @@ var (
 	_ EngineRateLimitsProvider         = (*ScopedHost)(nil)
 	_ APIRoutesProvider                = (*ScopedHost)(nil)
 	_ PasswordPolicyValidator          = (*ScopedHost)(nil)
+	_ TokenVerifier                    = (*ScopedHost)(nil)
 )
 
 // APIRoutes forwards to inner if it implements APIRoutesProvider. Nil
@@ -1176,6 +1253,17 @@ func (h *ScopedHost) ValidatePassword(password string) error {
 		return p.ValidatePassword(password)
 	}
 	return ErrHostRoleUnsupported
+}
+
+// VerifyToken forwards to inner if it implements TokenVerifier. It needs no
+// capability: the answer holds the claims of a token the plugin already has,
+// and never the secret that signs one. A host without the role answers
+// ErrHostRoleUnsupported.
+func (h *ScopedHost) VerifyToken(token string) (*AuthClaims, error) {
+	if v, ok := h.inner.(TokenVerifier); ok {
+		return v.VerifyToken(token)
+	}
+	return nil, ErrHostRoleUnsupported
 }
 
 // GoroutineTunables forwards to inner if it implements
@@ -1276,6 +1364,9 @@ func (h *ScopedHost) Secret(key string) (string, bool) {
 		h.warnDenied("Secret", key, CapSessionKey)
 		return "", false
 	}
+	if h.settings != nil {
+		return h.settings.Secret(key)
+	}
 	if p, ok := h.inner.(SecretsProvider); ok {
 		return p.Secret(key)
 	}
@@ -1348,6 +1439,17 @@ var SecretKeys = map[string]bool{
 	"license_key":          true,
 	"license_cache_dir":    true,
 	"rate_limit_redis_url": true,
+	"realtime_redis_url":   true,
+	// A collector's headers carry its bearer token or API key.
+	"otel_exporter_otlp_headers":         true,
+	"otel_exporter_otlp_metrics_headers": true,
+	"otel_exporter_otlp_traces_headers":  true,
+	"otel_exporter_otlp_logs_headers":    true,
+	// A proxy address can hold a user name and a password.
+	"http_proxy":    true,
+	"https_proxy":   true,
+	"pgpassword":    true,
+	"pgsslpassword": true,
 	// Still verifies console signatures during a rotation, so it is as secret
 	// as the current key. The _key suffix rule does not reach it.
 	"admin_console_key_previous": true,
@@ -1554,6 +1656,27 @@ func (s *scopedSchemaEngine) ValidateContent(ctx context.Context, schemaName str
 		return nil, err
 	}
 	return e.ValidateContent(ctx, schemaName, data)
+}
+
+// scopedSchemaRenames is the refusing engine over an engine that can say which
+// types were renamed. It is a type of its own so that a plugin asserting
+// SchemaRenames learns whether the engine answers at all.
+type scopedSchemaRenames struct {
+	scopedSchemaEngine
+}
+
+// RenamedFrom fails when the engine it finds now cannot answer, because an
+// empty list would say that nothing was renamed.
+func (s *scopedSchemaRenames) RenamedFrom(ctx context.Context, origin string) ([]RenamedType, error) {
+	e, err := s.engine()
+	if err != nil {
+		return nil, err
+	}
+	r, ok := e.(SchemaRenames)
+	if !ok {
+		return nil, fmt.Errorf("%w, or it does not record renames", ErrNoSchemaEngine)
+	}
+	return r.RenamedFrom(ctx, origin)
 }
 
 // Denied stubs

@@ -31,9 +31,11 @@ type ExportScope struct {
 	// Tenants lists the tenants the export actually reached.
 	Tenants []string `json:"tenants"`
 
-	// Requested is how many tenants the sweep set out to cover, and Covered is
-	// how many it reached. They differ when a tenant could not be scoped, which
-	// makes the bundle incomplete.
+	// Requested is how many tenants the export had to cover: the ones it was
+	// asked for and each other one the subject has an account in or is a
+	// member of. Covered is how many it reached. They differ when a tenant
+	// could not be scoped or was not asked for, which makes the bundle
+	// incomplete.
 	Requested int `json:"tenants_requested"`
 	Covered   int `json:"tenants_covered"`
 }
@@ -251,8 +253,11 @@ feed:
 		}
 	}
 
-	// Incomplete covers both ways a bundle can be short: an exporter failed, or
-	// a tenant was never reached.
+	noteUnreadTenants(ctx, result, tenants)
+	result.Errors = append(result.Errors, exportGaps(ctx)...)
+
+	// Incomplete covers both ways a bundle can be short: some data was not
+	// read, or a tenant was never reached.
 	//
 	// The coverage half adds nothing while every skip above also records an
 	// error, and no test can reach it on its own. It is kept as the
@@ -295,10 +300,11 @@ func exportTenant(ctx context.Context, identifier, tenant string, scope TenantSc
 // resolveExportAddresses returns ctx carrying the subject's addresses, read
 // from the accounts and the declared address sources as an erasure reads them.
 // An exporter that keeps rows under an address then lists what the erasure
-// would reach. A set that cannot be read is not guessed at, because a bundle
+// would reach, and what a legal hold on somebody in another tenant keeps from
+// it. A set that cannot be read is not guessed at, because a bundle
 // built on part of it would leave out rows and still read as complete.
 func resolveExportAddresses(ctx context.Context, identifier string) (context.Context, error) {
-	resolved, err := ResolveSubjectAddresses(ctx, identifier, globalEraserRegistry.Erasers())
+	resolved, err := resolveSubjectAddresses(ctx, identifier, globalEraserRegistry.Erasers(), false)
 	if err != nil {
 		slog.ErrorContext(ctx, "subject_addresses_unresolved",
 			"subject_ref", subjectRef(identifier),

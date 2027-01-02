@@ -18,11 +18,12 @@ type PluginStatusProvider interface {
 	Status() plugin.PluginStatusReport
 }
 
-// PluginSchemaProvider is anything that can produce a JSON Schema for a
-// named plugin's configuration. The runtime passes its activator. Tests can
-// pass a stub.
+// PluginSchemaProvider is anything that can produce the JSON Schema of a
+// named plugin's configuration, and of every running or failed plugin's. The
+// runtime passes its activator. Tests can pass a stub.
 type PluginSchemaProvider interface {
 	PluginSchema(name string) map[string]any
+	PluginSchemas() []map[string]any
 }
 
 // PluginConfigReloader asks active plugins to rebuild configuration-derived
@@ -56,8 +57,16 @@ func pluginsStatusHandler(provider PluginStatusProvider) http.HandlerFunc {
 // It leaves out what belongs to the install rather than the tenant: the
 // license's entitled list and the set the environment requests.
 type tenantPluginStatusReport struct {
-	Compiled []string              `json:"compiled"`
-	Plugins  []plugin.PluginStatus `json:"plugins"`
+	Compiled []string             `json:"compiled"`
+	Plugins  []tenantPluginStatus `json:"plugins"`
+}
+
+// tenantPluginStatus is one row of that report. Its own Requested hides the
+// embedded one and is never set, so the row carries no such field. A false
+// there would say that a running plugin was not requested.
+type tenantPluginStatus struct {
+	plugin.PluginStatus
+	Requested *bool `json:"requested,omitempty"`
 }
 
 // tenantAdminPluginStatus narrows the report for a tenant admin. Each row
@@ -65,12 +74,11 @@ type tenantPluginStatusReport struct {
 // start error, which can carry driver text and a host address. A row keeps
 // its phase, its reason and its link, which say why a screen is missing.
 func tenantAdminPluginStatus(report plugin.PluginStatusReport) tenantPluginStatusReport {
-	rows := make([]plugin.PluginStatus, len(report.Plugins))
+	rows := make([]tenantPluginStatus, len(report.Plugins))
 	for i, s := range report.Plugins {
-		s.Requested = false
 		s.Version = ""
 		s.LastError = ""
-		rows[i] = s
+		rows[i] = tenantPluginStatus{PluginStatus: s}
 	}
 	return tenantPluginStatusReport{Compiled: report.Compiled, Plugins: rows}
 }

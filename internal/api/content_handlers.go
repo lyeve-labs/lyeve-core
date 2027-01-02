@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -78,9 +77,10 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	h.draftResponse(w, r, schemaName)
 
+	related := h.relatedGate(r, schemaName)
 	items, err := h.store.ListPage(r.Context(), schemaName, db.ListQuery{
 		Limit: limit, Offset: offset, Filters: filters, Ranges: ranges, Conditions: conds, Sort: sort,
-		PathGate: h.pathGate(w, r), Rows: reach,
+		PathGate: h.pathGate(w, r, related), Rows: reach,
 	})
 	if err != nil {
 		storeError(w, r, err, "failed to list content")
@@ -88,7 +88,7 @@ func (h *ContentHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?populate=author,tags&depth=2: resolve related records inline
-	if !h.populate(w, r, items, hidden) {
+	if !h.populate(w, r, items, hidden, related) {
 		return
 	}
 
@@ -149,7 +149,7 @@ func (h *ContentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.populate(w, r, []*domain.Content{item}, hidden) {
+	if !h.populate(w, r, []*domain.Content{item}, hidden, h.relatedGate(r, schemaName)) {
 		return
 	}
 
@@ -190,13 +190,16 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
+	if refuseNoData(w, r, input.Data) {
+		return
+	}
 	if err := coerceNumbers(sc, input.Data); err != nil {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
-	owner, ok := h.ownerFor(w, r, sc, reach)
-	if !ok || refuseOwner(w, r, sc, input.Data) {
+	creator, ok := h.creatorOf(w, r, sc, reach)
+	if !ok || refuseStamps(w, r, sc, input.Data) {
 		return
 	}
 	data, ok := draftForMember(w, r, sc, input.Data)
@@ -216,7 +219,7 @@ func (h *ContentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, input.Data))
+	stored, ok := h.asWriter(w, r, creator, linkTargets(sc, input.Data))
 	if !ok {
 		return
 	}
@@ -269,6 +272,9 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		storeError(w, r, scErr, "failed to load content type for validation")
 		return
 	}
+	if refuseNoData(w, r, input.Data) {
+		return
+	}
 	sent := input.Data
 	input.Data = withoutStatus(sent)
 	if err := coerceNumbers(sc, input.Data); err != nil {
@@ -276,21 +282,29 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.reachedRow(r, schemaName, id, reach)
+	// A status in the body is compared with the entry's, and the item cache can
+	// hold the one another replica has since changed.
+	read := h.reachedRow
+	if _, named := sent[core.ContentStatusKey]; named {
+		read = h.currentRow
+	}
+	existing, err := read(r, schemaName, id, reach)
 	if err != nil {
 		storeError(w, r, err, "failed to get content for update")
 		return
 	}
 
-	// The owner and a member's status are judged after the row, so a body that
+	// The stamps and the status are judged after the row, so a body that
 	// carries one says nothing about a row the caller does not reach.
-	readable := mask(existing.Data)
-	input.Data, ok = dropOwner(w, r, sc, input.Data, readable)
-	if !ok || refuseMemberStatus(w, r, sc, sent, readable) {
+	input.Data, ok = dropStamps(w, r, sc, input.Data, mask(existing.Data))
+	if !ok {
 		return
 	}
 
 	item, existing, err := h.saveRacing(r, schemaName, id, existing, reach, func(current *domain.Content) (*domain.Content, error) {
+		if refuseStatus(w, r, sc, sent, mask(current.Data)) {
+			return nil, errAnswered
+		}
 		if !h.validatePatch(w, r, sc, input.Data, current.Data) {
 			return nil, errAnswered
 		}
@@ -301,7 +315,7 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.ErrorReq(w, r, http.StatusUnprocessableEntity, "blocked by pre-update hook")
 			return nil, errAnswered
 		}
-		stored, ok := h.asWriter(w, r, uuid.Nil, linkTargets(sc, input.Data))
+		stored, ok := h.asWriter(w, r, db.Writer{}, linkTargets(sc, input.Data))
 		if !ok {
 			return nil, errAnswered
 		}
@@ -327,6 +341,18 @@ func (h *ContentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, item)
 }
 
+// refuseNoData answers 400 when a write body holds no data object, and reports
+// whether it did. The decoder passes over a key it does not know, so fields
+// sent beside data and not in it would be lost under a success. An empty
+// object is an entry with no values, and is stored.
+func refuseNoData(w http.ResponseWriter, r *http.Request, data map[string]any) bool {
+	if data != nil {
+		return false
+	}
+	httpx.ErrorReq(w, r, http.StatusBadRequest, "the request body must carry the entry's fields in a data object")
+	return true
+}
+
 // errAnswered is what a save passed to saveRacing returns once it has
 // answered the request itself.
 var errAnswered = errors.New("content: request answered")
@@ -350,11 +376,7 @@ func (h *ContentHandler) saveRacing(r *http.Request, schemaName string, id uuid.
 	if !errors.Is(err, db.ErrContentConflict) {
 		return item, existing, err
 	}
-	if reach.All {
-		existing, err = h.store.GetCurrent(r.Context(), schemaName, id)
-	} else {
-		existing, err = h.reachedRow(r, schemaName, id, reach)
-	}
+	existing, err = h.currentRow(r, schemaName, id, reach)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -432,8 +454,8 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorReq(w, r, http.StatusBadRequest, "items must not be empty")
 		return
 	}
-	if len(body.Items) > 500 {
-		httpx.ErrorReq(w, r, http.StatusBadRequest, "bulk insert limited to 500 items per request")
+	if len(body.Items) > bulkCreateMaxItems {
+		httpx.ErrorReq(w, r, http.StatusBadRequest, fmt.Sprintf("bulk insert limited to %d items per request", bulkCreateMaxItems))
 		return
 	}
 	if scErr != nil {
@@ -442,17 +464,21 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, item := range body.Items {
+		if item == nil {
+			httpx.ErrorReq(w, r, http.StatusBadRequest, "each item must be an object holding the entry's fields")
+			return
+		}
 		if err := coerceNumbers(sc, item); err != nil {
 			httpx.ErrorReq(w, r, http.StatusBadRequest, "invalid JSON")
 			return
 		}
 	}
-	owner, ok := h.ownerFor(w, r, sc, reach)
+	creator, ok := h.creatorOf(w, r, sc, reach)
 	if !ok {
 		return
 	}
 	for _, item := range body.Items {
-		if refuseOwner(w, r, sc, item) {
+		if refuseStamps(w, r, sc, item) {
 			return
 		}
 	}
@@ -474,7 +500,7 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stored, ok := h.asWriter(w, r, owner, linkTargets(sc, body.Items...))
+	stored, ok := h.asWriter(w, r, creator, linkTargets(sc, body.Items...))
 	if !ok {
 		return
 	}
@@ -488,6 +514,7 @@ func (h *ContentHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 
 	for _, item := range results {
 		h.publishAfter(r, core.AfterCreate, schemaName, item.ID.String(), nil, item.Data)
+		h.runAfterResponse(r, schemaName, "create", item.Data)
 		item.Data = mask(item.Data)
 	}
 
@@ -542,7 +569,7 @@ func (h *ContentHandler) ListCursor(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?populate=author,tags&depth=2: resolve related records inline
-	if !h.populate(w, r, items, hidden) {
+	if !h.populate(w, r, items, hidden, h.relatedGate(r, schemaName)) {
 		return
 	}
 
@@ -881,10 +908,14 @@ func pathConditions(conds []db.ListCondition) int {
 
 // pathGate answers, for each content type a filter path reaches, whether the
 // caller may read it, the fields its mask hides there and whether its drafts
-// count, on the terms a direct read of that type gets. A type whose drafts
-// count marks the answer private, as a populated relation does.
-func (h *ContentHandler) pathGate(w http.ResponseWriter, r *http.Request) db.PathGate {
+// count, on the terms a direct read of that type gets. One that related refuses
+// is a type the caller may not read. A type whose drafts count marks
+// the answer private, as a populated relation does.
+func (h *ContentHandler) pathGate(w http.ResponseWriter, r *http.Request, related func(string) bool) db.PathGate {
 	return func(_ context.Context, schema string) (func(string) bool, bool, core.RowReach, bool, error) {
+		if !related(schema) {
+			return nil, false, core.RowReach{}, false, nil
+		}
 		reach, err := h.authorize(r, schema, "read")
 		switch {
 		case err == nil:
@@ -939,11 +970,8 @@ func queriedColumns(filters map[string]any, ranges map[string]db.ListRange, cond
 	return out
 }
 
-// storeError answers a failed store call and, when the answer is a 5xx, writes
-// the driver error to the log. The message on the wire is deliberately static,
-// so without this the whole class of engine-side content failures would reach
-// the caller as "failed to create content" and the operator as nothing at all:
-// a 503 in the access log with no line anywhere saying why.
+// storeError answers a failed store call with msg, which never holds the cause.
+// storeFailureStatus logs the cause of a 5xx.
 func storeError(w http.ResponseWriter, r *http.Request, err error, msg string) {
 	if storeRefused(w, r, err) {
 		return
@@ -960,11 +988,7 @@ func storeError(w http.ResponseWriter, r *http.Request, err error, msg string) {
 			"no schema engine is installed, so the engine cannot serve content")
 		return
 	}
-	status := httpStatus(err)
-	if status >= http.StatusInternalServerError {
-		slog.ErrorContext(r.Context(), "content: "+msg, "schema", chi.URLParam(r, "schema"), "status", status, "err", err)
-	}
-	httpx.ErrorReq(w, r, status, msg)
+	httpx.ErrorReq(w, r, storeFailureStatus(r, err), msg)
 }
 
 // storeFailureStatus is httpStatus for a handler that answers the failure
@@ -1013,6 +1037,10 @@ const (
 	contentListMaxLimit     = 200
 	contentListDefaultLimit = 25
 )
+
+// bulkCreateMaxItems bounds the entries of one bulk create. The OpenAPI
+// document reads it too.
+const bulkCreateMaxItems = 500
 
 // clampLimit enforces safe bounds on a parsed limit query parameter. A limit
 // below min is clamped to min, and one above max is clamped to max.
