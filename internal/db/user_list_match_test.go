@@ -87,6 +87,53 @@ func TestUserStore_ListMatchingFiltersByAddressAndRole(t *testing.T) {
 	})
 }
 
+// A tenant-local account stores a generated key as its email and the address a
+// person knows it by in provider_email, so the search has to read that one.
+func TestUserStore_ListMatchingFindsTenantLocalAddresses(t *testing.T) {
+	eachDialect(t, func(t *testing.T, pool db.DB) {
+		ctx := context.Background()
+		store := db.NewUserStore(pool)
+
+		local := func(tenantID, address string, roles ...string) string {
+			t.Helper()
+			u, _, err := store.CreateTenantLocal(ctx, tenantID, address, "", roles, false)
+			if err != nil {
+				t.Fatalf("CreateTenantLocal %s in %s: %v", address, tenantID, err)
+			}
+			return u.Email
+		}
+		mia := local("acme", "mia@client.test", "site_member")
+		miaAtBrand := local("brand", "mia@client.test", "editor")
+		underscore := local("acme", "m_a@client.test", "site_member")
+		accented := local("acme", "jos\u00e9@accent.test", "site_member")
+		if _, err := store.Create(ctx, "editor@client.test", "x", []string{"editor"}, "acme"); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		cases := []struct {
+			name, q, role string
+			want          []string
+		}{
+			{"the whole address", "mia@client.test", "", []string{mia, miaAtBrand}},
+			{"q ignores case", "MIA@Client.TEST", "", []string{mia, miaAtBrand}},
+			{"part of it, beside an account that keeps its address in email", "client", "", []string{mia, miaAtBrand, underscore, "editor@client.test"}},
+			{"q matches a literal underscore", "m_a", "", []string{underscore}},
+			{"q in decomposed form finds the composed address", "JOSE\u0301", "", []string{accented}},
+			{"q and role together", "mia", "site_member", []string{mia}},
+			{"the generated key is no address", "external.invalid", "", nil},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := store.ListMatching(ctx, tc.q, tc.role, 100, 0)
+				if err != nil {
+					t.Fatalf("ListMatching: %v", err)
+				}
+				assertEmails(t, got, tc.want)
+			})
+		}
+	})
+}
+
 // assertEmails compares the listed addresses with want, in any order, and
 // fails on a repeat, since a page that repeats a row also skips one.
 func assertEmails(t *testing.T, got []*domain.User, want []string) {

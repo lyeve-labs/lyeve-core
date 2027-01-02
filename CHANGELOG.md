@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The search of the user list, `q` on `GET /api/admin/users`, finds a site member and an account an identity provider created by the address the list shows for them. Before, it compared a key the engine generates for such an account, so the list showed a person the search could not find, and a super admin could not add them to an organization by address in the console.
+
 ## [0.71.0] - 2027-01-04
 
 ### Added
