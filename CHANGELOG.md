@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.71.0] - 2027-01-04
 
 ### Added
 
@@ -196,6 +196,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Through the plugin releases this engine pins: most requests answered 503 because a database call failed leave the warning `store call failed`, with the cause, the route and the request id. In many plugins it replaces an error-level line, so an alert on error lines no longer sees those failures. Alert on that warning as well.
 - Captures taken before the upgrade keep the secrets they hold until they expire. As a super admin, read the captures of `/api/admin/config-sync/export`, `/api/admin/config-sync/diff`, `/api/admin/config-sync/apply`, `/api/admin/flows/variables`, `/api/admin/flows/datasources`, `/api/admin/flows/import`, `/api/admin/flows/templates` and `/api/admin/flows/{id}/export`. Replace each secret they show, and every secret in a bundle whose passphrase they show. Then delete them with `DELETE /api/admin/request-captures/{id}`. An answer to a bundle export kept for an `Idempotency-Key` is deleted with `DELETE /api/admin/idempotency/{key}`. Where other admins could read captures, treat every bundle passphrase used before as exposed, because an expired capture leaves no trace. If a super admin read the event log, error tracking, metrics or the masking access log while capture was on, delete those captures too.
 - Through the logging, webhooks, AI, tenants, magic link and email releases this engine pins: stored data is deleted soon after the upgrade. The first hourly purge deletes INFO entries past the new default. With `WEBHOOK_DELIVERY_RETENTION_DAYS` set, the first start deletes finished retry attempts and dead letters past it. With `ai-pro`, an `ai_transcript_retention` above zero and under `1h` applies as `1h`, where it was ignored before. The magic link and email purges now run two to five minutes after each start. The backup cleanup runs only when you call `/api/admin/tenant-backup/retention/cleanup`, and its next run deletes archives past their own retention. Raise `retention_days` first on a job whose archives you want to keep.
+
 ## [0.70.1] - 2027-01-01
 
 ### Fixed
