@@ -2031,7 +2031,7 @@ body (json, newline):
         "operationId": "listUsers",
         "parameters": [
           {
-            "description": "Lists only the accounts whose email address contains this text, without regard to case. The address compared is the one the list answers as email, which for a site member or an account an identity provider created is the address they sign in with. Trimmed, and an empty value narrows nothing.",
+            "description": "Lists only the accounts whose email address contains this text, without regard to case. Trimmed, and an empty value narrows nothing.",
             "in": "query",
             "name": "q",
             "required": false,
