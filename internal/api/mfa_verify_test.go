@@ -39,4 +39,5 @@ func TestMFAVerify_StoreFailureIsUnavailable(t *testing.T) {
 	code, body = verify(&passkeyOnlyStore{})
 	assert.Equal(t, http.StatusUnauthorized, code, body)
 	assert.Contains(t, body, string(i18n.CodeMFANotConfigured))
+	assert.Contains(t, body, "finish signing in with the passkey", "the account is told which factor it does have")
 }
