@@ -198,7 +198,7 @@ func NewAPIRouter(pool db.DB, cfg *config.Config, hookRegistry *hooks.Registry, 
 		// Debug mode, after it: X-Debug header gated behind super admin.
 		// Replaces response body with timing breakdown report.
 		chain.mws = append(chain.mws,
-			apimw.RequestCaptureWithPolicy(o.requestCapture, orDebugReport(cfg.DebugTracer, captureWithholds(root, o.declaredRouteSets())), o.capturePolicy, crossTenantCall(cfg.MultiTenant, root, o.declaredRouteSets())),
+			apimw.RequestCaptureWithPolicy(o.requestCapture, orDebugReport(cfg.DebugTracer, captureWithholds(root, o.declaredRouteSets())), o.capturePolicy, crossTenantCall(cfg.MultiTenant, o.tenantSlugs, root, o.declaredRouteSets())),
 			debug.Handler(cfg.DebugTracer, debug.SuperAdminFromClaims()))
 		chain.mws = append(chain.mws, o.admission...)
 		// A session the engine has ended reaches the plugin middleware with

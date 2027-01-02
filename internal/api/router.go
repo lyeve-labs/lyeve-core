@@ -52,6 +52,7 @@ type routerOptions struct {
 	archivedChecker      core.TenantArchivedFunc                // nil -> no archived-tenant guard
 	tenantValidator      core.TenantValidatorFunc               // nil -> no X-Tenant-ID validation
 	tenantRoster         core.TenantRosterFunc                  // nil -> no public-route tenant guard
+	tenantSlugs          core.TenantSlugsFunc                   // nil -> capture takes MULTI_TENANT for the number of tenants
 	tenantLimits         apimw.TenantLimitSource                // nil -> every request spends the global per-address limit
 	defaultTenant        core.DefaultTenantFunc                 // nil -> first-run setup registers no tenant
 	memberships          core.MembershipReader                  // nil -> every session acts in its home tenant only
@@ -467,6 +468,14 @@ func WithTenantRoster(fn core.TenantRosterFunc) RouterOption {
 	return func(o *routerOptions) {
 		o.tenantRoster = fn
 	}
+}
+
+// WithTenantSlugs injects the list of every tenant, a disabled one included.
+// Passed from the runtime when a plugin keeps tenants. Request capture reads it
+// on an install with MULTI_TENANT unset, to keep a super admin's call about
+// another tenant away from the admins of the one it ran in.
+func WithTenantSlugs(fn core.TenantSlugsFunc) RouterOption {
+	return func(o *routerOptions) { o.tenantSlugs = fn }
 }
 
 // WithRequestCapture injects a CaptureSink for request/response debugging.

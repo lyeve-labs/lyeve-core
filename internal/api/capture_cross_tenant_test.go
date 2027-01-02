@@ -2,16 +2,20 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lyeve-labs/lyeve-core/internal/config"
+	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
@@ -38,10 +42,10 @@ func (p *askedPolicy) CaptureFor(tenant, _, _ string) (time.Duration, bool) {
 	return 0, true
 }
 
-func captureTenantRig(t *testing.T, multiTenant bool, sink *memorySink, policy core.CapturePolicy) *tokenRig {
+func captureTenantRig(t *testing.T, multiTenant bool, sink *memorySink, policy core.CapturePolicy, opts ...RouterOption) *tokenRig {
 	t.Helper()
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	return newConfiguredTokenRig(t, func(cfg *config.Config) { cfg.MultiTenant = multiTenant },
+	return newConfiguredTokenRig(t, func(cfg *config.Config) { cfg.MultiTenant = multiTenant }, append([]RouterOption{
 		WithRequestCapture(sink), WithCapturePolicy(policy), WithMiddleware(refuseMarked),
 		WithTenantValidator(func(_ context.Context, slug string) bool { return slug == "tenant_a" || slug == "default" }),
 		WithOwnerRoutes("probe", []core.RouteDecl{
@@ -51,7 +55,8 @@ func captureTenantRig(t *testing.T, multiTenant bool, sink *memorySink, policy c
 			{Method: http.MethodGet, Pattern: "/api/admin/tenants/{id:[a-z_]+}/probe/{rid}", Group: plugin.GroupAdmin, Handler: ok},
 			{Method: http.MethodGet, Pattern: "/api/admin/probe/keys/{id}", Group: plugin.GroupAdmin, Handler: ok},
 			{Method: http.MethodGet, Pattern: "/api/admin/probe/rows", Group: plugin.GroupAdmin, Handler: ok},
-		}))
+		}),
+	}, opts...)...)
 }
 
 // Every admin of a tenant reads the captures filed under it, URL included. A
@@ -139,6 +144,83 @@ func TestRequestCapture_OneTenantKeepsASuperAdminsCalls(t *testing.T) {
 		rg.do(tokenCall{method: http.MethodGet, path: path, bearer: super})
 		assert.Equal(t, "default", sink.tenantOf(t, path), path)
 	}
+}
+
+// An install can hold several tenants with MULTI_TENANT unset, and a super admin
+// still works in each of them. The default tenant has no row there, so one row
+// of another name already makes two. A list that cannot be read counts as
+// several.
+func TestRequestCapture_ListsTheTenantsWithoutTheSetting(t *testing.T) {
+	const crossing, own = "/api/admin/users", "/api/admin/probe/rows"
+	for _, c := range []struct {
+		name  string
+		slugs []string
+		err   error
+		want  string
+	}{
+		{"one added beside the default, which has no row", []string{"acme"}, nil, ""},
+		{"the default has a row too", []string{"acme", "default"}, nil, ""},
+		{"the default alone", []string{"default"}, nil, "default"},
+		{"no row", nil, nil, "default"},
+		{"the list fails", nil, errors.New("the database is away"), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			read := 0
+			slugs := WithTenantSlugs(func(ctx context.Context) ([]string, error) {
+				read++
+				assert.Empty(t, core.TenantIDFromCtx(ctx), "a warning about the list belongs to no tenant")
+				return c.slugs, c.err
+			})
+			sink := &memorySink{}
+			rg := captureTenantRig(t, false, sink, nil, slugs)
+			_, super := rg.userIn("default", "super_admin")
+			_, admin := rg.userIn("default", "admin")
+
+			rg.do(tokenCall{method: http.MethodGet, path: own, bearer: super})
+			rg.do(tokenCall{method: http.MethodGet, path: own, bearer: admin})
+			assert.Equal(t, "default", sink.tenantOf(t, own))
+			assert.Zero(t, read, "a call about its own tenant is not worth a query")
+
+			rg.do(tokenCall{method: http.MethodGet, path: crossing, bearer: super})
+			assert.Equal(t, c.want, sink.tenantOf(t, crossing))
+
+			ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+			api, err := NewAPIRouter(rg.pool, rg.cfg, nil, WithLifetime(testLifetime(t)), WithRequestCapture(sink), slugs,
+				WithOwnerRoutes("probe", []core.RouteDecl{
+					{Method: http.MethodGet, Pattern: "/api/v1/probe/platform", Group: plugin.GroupSuperAdmin, Handler: ok},
+				}))
+			require.NoError(t, err)
+			rg.do(tokenCall{method: http.MethodGet, path: "/api/v1/probe/platform", bearer: super, router: api})
+			assert.Equal(t, c.want, sink.tenantOf(t, "/api/v1/probe/platform"))
+			assert.Equal(t, 2, read)
+		})
+	}
+}
+
+// A super admin who works in an added tenant proves that the install holds
+// several, whether the list has a row for it or not.
+func TestRequestCapture_AnAddedTenantNeedsNoList(t *testing.T) {
+	sink := &memorySink{}
+	rg := captureTenantRig(t, false, sink, nil, WithTenantSlugs(func(context.Context) ([]string, error) {
+		t.Error("the tenant the request ran in already answers")
+		return nil, nil
+	}))
+	_, super := rg.userIn("tenant_a", "super_admin")
+	for path, want := range map[string]string{"/api/admin/users": "", "/api/admin/probe/rows": "tenant_a"} {
+		rg.do(tokenCall{method: http.MethodGet, path: path, bearer: super, header: map[string]string{"X-Tenant-ID": "tenant_a"}})
+		assert.Equal(t, want, sink.tenantOf(t, path), path)
+	}
+}
+
+// A client that hangs up cancels the request, and its capture is filed after.
+func TestCrossTenantCall_ListsTheTenantsOfACanceledRequest(t *testing.T) {
+	about := crossTenantCall(false, func(ctx context.Context) ([]string, error) { return nil, ctx.Err() }, chi.NewRouter(), nil)
+	ctx, super := apimw.WithSuperAdminSlot(t.Context())
+	super.Store(true)
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/admin/nowhere", nil)
+	assert.False(t, about(r, "default"), "the default tenant alone has no other to protect")
 }
 
 // The list capture reads names exactly the engine routes an admin is refused

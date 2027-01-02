@@ -1,14 +1,19 @@
 package api
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/lyeve-labs/lyeve-core/internal/debug"
 	apimw "github.com/lyeve-labs/lyeve-core/internal/middleware"
 	"github.com/lyeve-labs/lyeve-core/pkg/core"
+	"github.com/lyeve-labs/lyeve-core/pkg/engine"
 	"github.com/lyeve-labs/lyeve-core/pkg/plugin"
 )
 
@@ -155,10 +160,14 @@ var tenantParents = map[string]bool{"tenant": true, "tenants": true}
 // other than the one it ran in: its route admits a super admin alone, or its
 // URL names another tenant. A URL no route matches may name one anywhere, so
 // it counts as well. Any other call of theirs is work in that tenant, whose
-// capture rules and replays depend on it. Nil on an install with one
-// tenant, where no request is about another.
-func crossTenantCall(multiTenant bool, mux routeFinder, sets []plugin.PluginRoutes) func(r *http.Request, tenant string) bool {
-	if !multiTenant {
+// capture rules and replays depend on it.
+//
+// An install with MULTI_TENANT unset can still hold several tenants. A request
+// that ran in one beside the default proves it, and slugs is asked for a request
+// that ran in the default and is about another one. Nil when nothing keeps
+// tenants.
+func crossTenantCall(multiTenant bool, slugs core.TenantSlugsFunc, mux routeFinder, sets []plugin.PluginRoutes) func(r *http.Request, tenant string) bool {
+	if !multiTenant && slugs == nil {
 		return nil
 	}
 	crossTenant := map[string]bool{poolHealthRoute: true}
@@ -170,7 +179,7 @@ func crossTenantCall(multiTenant bool, mux routeFinder, sets []plugin.PluginRout
 			crossTenant[grantKey(rd.Method, rd.Pattern)] = true
 		}
 	}
-	return func(r *http.Request, tenant string) bool {
+	about := func(r *http.Request, tenant string) bool {
 		if !apimw.CalledBySuperAdmin(r.Context()) {
 			return false
 		}
@@ -198,6 +207,31 @@ func crossTenantCall(multiTenant bool, mux routeFinder, sets []plugin.PluginRout
 		}
 		return false
 	}
+	if multiTenant {
+		return about
+	}
+	return func(r *http.Request, tenant string) bool {
+		return about(r, tenant) && (tenant != core.DefaultTenantSlug || severalTenants(r.Context(), slugs))
+	}
+}
+
+// severalTenants reports whether the install holds a tenant beside the default
+// one. The default tenant always exists and has no row with MULTI_TENANT unset,
+// so a count of the rows would miss it. A disabled tenant is one of them,
+// because its accounts are still listed.
+//
+// A list that cannot be read answers yes, because a capture filed under no
+// tenant is read by a super admin alone. The client may have gone by now, so
+// its canceled request does not decide that, and the warning names no tenant.
+func severalTenants(ctx context.Context, slugs core.TenantSlugsFunc) bool {
+	ctx, cancel := context.WithTimeout(core.WithTenantID(engine.Detach(ctx), ""), 2*time.Second)
+	defer cancel()
+	all, err := slugs(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "could not list the tenants, filing the capture under none", "error", err)
+		return true
+	}
+	return slices.ContainsFunc(all, func(slug string) bool { return slug != core.DefaultTenantSlug })
 }
 
 // markSensitive wraps the idempotency slot's middleware so it meets a request
