@@ -376,12 +376,13 @@ func scanUserList(engine string, rows *sql.Rows) ([]*domain.User, error) {
 }
 
 // ListMatching returns a page of the accounts whose address contains q and
-// that hold role, ordered by created_at ascending, then by id. An empty q or
-// role narrows nothing. Postgres stamps every row of one transaction with the
-// same created_at, and offset pages over tied rows can repeat some and skip
-// others, so the unique id breaks the tie. limit caps the result set. Offset
-// controls the starting position. Both are mandatory: callers must supply
-// explicit bounds.
+// that hold role, ordered by created_at ascending, then by id. The address is
+// the one SignInEmail answers, so the key a tenant-local account stores as its
+// email matches nothing. An empty q or role narrows nothing. Postgres stamps
+// every row of one transaction with the same created_at, and offset pages over
+// tied rows can repeat some and skip others, so the unique id breaks the tie.
+// limit caps the result set. Offset controls the starting position. Both are
+// mandatory: callers must supply explicit bounds.
 func (s *UserStore) ListMatching(ctx context.Context, q, role string, limit, offset int) ([]*domain.User, error) {
 	engine := s.pool.Engine()
 	args := []any{limit, offset}
@@ -392,7 +393,7 @@ func (s *UserStore) ListMatching(ctx context.Context, q, role string, limit, off
 		// through it too or a capital or a decomposed accent finds nothing.
 		args = append(args, core.ILikeValue(engine, core.NormalizeEmail(q)))
 		ph := fmt.Sprintf("$%d", len(args))
-		conds = append(conds, core.ILike(engine, "email", ph)+core.ILikeEscapeClause(engine))
+		conds = append(conds, core.ILike(engine, "COALESCE(provider_email, email)", ph)+core.ILikeEscapeClause(engine))
 	}
 	if role != "" {
 		args = append(args, role)
