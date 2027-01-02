@@ -334,7 +334,7 @@ func buildOpenAPIDoc(schemaNames []string, plugins []plugin.PluginRoutes, opts o
 		"get": requiringRoles(&openAPIOperation{
 			Tags: []string{"Admin / Users"}, Summary: "List all users", Security: bothAuth,
 			Parameters: []openAPIParameter{
-				{Name: "q", In: "query", Description: "Lists only the accounts whose email address contains this text, without regard to case. Trimmed, and an empty value narrows nothing.", Schema: map[string]any{"type": "string", "maxLength": maxListSearch}},
+				{Name: "q", In: "query", Description: "Lists only the accounts whose email address contains this text, without regard to case. The address compared is the one the list answers as email, which for a site member or an account an identity provider created is the address they sign in with. Trimmed, and an empty value narrows nothing.", Schema: map[string]any{"type": "string", "maxLength": maxListSearch}},
 				{Name: "role", In: "query", Description: "Lists only the accounts that hold this role, named exactly. Any role name is accepted, and one nobody holds lists nobody. Trimmed, and an empty value narrows nothing.", Schema: map[string]any{"type": "string", "maxLength": maxListSearch}},
 			},
 			Responses: map[string]any{"200": ok200, "400": err400, "401": err401, "403": err403},

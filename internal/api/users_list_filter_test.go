@@ -14,6 +14,7 @@ import (
 
 	"github.com/lyeve-labs/lyeve-core/internal/db"
 	"github.com/lyeve-labs/lyeve-core/internal/testdb"
+	"github.com/lyeve-labs/lyeve-core/pkg/core"
 )
 
 func listUsers(h *UsersHandler, query url.Values) *httptest.ResponseRecorder {
@@ -81,4 +82,34 @@ func TestUsersList_FiltersByQueryAndRole(t *testing.T) {
 	assert.ElementsMatch(t, []string{"dana@beta.test"}, emails(url.Values{"role": {" marketing "}}), "any role name is a filter, trimmed")
 	assert.Empty(t, emails(url.Values{"role": {"sales"}}), "a role nobody holds lists nobody")
 	assert.Len(t, emails(url.Values{"q": {"   "}, "role": {"  "}}), 4, "a blank q or role narrows nothing")
+}
+
+// The list answers a tenant-local account with the address its provider
+// asserted, so a search for what the list shows has to find it. The route
+// reads every tenant, so an admin of one tenant is refused it.
+func TestUsersList_FindsATenantLocalAccountByTheAddressItShows(t *testing.T) {
+	eachProviderDialect(t, func(t *testing.T, pool db.DB) {
+		rg := newProviderRig(t, pool)
+		const address = "mia@client.test"
+		member, _, err := rg.users.CreateTenantLocal(context.Background(), "acme", address, "", []string{core.RoleSiteMember}, false)
+		require.NoError(t, err)
+		path := "/api/admin/users?" + url.Values{"q": {"Mia@Client.test"}}.Encode()
+
+		rec := rg.call(rg.admin, http.MethodGet, path, rg.session("default", "super_admin"), nil, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var out []struct {
+			ID       string `json:"id"`
+			Email    string `json:"email"`
+			TenantID string `json:"tenant_id"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		require.Len(t, out, 1)
+		assert.Equal(t, member.ID.String(), out[0].ID)
+		assert.Equal(t, address, out[0].Email)
+		assert.Equal(t, "acme", out[0].TenantID)
+
+		refused := rg.call(rg.admin, http.MethodGet, path, rg.session("acme", "admin"), nil, nil)
+		assert.Equal(t, http.StatusForbidden, refused.Code)
+		assert.NotContains(t, refused.Body.String(), address)
+	})
 }
