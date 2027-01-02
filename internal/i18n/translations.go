@@ -88,8 +88,8 @@ var translations = map[Code]map[string]string{
 		"fr": "Le défi MFA a expiré. Veuillez vous reconnecter.",
 	},
 	CodeMFANotConfigured: {
-		"en": "Multi-factor authentication is not configured for this account.",
-		"fr": "L'authentification multi-facteurs n'est pas configurée pour ce compte.",
+		"en": "This account has no authenticator app. If it has a passkey, finish signing in with the passkey.",
+		"fr": "Ce compte n'a pas d'application d'authentification. S'il possède une clé d'accès, terminez la connexion avec celle-ci.",
 	},
 	CodeMFAInvalidCode: {
 		"en": "The provided verification code is invalid.",

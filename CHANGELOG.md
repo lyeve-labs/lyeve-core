@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The code step of a sign-in tells an account with no authenticator app to finish with its passkey. It said that multi-factor authentication was not configured, to an account whose passkey it had just asked for. The code `AUTH_MFA_NOT_CONFIGURED` and the 401 are unchanged.
 - A plugin's tests no longer fail now and then at the first database test of a package, with `unexpected container status "removing"` or a timeout. The container that cleans up after a test run went ten seconds after the last package let go of it, and a package that started at that moment found it half removed. `plugintest` now keeps it for a minute, unless `RYUK_RECONNECTION_TIMEOUT` names another time.
 - A plugin can tell an authenticator code that was already used from a wrong one: `core.StepUpChecker` answers `core.ErrStepUpReplayed`, which wraps `core.ErrStepUpRefused`. `httpx.ConfirmStepUp` then answers "This MFA code was already used. Wait for the next one.", as the engine's own routes do. `CheckStepUp` answered one error for both, so a plugin called a used code invalid.
 - `GET /api/admin/config` says with `pinned_by` why a setting is not editable: `operator` for one only the deployment may set, `env_only` for one the engine reads from the environment alone, `boot` for one it reads before the stored settings load, `env` for one an environment variable holds, and `file` for one the configuration file does.
